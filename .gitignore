@@ -3,3 +3,4 @@ dist/
 dist-electron/
 *.log
 .ai-agent-room/
+release/

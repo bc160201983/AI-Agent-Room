@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { workerScript } from './packagedApp';
 import { AttachmentStore } from './attachments';
 import { cleanQueues, type QueuedMessage } from '../../shared/attachments';
 import { RoomRepository } from './roomRepository';
@@ -235,7 +236,7 @@ export class SecretAndDataStore {
     const pending = this.pendingLoads.get(archive);
     if (pending) return pending;
     const operation = new Promise<{ rooms: unknown; damaged: number }>((resolve, reject) => {
-      const worker = new Worker(path.join(__dirname, 'history.cjs'), {
+      const worker = new Worker(workerScript(__dirname, 'history.cjs'), {
         workerData: { dir: this.dataDir, archive },
       });
       worker.once('message', resolve);

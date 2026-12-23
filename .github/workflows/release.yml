@@ -1,0 +1,95 @@
+name: Release
+
+# Pushing a tag such as v1.0.0 builds the installers on macOS, Windows and Linux,
+# starts each packaged app once, and publishes them as a GitHub release.
+# Run it by hand to build and check the installers without publishing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            target: --mac
+          - name: Windows
+            os: windows-latest
+            target: --win
+          - name: Linux
+            os: ubuntu-latest
+            target: --linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Package
+        run: npx --yes electron-builder@26.18.1 ${{ matrix.target }} --publish never
+      - name: Check the signatures
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict --verbose=2 "release/mac-arm64/AI Agent Room.app"
+          codesign --verify --deep --strict --verbose=2 "release/mac/AI Agent Room.app"
+      - name: Start the packaged app
+        if: runner.os != 'Linux'
+        run: node .github/scripts/smoke-test.mjs
+      - name: Start the packaged app
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node .github/scripts/smoke-test.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.name }}
+          path: |
+            release/AI-Agent-Room-*.dmg
+            release/AI-Agent-Room-*.exe
+            release/AI-Agent-Room-*.AppImage
+            release/AI-Agent-Room-*.deb
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+          pattern: installers-*
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd installers && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          version="${TAG#v}"
+          # The notes are this version's section of CHANGELOG.md.
+          awk -v head="## ${version} " 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" installers/* --clobber
+          else
+            gh release create "$TAG" installers/* --verify-tag --title "AI Agent Room ${version}" "${notes[@]}"
+          fi

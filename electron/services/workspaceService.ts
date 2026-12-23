@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { workerScript } from './packagedApp';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -185,7 +186,7 @@ export class WorkspaceService {
   private runFileTask<T>(data: object, inline: () => T, signal?: AbortSignal,
     onProgress?: (value: SearchProgress) => void): T | Promise<T> {
     signal?.throwIfAborted();
-    const script = path.join(__dirname, 'search.cjs');
+    const script = workerScript(__dirname, 'search.cjs');
     if (!fs.existsSync(script)) return inline();
     return new Promise<T>((resolve, reject) => {
       const worker = new Worker(script, {workerData: data});

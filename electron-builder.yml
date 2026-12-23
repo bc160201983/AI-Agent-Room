@@ -1,0 +1,57 @@
+# Installers for macOS, Windows and Linux, built by .github/workflows/release.yml.
+# Build first (npm run build), then: npx electron-builder@26.18.1 --mac|--win|--linux --publish never
+appId: com.aiagentroom.app
+productName: AI Agent Room
+copyright: Copyright © 2026 AI Agent Room
+directories:
+  output: release
+  buildResources: build
+# The app is fully bundled, so it ships only the built files.
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+# Worker threads load these from disk, outside the app archive.
+asarUnpack:
+  - dist-electron/search.cjs
+  - dist-electron/history.cjs
+publish: null
+
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icon.png
+  # Ad-hoc signature: without an Apple Developer ID the app is not notarized,
+  # but Apple silicon Macs refuse to run an app with no signature at all.
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  artifactName: "AI-Agent-Room-${version}-mac-${arch}.${ext}"
+
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: "AI-Agent-Room-${version}-windows-${arch}-setup.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  # Rooms and settings stay when the app is removed.
+  deleteAppDataOnUninstall: false
+
+linux:
+  icon: build/icon.png
+  category: Development
+  synopsis: Coding agents that plan, write and review code together
+  maintainer: AI Agent Room <bc160201983@users.noreply.github.com>
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+  artifactName: "AI-Agent-Room-${version}-linux-${arch}.${ext}"

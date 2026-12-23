@@ -51,6 +51,15 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
     open.shift()();
     return count;
   }
+  // The window shows a run as working before its request reaches the agent. Slower machines need the wait.
+  async function reached(count) {
+    for (let i = 0; i < 100 && asked.length < count; i++) await wait(50);
+    assert.equal(asked.length, count);
+  }
+  async function lastIs(pattern) {
+    for (let i = 0; i < 100 && !(asked.length && pattern.test(last())); i++) await wait(50);
+    assert.match(last(), pattern);
+  }
 
   win.setContentSize(1440, 900);
   // A hidden window has no focus, so the page would miss focus, blur and cursor events.
@@ -168,8 +177,9 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   await key('Escape');
   await key('Enter');
   await until(working);
+  await reached(1);
   assert.equal(asked[0].id, 'gemini');
-  assert.match(last(), /TOTAL_SOURCE/);
+  await lastIs(/TOTAL_SOURCE/);
   assert.equal(await value(), '');
 
   // Messages written during a run wait their turn, in order.
@@ -185,8 +195,8 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   assert.deepEqual(await texts('.queue li > span'), ['Second message', 'Fourth message edited']);
   await finish();
   await until("document.querySelectorAll('.queue li').length===1 && " + working);
-  assert.equal(asked.length, 2);
-  assert.match(last(), /Second message/);
+  await reached(2);
+  await lastIs(/Second message/);
 
   // Escape stops the run and keeps what was waiting until you resume.
   await key('Escape');
@@ -196,7 +206,7 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   await snap('Composer-Paused');
   await click('.queue header button');
   await until(working + " && !document.querySelector('.queue')");
-  assert.match(last(), /Fourth message edited/);
+  await lastIs(/Fourth message edited/);
   open = [open.at(-1)];
   await finish();
   await until(idle);
@@ -210,8 +220,8 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   await click('.room-link:nth-of-type(2) button');
   assert.equal(await evaluate("!!document.querySelector('.queue')"), false);
   await finish();
-  for (let i = 0; i < 40 && asked.length < 5; i++) await wait(50);
-  assert.match(last(), /Background two/);
+  await reached(5);
+  await lastIs(/Background two/);
   await finish();
   await click('.room-link:first-of-type button');
   await until(idle);
@@ -225,7 +235,7 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   await key('Down');
   await key('Down');
   assert.equal(await value(), '');
-  assert.equal(asked.length, 5);
+  await reached(5);
 
   // Escape also stops the run when nothing has the keyboard.
   await type('Stop from anywhere');
@@ -234,7 +244,7 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   await evaluate('document.activeElement.blur()');
   await key('Escape');
   await until(idle);
-  assert.equal(asked.length, 6);
+  await reached(6);
 
   // Send now passes a waiting message to the working agent. It reads it before its next step.
   toolFirst = true;
@@ -250,19 +260,19 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   await until("document.querySelector('.queue li:first-child .queue-next')?.innerText==='Agent reads this at its next step'");
   assert.equal(await evaluate("document.querySelectorAll('.queue li:first-child button').length"), 0, 'A sent message can no longer be edited');
   await snap('Composer-SendNow');
-  assert.equal(asked.length, 7);
+  await reached(7);
   await finish();
   // Its first step used a tool, so it asks again with the message added, and the run goes on.
   await until("document.querySelectorAll('.queue li').length===1 && " + working);
-  assert.equal(asked.length, 8);
-  assert.match(last(), /While you were working, the user sent this message[\s\S]*Call it reader/);
+  await reached(8);
+  await lastIs(/While you were working, the user sent this message[\s\S]*Call it reader/);
   await until("[...document.querySelectorAll('[aria-label=\"Messages you sent while it worked\"]')].some(e=>e.innerText.includes('Call it reader'))");
   await snap('Composer-SentWhileWorking');
   toolFirst = false;
   await finish();
   // The other one waited, and sends when the agent finishes.
   await until("!document.querySelector('.queue') && " + working);
-  assert.match(last(), /Then add tests/);
+  await lastIs(/Then add tests/);
   await finish();
   await until(idle);
 
@@ -276,10 +286,10 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   await until("!!document.querySelector('.queue li:first-child .queue-next')");
   await finish();
   await until("!document.querySelector('.queue') && " + working);
-  assert.match(last(), /^Unread note$/);
+  await lastIs(/^Unread note$/);
   await finish();
   await until(idle);
-  assert.equal(asked.length, 11);
+  await reached(11);
 
   // Waiting messages are saved. After the app reopens they wait until you resume.
   await type('Before closing');
@@ -301,12 +311,12 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   assert.equal(asked.length, 12, 'A restored queue does not send on its own');
   await click('.queue header button');
   await until("!document.querySelector('.queue') && " + working);
-  assert.match(last(), /Saved for later/);
+  await lastIs(/Saved for later/);
   await saving(0);
   assert.deepEqual(saved(), []);
   await finish();
   await until(idle);
-  assert.equal(asked.length, 13);
+  await reached(13);
 
   // Every menu stays on screen in the smallest window.
   win.setContentSize(850, 620);

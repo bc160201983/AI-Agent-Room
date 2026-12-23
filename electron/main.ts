@@ -11,6 +11,7 @@ import { AgentCliUpdater } from './services/agentCliUpdates';
 import { NotificationCenter } from './services/notificationCenter';
 import { AgentAccounts } from './services/agentAccounts';
 import { SessionImporter } from './services/sessionImport';
+import { useShellPath } from './services/packagedApp';
 
 let mainWindow: BrowserWindow | null = null;
 let store: SecretAndDataStore;
@@ -108,10 +109,13 @@ function createWindow(): void {
   });
 }
 
-// Windows shows desktop alerts under this name.
-if (process.platform === 'win32') app.setAppUserModelId('AI Agent Room');
+// Windows shows desktop alerts under this name. The installer's shortcut carries the app ID, and the two must match.
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'com.aiagentroom.app' : 'AI Agent Room');
+// A copy run from source already has the terminal's PATH.
+const shellPath = app.isPackaged ? useShellPath() : Promise.resolve();
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await shellPath;
   initServices();
   accounts = new AgentAccounts(() => store.getSettings(), {
     apiModels: (id, config) => providerRegistry.listProviderModels(id, config),

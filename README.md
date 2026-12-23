@@ -1,178 +1,178 @@
+<div align="center">
+
+<img src="build/icon.png" alt="" width="112" height="112">
+
 # AI Agent Room
 
-An Electron and React desktop workspace for giving coding tasks to one agent or a team.
+**A desktop app where Claude, ChatGPT, Gemini, Ollama and OpenRouter plan, write and review code together.**
 
-## Start the app
+[![Latest release](https://img.shields.io/github/v/release/bc160201983/AI-Agent-Room?label=release&color=56ceb1)](https://github.com/bc160201983/AI-Agent-Room/releases/latest)
+[![Desktop checks](https://github.com/bc160201983/AI-Agent-Room/actions/workflows/checks.yml/badge.svg)](https://github.com/bc160201983/AI-Agent-Room/actions/workflows/checks.yml)
+![macOS · Windows · Linux](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-328872)
 
-Use Node.js 22.12, 24 or 26 (or newer) with npm. From the project directory, run `npm ci` on a clean checkout, then `npm start`. The first start downloads Electron. For local development, use `npm run dev`. Restart the development command after changes to Electron code or worker scripts.
+[Download](#download) · [Features](#features) · [Getting started](#getting-started) · [User guide](docs/GUIDE.md) · [Build from source](#build-from-source)
 
-1. Open **Settings** and choose how to connect each agent. Installed CLIs use their own model and effort defaults on a fresh setup. You can select a model or type an ID. A green dot means configuration was detected. Use **Test** to check a connection. **Settings → Manage agents** shows whether each CLI is signed in, its plan limits and its models. See [Managing agents](#managing-agents).
-2. **Test** and **Fetch Live** use the current draft. **Cancel** discards it. A connection test can send a real request to your chosen provider. Save settings when ready.
-3. Attach individual files with **+** or open a project to give agents access to its files. Requests, attachments, selected evidence and relevant command output may be shared with providers involved in the task.
-4. Choose a mode in the message box. Check the recipients and press **Enter** to send. **Ctrl + N** opens a new room. Room drafts, selected files and terminal logs stay separate while the app is open.
+<img src="docs/screenshots/council.png" alt="Three agents answer the same question side by side in a Council, with their file reads, searches and a proposed edit listed below." width="900">
+
+</div>
+
+## Why AI Agent Room
+
+Coding agents are strongest when they check each other's work. AI Agent Room puts the agents you already use in one window and lets them work as a team on your project. You stay in charge of every edit and every command.
+
+- **Use what you have.** Connect each agent with an API key, or through the CLI you already use and are signed in to: Claude Code, Codex, Gemini CLI or Antigravity.
+- **Let them work together.** One agent leads and asks the others for help. Or several agents answer side by side and a judge compares the answers. Or a planner, a builder and a reviewer work in turn.
+- **Hand over bigger jobs.** A workstream breaks a goal into tasks. Up to four agents work at once, each on its own Git branch, and the work goes in only if your checks pass.
+- **Keep control.** Every change shows as a diff you can apply or revert. Commands wait for your approval unless you choose otherwise, and rooms can be locked to read only.
+
+## Download
+
+Get the installer for your system from the **[latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest)**.
+
+| System | File |
+| --- | --- |
+| macOS, Apple silicon (M1 or later) | `AI-Agent-Room-<version>-mac-arm64.dmg` |
+| macOS, Intel | `AI-Agent-Room-<version>-mac-x64.dmg` |
+| Windows 10 or 11, 64-bit | `AI-Agent-Room-<version>-windows-x64-setup.exe` |
+| Linux, 64-bit (any distribution) | `AI-Agent-Room-<version>-linux-x86_64.AppImage` |
+| Debian and Ubuntu, 64-bit | `AI-Agent-Room-<version>-linux-amd64.deb` |
+
+Each release also lists SHA-256 checksums in `SHA256SUMS.txt`.
+
+<details>
+<summary><b>Opening the app the first time</b></summary>
+
+The installers are not yet signed with an Apple or Microsoft developer certificate, so your system warns you the first time.
+
+- **macOS**: open the `.dmg` and drag **AI Agent Room** to **Applications**. If macOS says it can't check the app for malware, or that the app is damaged, open **System Settings → Privacy & Security** and choose **Open Anyway**. You can also run this command once in Terminal:
+
+  ```sh
+  xattr -dr com.apple.quarantine "/Applications/AI Agent Room.app"
+  ```
+
+- **Windows**: if SmartScreen shows **Windows protected your PC**, choose **More info → Run anyway**. The installer lets you choose the folder and installs for your account only.
+- **Linux AppImage**: make the file executable with `chmod +x AI-Agent-Room-*.AppImage`, then run it. AppImages need FUSE 2 (`libfuse2`, or `libfuse2t64` on Ubuntu 24.04). If the AppImage doesn't start on Ubuntu 24.04 or later, use the `.deb`.
+- **Debian and Ubuntu**: install with `sudo apt install ./AI-Agent-Room-*-linux-amd64.deb`.
+
+Removing the app keeps your rooms and settings.
+
+</details>
+
+## Features
+
+### Rooms: one conversation, one or more agents
+
+Each room is a conversation about a project. Choose how the agents work for each message:
 
 | Mode | How it works |
 | --- | --- |
-| Lead | A selected agent can consult teammates or hand off work. You can start a message with an enabled agent ID such as `@claude` to choose the initial lead. |
-| Council | Available agents respond in parallel. The judge compares the answers with the original request. A completed retry clears the previous synthesis. |
-| Pipeline | The planner, builder and reviewer work in sequence. The final review includes proposed diffs and the available test evidence. |
+| **Lead** | One agent does the work. It can ask teammates for help or hand the work to one of them. |
+| **Council** | The agents answer side by side. A judge compares their answers with your request. |
+| **Pipeline** | A planner, a builder and a reviewer work in turn. The review includes the proposed diffs and test results. |
 
-In Lead mode, the app calls in teammates when the lead has worked for 180 seconds, or taken 8 steps, without an answer or real progress such as an edit. Time spent writing a reply or an edit doesn't count, and neither does waiting for your approval or a review. A reply in progress is stopped only after a 15-second pause past the limit. ChatGPT through its local CLI, and file edits from Gemini by API or Ollama, arrive all at once, so the app can't see them being written and the limit still applies. You can change both limits in **Settings → Collaboration**.
+You can keep typing while agents work. Your messages wait their turn, or choose **Send now** to tell a working agent something without stopping it.
 
-An agent can take up to 30 steps for one message, where a step is a round of reading, editing or running something. On the last step it must answer, and the app offers **Continue** so you can give it more. Change **Steps per message** in the same place. If your settings still had the old limits of 6 steps, 2 steps and 45 seconds, the app raised them once.
+### Workstreams: an orchestrator and a team
 
-## Workstreams
+<img src="docs/screenshots/workstream-team.png" alt="A workstream where the orchestrator planned two tasks and gave one to Claude and one to ChatGPT, which work at the same time." width="900">
 
-Use a workstream for work that needs several tasks. An orchestrator plans them, gives them to the agents you allow and checks each result. You can use the same model for the orchestrator and the main agent, or a different one for each.
+Describe a goal, and the orchestrator plans tasks, gives each one to an agent and checks the result. You choose:
 
-1. Choose **+** beside **Workstreams** in the sidebar, or type `/workstream`.
-2. Pick the kind of work. This sets how the orchestrator plans. **Quality and risk check** also suggests a goal.
-3. Describe the goal, choose the folder and the models, and set the autonomy. Choose the team and where the work goes (below). Then choose **Start workstream**.
+- **The team**: which connected agents can take tasks, and how many work at once (up to 4). Each works in its own Git worktree.
+- **A check before work goes in**: a command such as `npm test`. Work that fails stays out, and its task goes back on the list with the reason.
+- **Where the work goes**: your current branch, a new local branch, or a new branch pushed to GitHub.
+- **Autonomy**: from asking before every command to full access.
 
-To carry on from a conversation, open **Room actions** (•••) in a room and choose **Turn into workstream**. The same setup opens, filled in from the room: its name, folder and lead. If the room runs commands without asking, the autonomy starts at **Full access**. The room keeps its conversation, changes and memory, and moves under **Workstreams**. The orchestrator reads the earlier conversation as background, and a marker in the chat shows where the workstream began. This can't be undone, and a workstream can't be forked. To keep the room as it is, fork it first and turn the fork into a workstream.
+**Stop** and **Continue** pick up a task where it stopped, even after the app restarts. A room can be turned into a workstream when a conversation grows into a project.
 
-It runs on this computer, in the folder you choose, while the app is open. The goal stays at the top. While it works, the sidebar shows each agent under the workstream with the task it is on. **Tasks** shows the work as a list, a board or insights with estimated cost and time. Open a task to see which agent did it, whether its work passed the check, what the agent reported, jump to it in the chat or run it again.
+<img src="docs/screenshots/workstream-board.png" alt="The workstream task board, with columns for To do, In progress, Blocked and Done, and a blocked task explaining why it stopped." width="900">
 
-### Team, checks and branches
+### See what every agent is doing
 
-- **Agents that can take tasks**: the main agent, plus any other connected agent you tick. The orchestrator picks one for each task. Agents other than the main one use the model set for them in Settings.
-- **Agents at once**: up to 4 tasks can be worked on at the same time. Each one works in its own copy of the project: a Git worktree on its own branch, in the app's data folder. Ignored `node_modules`, `.venv` and `venv` folders are linked into the copy, not copied. This needs a Git repository with at least one commit, on a branch. In any other folder, agents work one at a time in the folder itself. A copy starts from the last commit, so changes you haven't committed are not in it.
-- **Check before work goes in**: a command such as `npm test`. In a Git repository, each task's work is committed in its copy, the latest work is brought in, and the check runs there. The work is merged only if the check passes. Work that fails, or that clashes with work that went in first, stays out, and the task goes back on the list with the reason. Without Git, the check runs in the folder after each task, and work that fails is already in the folder. The check runs without asking, like a command you type in Terminal.
-- **Where the work goes**: **Current branch** works on the branch you are on. **New local branch** makes a branch from it and works there, so your branch stays as it was until you merge. **New branch on GitHub** also pushes the branch, and each task's work once it goes in, to the repository's `origin`, using your own Git sign-in. Pushing never happens otherwise. You choose this when you start, and can't change it later. If you switch branches yourself, the workstream switches back to its branch when it next runs.
+- **Activity** lists every file an agent searched or read, every edit it proposed and every command it ran.
+- **Plan** shows the to-do list Claude Code or Codex keeps for itself, updated live.
+- The sidebar shows what each working agent is doing, even in rooms you aren't looking at.
+- Inspector tabs cover changes, the terminal, memory and estimated API costs, with spending caps.
 
-With one agent at a time and no check, edits are written straight to the folder, as before. Each task's merge shows in its reply as Git steps, and a merged change can still be reverted from the chat.
+<img src="docs/screenshots/plan.png" alt="Claude's live plan with three steps: read the cart code, sum the item prices, check an empty cart." width="900">
 
-**Stop** ends the work and puts the current task back on the list. **Continue** carries on with what is left, starting with a task that was stopped partway, also after the app restarts. The agent gets its earlier report on that task and continues from there instead of starting over. A message you write while it works waits until the run finishes. Choose **Send now** on it to pass it on straight away: each agent at work reads it at its next step, and the orchestrator before its next turn. If you ask it to stop and save, the agents save their work and the orchestrator ends the run, saying what is done and what is left. **Stop** ends the run at once. Choose the orchestrator’s name in the message box to change the goal, models or autonomy.
+### Built for real projects
 
-**Side chat** answers questions about the work while it continues. It can read the project but can’t change files, tasks or instructions.
+- **Project-wide access.** Open a folder and agents can search and read the whole project. Project search skips generated folders and credential files such as `.env`.
+- **Reviewable changes.** Agents edit, create, rename and delete files through change cards with diffs. Apply them one at a time or all together, and revert them later.
+- **Approved commands.** A command an agent wants to run shows with the folder it runs in. Run it, decline it, or allow commands for that room.
+- **Attachments.** Add files, PDFs, Word documents and screenshots to a message.
+- **History you can trust.** Checkpoints, archive and restore, forks, and automatic backups that recover a damaged room.
+- **Agent management.** See each CLI's sign-in, plan limits, models and health. Get told about CLI updates, and import Claude Code or Codex sessions into a room.
 
-### Autonomy
+<img src="docs/screenshots/manage-agents.png" alt="Settings, Manage agents, Health tab for Codex: signed in, version found, an update available, limits under 80 percent, models listed." width="900">
 
-Edits in a workstream are written straight to your folder, without a separate reviewer. You can revert each one. Autonomy decides what else happens without asking:
+## Getting started
 
-| Level | Runs without asking | Asks first |
-| --- | --- | --- |
-| Low | Edits, new files and renames | Every command, and deleting a file |
-| Medium | Also deleting files, and common test, build and Git status commands | Any other command |
-| High | Also most other commands, such as installing a project package | Commands that look like they delete or move files, change Git history or branches, publish, push, install for the whole computer, use tools such as `curl` or reach outside the project |
-| Full access | Every command | Nothing |
+1. **Install** the app from the [latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest), or [build it from source](#build-from-source).
+2. **Connect your agents** in **Settings**. Each agent connects in one of these ways:
 
-This is a safety net, not a sandbox. The app judges a command by its text, so it can miss a harmful one. Tests and builds run your project’s own code, and the app can’t check what that code does. Use version control, and keep High and Full access for projects you can restore. Autonomy only applies to workstreams. In an ordinary room, see [Commands](#commands).
+   | Agent | With an API key | With a local CLI |
+   | --- | --- | --- |
+   | Claude | Anthropic API | [Claude Code](https://code.claude.com/docs) (`claude`) |
+   | ChatGPT | OpenAI API | [Codex CLI](https://developers.openai.com/codex/) (`codex`) |
+   | Gemini | Gemini API | [Gemini CLI](https://geminicli.com/) (`gemini`) or [Antigravity](https://antigravity.google/) (`agy`) |
+   | Ollama | Your local Ollama server | |
+   | OpenRouter | OpenRouter API | |
 
-## Message box
+   A CLI uses its own sign-in and plan. The app never signs in for you and never opens a CLI's credential files. Choose **Test** to check a connection.
+3. **Open a project folder**, choose a mode and send your first message. Or choose **+** beside **Workstreams** to hand over a bigger goal.
 
-- **Enter** sends. **Shift + Enter** adds a line. The box grows as you type.
-- **+** adds files, mentions, commands and playbooks, opens a project or turns on **Read only**.
-- The mode menu switches between Lead, Council and Pipeline. The agent menu sets the lead or judge and its effort. It offers only the effort levels that agent and model can use. Claude 4.6 has no XHigh, the OpenAI API has no Max, and Ollama and Gemini CLI have no effort setting. If a saved level doesn't apply, the menu shows the level the agent actually runs at, and your saved choice applies again when you switch back. Both menus are locked while agents work.
-- Type **/** at the start of an empty message for commands such as `/council`, `/compact`, `/changes` and `/settings`. Commands run in the app and are not sent to the agents.
-- Type **@** to find a project file and attach it. At the start of a message in Lead mode, `@claude` and the other agent names choose who leads that message.
-- Press **Up** in an empty box to reuse an earlier message from the room.
-- The ring shows how much of the context budget is used. Click it to compact the history.
+The [user guide](docs/GUIDE.md) explains every feature in detail.
 
-You can keep writing while agents work. Each message waits above the box and sends when the run finishes, using the mode selected at that time. Edit or remove a waiting message there, or press **Up** to edit the last one. **Stop** or **Esc** ends the run. Stopping, or an error, pauses the waiting messages until you choose **Resume**.
+## Privacy and safety
 
-To tell a working agent something without stopping it, choose **Send now** (the arrow in a speech bubble) beside a waiting message. The agent reads it before its next step and takes it into account from then on. Your message then shows inside the agent's reply. Works in Lead and Pipeline mode, and for each agent in a workstream. It is not available while the Council answers, or for a message with attached files. An API agent takes a step for each tool it uses, so it reads your message within seconds. A CLI agent runs its own tools inside one step, so it may finish first. If it finishes before reading your message, the message sends as the next one instead.
+- The app runs on your computer and has no account or server of its own. Your requests go only to the providers you connect.
+- API keys are stored encrypted with your system's secure storage when it is available.
+- Your messages, attachments, the files agents read and relevant command output go to the providers taking part in the task. **Activity** shows which files each agent read.
+- Commands run with your user account. Autonomy settings judge a command by its text, so they are a safety net, not a sandbox. Use version control, and keep full access for projects you can restore.
 
-Waiting messages are saved with their attached files, so they are still there after the app closes or reloads. They come back paused, because the run they were waiting for has ended. Choose **Resume** to send them. Drafts in the message box are not saved.
+## Build from source
 
-## Attaching files
+You need [Node.js](https://nodejs.org/) 22.12, 24 or 26 (or newer) and Git.
 
-Click **+** and choose **Add files or photos** to pick one or more files, drag files into chat from your desktop or the Workspace sidebar, or paste a screenshot into the message box. You can attach files without opening a project. Click a filename to preview it or use **×** to remove it. Sending files with no message asks the agents to review them.
+```sh
+git clone https://github.com/bc160201983/AI-Agent-Room.git
+cd AI-Agent-Room
+npm ci
+npm start        # build and open the app
+npm run dev      # development, with hot reload for the interface
+```
 
-- A message can include up to 12 files. Text, code, PDFs and Word documents (`.docx`) can be up to 16 MB each. The app extracts text locally and marks excerpts. Each attachment includes up to 12,000 characters. PDF extraction stops after 80 pages and requires selectable text. For scanned pages, attach screenshots.
-- PNG, JPEG and WebP images can be up to 5 MB each. Image interpretation depends on the model and its connection. With local CLIs, the agent may need to read the image using its own tools.
-- Files are captured when you attach them. If you change a file before sending, remove it and attach it again. Only send files you want the participating providers to see. The app saves sent image copies in the `attachments` folder under Electron’s user data directory. Council saves the task and extracted text in room history so you can retry an answer.
+To make an installer for your own system, build first, then package with [electron-builder](https://www.electron.build/). Installers are written to `release/`.
 
-## Project-wide access
+```sh
+npm run build
+npx electron-builder@26.18.1 --mac      # or --win, or --linux
+```
 
-Open the root of your project once. Each active agent, including the Council judge and Pipeline reviewers, can inspect the whole folder in both writable and read-only rooms. Attach a file to draw attention to it. The app sends a map of project paths and fetches file contents as requested. Models can search across folders, read several files at a time, continue through pages and request specific line ranges. An agent may only need a subset of the project. Context size, budget and tool limits still apply.
+### Tests
 
-Project search checks source and documentation before bulk logs and traces. On large projects, the app returns the current matches after about five seconds and marks incomplete results. Select **Continue search** in the sidebar to keep looking. Agents can continue at the same point or focus on a specific folder.
+```sh
+npm run check    # TypeScript, unit tests, production build and desktop checks
+npm test         # unit tests only
+```
 
-Automatic discovery skips generated folders, common binary formats, local credential files such as `.env` and symbolic links. Keep sensitive data out of projects you share. Native CLI tools have their own permissions and may report a blocked read. Check **Activity** to see the files each agent actually inspected.
+The desktop checks drive the real app with simulated providers and a temporary profile, so they need no accounts. See [Verification](docs/GUIDE.md#verification) in the guide for running parts on their own.
 
-## Following a task
+### Project layout
 
-In **Council**, use **Compare** to follow all responses at once. Choose **Focus** or **Read full response** to read one answer at full width. Switch agents with the tabs. Scroll up to pause automatic scrolling and choose **Latest** to catch up. Use the copy or retry button on an individual response, or combine the answers again.
+| Folder | What's in it |
+| --- | --- |
+| `electron/` | The main process: providers and CLIs, the orchestrator, workspace files, terminal and storage |
+| `src/` | The interface, built with React, Vite and Tailwind CSS |
+| `shared/` | Types and logic used by both |
+| `tests/` | Unit tests (Vitest) and desktop checks (Electron) |
 
-While a room works, the sidebar shows each working agent under it, with what it is doing now. That is the step it is on, such as **Reading src/cart.ts** or **Running npm test**, or **Waiting for your approval** when a command needs your answer. Without a step, it shows **Thinking** or **Writing an answer**. In **Council** and **War Room**, each agent still answering has its own line. The lines stay up to date while you work in another room, and go away when the run ends. A workstream shows each agent's task instead.
+## Releases
 
-Choose **Stop** to end the current run. You can retry unfinished responses individually. If you stop a retry before it finishes, the app restores any previous answer and comparison.
+Pushing a version tag such as `v1.0.0` runs the [release workflow](.github/workflows/release.yml). It builds the installers on macOS, Windows and Linux, starts each packaged app once to check it opens, and publishes them to [Releases](https://github.com/bc160201983/AI-Agent-Room/releases) with the notes from [CHANGELOG.md](CHANGELOG.md).
 
-Live and saved replies display headings, code and tables. In narrow views, each table row shows its column labels. Hover over a file citation to see the path, or click to preview a file in the open project with the cited lines highlighted. Web links open in your default browser. Copying a response preserves the original Markdown.
+## License
 
-**Activity** shows which agent searched, read a file, proposed a change or ran a tool. Expand a project search to see up to five matching paths and line numbers. Select a proposed edit to jump to its change card and use **Show Diff** to review the lines. Council changes always wait for your approval, even with auto-apply enabled. In a read-only room, Council agents can still inspect the project.
-
-Each message keeps up to 100 recent actions in room history, including search terms and file paths. Active actions stay visible alongside recent results. Project searches show file and match counts as they run. Activity also reads supported events from [Claude Code](https://code.claude.com/docs/en/headless#stream-responses), [Codex](https://developers.openai.com/codex/noninteractive/) and [Gemini CLI](https://geminicli.com/docs/cli/headless/). Details depend on the CLI version and the events it sends. The activity log omits raw command output, except in workstreams. There you can select a command to see it with the end of its output.
-
-**Plan** shows an agent's own to-do list while it works, above **Activity**. Each step changes in place as the agent reports it: to do, in progress, done, blocked or cancelled. The card shows only what the agent itself reports:
-
-- **Claude Code**: its task list, with every step's status. Current versions keep it with `TaskCreate`, `TaskUpdate` and `TaskList`, and older ones with `TodoWrite`. Claude Code otherwise runs here with only `Read`, `Grep` and `Glob`, so the app adds these to-do tools for runs that show a plan. They keep Claude's list and change no files.
-- **Codex**: the `todo_list` item from `codex exec --json`. Codex 0.177 sends it only when its own plan tool is on, so the app adds `-c tools.update_plan.enabled=true` for runs that show a plan. This applies to that run only and doesn't change your Codex settings. Codex reports only whether each step is done, so the other steps say **Not done** rather than in progress.
-- **Gemini CLI**: its `write_todos` list, when the call succeeds. The app runs Gemini CLI in plan approval mode, and version 0.73 denies `write_todos` there, so a plan usually doesn't appear.
-- **Antigravity (`agy`)** and agents connected by API don't report a to-do list, so they show no card.
-
-Plans come from the agent doing the main work: the lead or a workstream task agent, each Council member in its own card, and the plan and review stages of **Pipeline**. A judge, reviewer or consulted teammate doesn't add a card. Each message keeps the last plan of each agent in room history. After **Stop**, the card shows **Not finished** for a step the agent never completed.
-
-A reply can be up to about 32,000 tokens, plus room for reasoning, where the model supports it. The limit is lower when little of the budget is left. If a model still reaches its limit, the answer ends with **Reply cut off** so you can ask it to continue. Incomplete tool calls are never run, and a cut-off review does not count as an approval.
-
-When Gemini uses Antigravity (`agy`), a read-only project review uses the CLI’s built-in file readers in one session. File activity appears separately from the answer. If a blocked read leaves the answer empty or a native review asks to start another room tool, the app asks Gemini once to finish from the evidence it already has. The follow-up uses the same [Antigravity session](https://antigravity.google/docs/cli/headless/#stream-prompts-from-stdin) and may use additional account quota. File permissions stay unchanged. If the response is still empty, check **Activity** for failed reads, then use **Retry Gemini** after the run ends. To supply new evidence, attach it to a new message. After the retry, choose **Synthesize with Judge** for a new comparison. Older Council turns containing raw event logs are repaired when the room loads.
-
-## Managing agents
-
-**Settings → Manage agents** lists every agent. Choose one to see four tabs. Everything shown comes from the agent itself. When an agent can't report something, the tab says so instead of showing a guess.
-
-- **Account** shows who the CLI is signed in as, how, and the plan, as the CLI reports it with `claude auth status`, the Codex app server's `account/read`, or `agy login --status`. The app never signs in for you and never opens sign-in or credential files. If a CLI is signed out, the tab shows the command to run in a terminal. Opening an agent also reads its plan limits: Claude Code's `/usage` report (current session and weekly, including per-model weeks such as Sonnet only), Codex's rate limits (the 5-hour and weekly windows for each limit, such as Codex and Codex Spark), and `agy usage`. Each limit says whether its number is the share used or the share left, and when it resets. Claude Code answers `/usage` itself without sending it to a model, and only for a Claude account sign-in. Antigravity CLI does not document its usage format, so the app reads the parts that state a percentage and otherwise shows its own text. Agents connected by API key have no plan limits here, because API use is billed per request. See Costs instead. The same tab shows the installed version and updates.
-- **Models** lists the models the agent reports: `codex debug models`, `agy models`, the provider's list with your API key, or the models pulled into Ollama. Claude Code and Gemini CLI have no command that lists models, so the tab shows the names the app knows and says that they are not checked. Ticked models appear in the model pickers for rooms and workstreams. Until you change the list, pickers show the same models as before. Models the agent hides, and names the app knows that the agent didn't list, are labelled. **Make default** sets the model the agent uses. Save settings to keep these changes.
-- **Health** sums up the connection, sign-in, updates, model list and limits. A limit at 80% or more is a warning. **Test connection** sends one short message, which counts toward usage.
-- **Abilities & import** compares what the app does with the agent in API and CLI mode, such as images, reasoning effort, edits, read-only rooms and live plans. The table is checked against the real requests in the tests. MCP servers, plugins and skills set up in a CLI still work when it runs, but are not listed. For Claude Code and Codex, **Find sessions** reads that CLI's own session folder (`~/.claude/projects` or `~/.codex/sessions`, or the folder set by `CLAUDE_CONFIG_DIR` or `CODEX_HOME`). It runs only when you choose it. **Import** copies one session's messages into a new room. Tool calls, tool output and the agent's own instructions are left out. If the session's project folder still exists, the room opens it with project files locked. The original session is not changed. Antigravity and Gemini CLI sessions can't be imported.
-
-## Agent CLI updates
-
-The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions shortly after it starts and every 6 hours. Turn this off under **Manage agents → Account → Check every 6 hours**. A blue dot on **Manage agents**, a mark on the agent in the sidebar and an alert show when an update is ready. Nothing is installed or updated until you choose **Update…** and confirm the exact command shown. The command matches how the CLI was installed: npm, Bun, Homebrew, or the CLI's own `update` command for Claude Code's native install, Codex and Antigravity. If an agent is using the CLI, the update waits for it to finish, and new work waits for the update. The output stays visible, and a failure explains likely causes such as a file still in use.
-
-## Alerts, forks and shortcuts
-
-- The bell lists approvals, finished replies and failures. **Settings → General** chooses which kinds to keep, whether to show desktop alerts while you are away, and a sound. Clicking a desktop alert opens its room.
-- **Fork** on a reply, or **Room actions → Fork room**, copies the room up to that reply into a new room. Workstreams can't be forked. Both rooms use the same project folder.
-- The side chat works in every room. Start a message with `/btw`, or select text in a reply and choose **Ask in side chat**. **Quote** (Ctrl + L) adds the selected text to your message.
-- **Ctrl + K** searches rooms, actions and project files. **Ctrl + /** lists every shortcut, and **Ctrl + F** finds text in the chat.
-- **Room actions → Open in** opens the project in an installed editor such as VS Code, Cursor, Windsurf or Zed. Choose the editor in **Settings → General**.
-- In the archive, the bin icon deletes an archived room for good after you confirm. Project files and attached images are not touched.
-
-## Connecting Claude by API
-
-With an API key, **default** and **sonnet** use Claude Sonnet 5.5, **opus** uses Claude Opus 5.5, **haiku** uses Claude Haiku 5.5 and **fable** uses Claude Fable 5.2. You can also type a full model ID. Saved settings that name a retired model suggested by an earlier version move to the current model in the same family. The local CLI keeps its own meaning for these names.
-
-## Connecting Gemini by API
-
-With an API key, **default** uses Gemini 3.8 Flash. Google retired Gemini 2.5 Pro and 2.5 Flash on 1 December 2026. If you chose one of them, the app uses the model Google replaced it with, Gemini 3.8 Flash or Gemini 3.5 Flash-Lite. The effort menu offers the levels the model has, which go up to High on Gemini 3.8 Flash. A saved Extra high or Max runs at the highest level the model offers. The local CLI keeps its own default model.
-
-## Commands
-
-Agents ask before the app runs a command for them. The full command appears above the message box with the folder it runs in. Choose **Run command** or **Decline**. Text-direction marks and other hidden characters are shown as codes. **Run all without asking** runs the command and every later one without asking, including ones that delete or publish. In a room, it stays on until you choose **Commands run without asking · Ask again** below the message box. In a workstream, it sets the autonomy to **Full access**; change it beside the message box. The run waits until you answer, and a room that needs an answer is marked in the sidebar. A declined command is not run, and the agent is told to continue without it. **Stop** cancels the request.
-
-An approved command runs with your user account and can reach files outside the project. Commands you type in Terminal, and the test command you set there, run without this question. Agents connected through a local CLI have read-only access for their own built-in tools. Codex may still run read-only commands, such as searches, inside its own sandbox without asking here.
-
-## Changes and testing
-
-**Read only** blocks file edits, reversions, memory exports and command execution through the app. Locking the room stops its current work. In writable rooms, commands you approve can change project files. Keep project backups or use version control.
-
-- Agents can edit part of a file, create a file, rename or move one, and delete one. A card shows the kind of change and the lines added and removed. When a message has several, **Apply all** applies them together. If an agent changes the same file again before you answer, the card is updated instead of adding another. You can revert an applied change until the file changes again. Agents can only edit plain text files.
-- **Inspector → Changes** lists proposed changes. Auto-apply is off by default. When enabled, it requires an explicit approval from a separate reviewer, and deleting a file still waits for you. If a file changed, refresh the diff and check it carefully. Refresh combines the change with the current file when they don’t overlap. When they do, it compares the two versions and may show removal of newer edits. Ask for a new edit to preserve those changes.
-- **Inspector → Terminal** sets the test command and enables optional Pipeline verification. Automatic tests require the proposed changes to be applied. For manually applied changes, use **Verify** next to a change. The app checks the file contents before and after testing. A result describes that check at that time.
-- **Inspector → Costs** shows estimated API spend. A cap of zero disables that limit. Paid calls reserve an estimated allowance before dispatch. Estimates use a local table of each provider's listed prices. For OpenRouter, the app reads the current price list before a request and records the charge OpenRouter reports. A model without a listed price is counted at a high rate, so a cap may stop a run early. **Settings** shows the price used for an API model. Estimates may differ from invoices, particularly for interrupted requests. CLI and local Ollama usage count as zero in this view.
-
-## History and recovery
-
-Use **Room actions → Save checkpoint** to capture the conversation, memory and proposals. The archive icon beside **Rooms** restores a checkpoint as a separate room. Archiving a room also makes it available for restoration. These operations leave project files unchanged.
-
-On first launch, valid legacy `rooms.json` data is imported into `rooms-v2` under Electron's user data directory. The original file is retained. Each active room has a previous-version backup. If a room can't be read, the others still open and the app offers **Restore backup**. The restored version may miss the latest changes. If the backup is damaged too, the room is set aside. Damaged files are renamed and kept in the same folder, never deleted. If the original legacy file is unreadable, restore a valid copy of that file and retry. Older proposals without a saved workspace need to be proposed again.
-
-## Verification
-
-Run `npm run check` to run both TypeScript checks, Vitest, the production build and the desktop checks. For a quick development pass run `npm test`. To test just the interface, build first and run `npm run test:desktop`. Add part names to run only those, as in `npx electron tests/desktop.cjs composer`. The parts are `core`, `approval`, `composer`, `changes`, `workstream`, `team`, `convert`, `attachments`, `agents` and `plan`. The `team` part runs real Git on a temporary repository and never pushes. The `agents` part runs the app's account reader and session importer against fixed CLI output and synthetic sessions in a temporary folder. The `plan` part sends scripted plan updates through a real run and checks the Plan card live, after a reload, after **Stop** and in Council.
-
-The desktop checks use a temporary Electron profile, simulated providers, the real preload and IPC handlers, a disposable project and a local echo command. They do not require provider accounts. Set `ROOM_SNAPSHOTS` to an existing output directory to save PNG previews during that run.
-
-An optional live Gemini check is separate from `npm run check`. With Antigravity configured, run `npm run test:gemini -- --sample-only` to test Gemini 4 Neon High. This uses your account quota. The test creates a temporary folder containing one sample file and asks Gemini to read a random code from it. It checks the answer locally and removes the sample.
+No license has been chosen yet. Until one is added, the code can be read, but all rights are reserved.
