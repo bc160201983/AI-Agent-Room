@@ -355,7 +355,8 @@ export class OrchestratorEngine {
     }
 
     const context = [
-      `You are ${PROVIDER_META[provider.id].label} acting as **${provider.role.toUpperCase()}** inside AI Agent Room.`,
+      `You are ${PROVIDER_META[provider.id].label} acting as **${provider.role.toUpperCase()}** inside AI Agent Room.` +
+        (rules === 'task' ? ' The role says what you are best at. It does not limit what you may do for your task.' : ''),
       provider.customPrompt ? `Custom instructions: ${provider.customPrompt}` : '',
       '',
       '=== SHARED ROOM MEMORY (CLEAN STATE) ===',
@@ -373,7 +374,10 @@ export class OrchestratorEngine {
     if (rules === 'none') return context.filter(Boolean).join('\n');
     const editing = room.readOnlyWorkspace
       ? '4. Workspace is READ-ONLY: do NOT edit files or run mutating commands; inspect relevant files only and present exact targeted diagnosis & patch recommendations.'
-      : '4. Change files with `edit_file` for part of a file, `propose_file_edit` for a new file or a full rewrite, `rename_file` and `delete_file`. Read a file before you change it. Keep each change small, and do not use commands to edit files.';
+      : '4. Change files with `edit_file` for part of a file, `propose_file_edit` for a new file or a full rewrite, `rename_file` and `delete_file`. Read a file before you change it. Keep each change small, and do not use commands to edit files.' +
+        // The CLI's own tools are off so every change goes through the room. Agents took that for a read-only project.
+        (provider.mode === 'cli' && room.workspacePath ? ' Your CLI’s own edit and shell tools are off on purpose, so it may say it is in plan or read-only mode. That does not apply here:' +
+          ' the project is writable through these room tools, and `run_command` runs commands. Never stop or block a task because of plan mode, read-only mode or your role.' : '');
     if (rules === 'task') {
       return [...context, '=== RULES ===',
         '1. Do only the task you were given. Say so if you notice something else that needs work, but leave it.',

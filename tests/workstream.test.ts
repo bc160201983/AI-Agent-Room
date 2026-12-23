@@ -302,6 +302,121 @@ describe('Workstreams', () => {
     expect(brief).toContain('Its report:\nStopped as asked. Pair 1 is done');
   });
 
+  it('tells agents the CLI’s plan mode is no limit, and corrects an agent that said it could not write', async () => {
+    const briefs: string[] = [];
+    let lead = '';
+    const s = setup((req, round) => {
+      if (round === 1) lead = req.systemPrompt;
+      return round === 1 ? reply('', call('add_tasks', { tasks: 'Bench' }), call('run_task', { task: 1, instructions: 'Go' }))
+        : round === 2 ? reply('', call('run_task', { task: 1, instructions: 'Again' })) : reply('Finished.');
+    }, (req, round) => {
+      if (round === 1) {
+        expect(req.systemPrompt).toContain('Your CLI’s own edit and shell tools are off on purpose');
+        expect(req.systemPrompt).toContain('It does not limit what you may do for your task.');
+      }
+      if (!req.messages.some(m => m.role === 'tool')) briefs.push(req.messages[0].content);
+      return reply(round === 1 ? 'Gemini is in plan mode (read-only), so I cannot write files.' : 'Done.');
+    });
+    await s.start();
+    expect(lead).toContain('an agent that says it cannot write files or run commands, or that its role does not allow changes, is mistaken');
+    expect(lead).toContain('If the user asks for another agent or orchestrator by name, call use_agent.');
+    expect(briefs).toHaveLength(2);
+    expect(briefs[0]).not.toContain('It was wrong');
+    expect(briefs[1]).toContain('That attempt said it could not change files or run commands. It was wrong');
+  });
+
+  it('leaves the plan mode note out for API agents and read-only rooms', async () => {
+    const prompts: string[] = [];
+    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' })) : reply('Finished.'),
+      req => { prompts.push(req.systemPrompt); return reply('Read it.'); });
+    const settings = s.store.getSettings();
+    settings.providers.chatgpt.mode = 'api';
+    s.store.saveSettings(settings);
+    await s.start();
+    s.store.patchRoom(s.room.id, { readOnlyWorkspace: true });
+    settings.providers.chatgpt.mode = 'cli';
+    s.store.saveSettings(settings);
+    await s.engine.sendUserMessage(s.room.id, 'Again');
+    expect(prompts.length).toBeGreaterThan(0);
+    for (const prompt of prompts) expect(prompt).not.toContain('Your CLI’s own edit and shell tools are off');
+  });
+
+  it('applies an orchestrator and agents saved during a run from the next step', async () => {
+    let s!: ReturnType<typeof setup>;
+    const seen: string[] = [];
+    s = setup((req, round) => {
+      if (round === 2) seen.push(req.systemPrompt, last(req));
+      return round === 1 ? reply('', call('add_tasks', { tasks: 'One\nTwo' }), call('run_task', { task: 1, instructions: 'Go' }))
+        : round === 2 ? reply('', call('run_task', { task: 2, instructions: 'Go' })) : reply('Finished.');
+    }, (_req, round) => {
+      // The user saves new settings while the first task works.
+      if (round === 1) s.store.patchRoom(s.room.id, { workstream: {
+        orchestrator: { providerId: 'claude', model: 'opus-x', reasoningEffort: 'xhigh' },
+        agent: { providerId: 'claude', model: 'opus-x', reasoningEffort: 'xhigh' }, agents: [{ providerId: 'claude', model: 'opus-x', reasoningEffort: 'xhigh' }],
+      } });
+      return reply('Done.');
+    });
+    await s.start();
+    expect(s.calls.filter(c => c.part === 'orchestrator').map(c => c.provider + ' ' + c.model)).toEqual(['gemini gemini-x', 'claude opus-x', 'claude opus-x']);
+    // The task already at work finished with its agent. The next one went to the new agent.
+    expect(s.calls.filter(c => c.part === 'agent').map(c => c.provider + ' ' + c.effort)).toEqual(['chatgpt medium', 'claude xhigh']);
+    expect(s.stream().tasks.map(t => t.agent)).toEqual(['chatgpt', 'claude']);
+    expect(seen[0]).toContain('The agent is Claude (Claude · opus-x).');
+    expect(seen[1]).toContain('Orchestrator: Claude · opus-x. Agents that can take tasks: Claude · opus-x.');
+    expect(seen[1]).toContain('The user changed the workstream’s settings while it ran.');
+    expect(seen[1]).toContain('You are the orchestrator now, taking over from Gemini');
+    expect(s.store.getRoom(s.room.id)!.messages.filter(m => m.workstream?.by === 'orchestrator').map(m => m.providerId)).toEqual(['gemini', 'claude', 'claude']);
+  });
+
+  it('switches the orchestrator or the agent when the user asks for one by name', async () => {
+    const results: string[] = [];
+    const s = setup((req, round) => {
+      if (round > 1) results.push(req.messages.filter(m => m.role === 'tool').map(m => m.content).join('\n'));
+      return round === 1 ? reply('Switching.', call('add_tasks', { tasks: 'One' }), call('use_agent', { agent: 'claude', for: 'orchestrator' }))
+        : round === 2 ? reply('', call('use_agent', { agent: 'claude', for: 'tasks' }), call('run_task', { task: 1, instructions: 'Go', agent: 'claude' }))
+        : reply('Finished.');
+    }, () => reply('Done.'));
+    await s.start('Use Claude and continue');
+    expect(results[0]).toContain('The user asked for Claude as the orchestrator. From the next step, it plans and checks');
+    expect(results[1]).toContain('Claude is now the main agent and can take tasks, beside ChatGPT. Give it the next task with run_task');
+    expect(s.calls.filter(c => c.part === 'orchestrator').map(c => c.provider)).toEqual(['gemini', 'claude', 'claude']);
+    expect(s.calls.filter(c => c.part === 'agent').map(c => c.provider)).toEqual(['claude']);
+    // Claude uses the model set for it in Settings, and ChatGPT can still take tasks.
+    expect(s.stream()).toMatchObject({ orchestrator: { providerId: 'claude' }, agent: { providerId: 'claude' } });
+    expect(s.stream().agents!.map(a => a.providerId)).toEqual(['claude', 'chatgpt']);
+    // Each orchestrator writes in its own message.
+    const leads = s.store.getRoom(s.room.id)!.messages.filter(m => m.workstream?.by === 'orchestrator');
+    expect(leads.map(m => m.providerId + ': ' + m.content)).toEqual(['gemini: Switching.', 'claude: ', 'claude: Finished.']);
+  });
+
+  it('switches to an agent named in a message sent while the work runs', async () => {
+    let s!: ReturnType<typeof setup>;
+    let answer = '';
+    s = setup((req, round) => {
+      if (round === 2) answer = req.messages.filter(m => m.role === 'tool').map(m => m.content).join('\n');
+      return round === 1 ? reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' }))
+        : round === 2 ? reply('', call('use_agent', { agent: 'claude', for: 'tasks' })) : reply('Finished.');
+    }, () => {
+      expect(s.engine.addNote(s.room.id, { id: 'n1', text: 'Switch to Claude after this task.' })).toBe(true);
+      return reply('Done.');
+    });
+    await s.start();
+    expect(answer).not.toContain('has not asked');
+    expect(s.stream().agent.providerId).toBe('claude');
+  });
+
+  it('won’t let the orchestrator change the team on its own', async () => {
+    let answer = '';
+    const s = setup((req, round) => {
+      if (round === 2) answer = last(req);
+      return round === 1 ? reply('', call('use_agent', { agent: 'claude', for: 'orchestrator' })) : reply('Finished.');
+    }, () => reply('Done.'));
+    await s.start('Gemini keeps failing, try something else');
+    expect(answer).toContain('The user has not asked for Claude, so the team stays as it is.');
+    expect(s.stream()).toMatchObject({ orchestrator: { providerId: 'gemini' }, agent: { providerId: 'chatgpt' } });
+    expect(s.calls.map(c => c.provider)).toEqual(['gemini', 'gemini']);
+  });
+
   it('knows a task from an older workstream was stopped partway', () => {
     const task = { id: 't', number: 1, title: 'One', details: '', costUsd: 0, createdAt: 1 };
     expect(stoppedPartway({ ...task, status: 'todo', startedAt: 2 })).toBe(true);

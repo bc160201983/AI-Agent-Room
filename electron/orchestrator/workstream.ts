@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentChoice, AppSettings, GitInfo, ProviderId, Room, RoomMessage, SideMessage, TaskGate, WorkStep, Workstream, WorkstreamTask } from '../../shared/types';
-import { PROVIDER_META } from '../../shared/pricing';
+import { PROVIDER_IDS, PROVIDER_META } from '../../shared/pricing';
 import { changeLabel } from '../../shared/changes';
 import { modelName, separateCopies, streamAgents, streamParallel, taskName, templateInfo, withChoice } from '../../shared/workstream';
 import type { ChatTurnMessage, ToolDefinition } from '../providers/types';
@@ -46,6 +46,31 @@ const planTools: ToolDefinition[] = [
     }, required: ['task', 'status'] },
   },
 ];
+
+// Changes the team, but only for an agent the user named. The engine checks that, not the orchestrator.
+const teamTool = (connected: ProviderId[]): ToolDefinition => ({
+  name: 'use_agent',
+  description: 'Only when the user asks for it by name: let another agent take tasks, or hand your job as orchestrator to another agent from the next step.',
+  parameters: { type: 'object', properties: {
+    agent: { type: 'string', enum: connected, description: 'The agent the user asked for' },
+    for: { type: 'string', enum: ['tasks', 'orchestrator'], description: 'tasks: it becomes the main agent and takes tasks, beside the others. orchestrator: it plans and checks instead of you' },
+  }, required: ['agent', 'for'] },
+});
+
+// Names the user might use for each agent.
+const spoken: Record<ProviderId, RegExp> = {
+  claude: /\b(claude|opus|sonnet|haiku|fable)\b/i,
+  chatgpt: /\b(chatgpt|chat gpt|gpt|codex|openai)\b/i,
+  gemini: /\b(gemini|agy|antigravity)\b/i,
+  ollama: /\bollama\b/i,
+  openrouter: /\bopen ?router\b/i,
+};
+
+// What an agent says when it thinks it may not change the project.
+const couldNot = /read[- ]only|plan mode|approval mode|researcher role|(?:cannot|can['’]t|unable to|not (?:allowed|permitted) to) (?:write|edit|modify|change|create|run|execute)/i;
+
+const choiceName = (choice: AgentChoice) => PROVIDER_META[choice.providerId].shortLabel + ' (' + modelName(choice) + ')';
+const sameChoice = (a: AgentChoice, b: AgentChoice) => a.providerId === b.providerId && a.model === b.model && a.reasoningEffort === b.reasoningEffort;
 
 interface AgentRun {
   message?: RoomMessage;
@@ -108,10 +133,14 @@ const excerpt = (text: string, size: number) => text.length > size ? text.slice(
 
 // Messages the user sent while the work ran reach the orchestrator before its next turn.
 function tell(messages: ChatTurnMessage[], notes: { text: string }[]) {
-  const text = (notes.length > 1 ? 'While the work ran, the user sent these messages.' : 'While the work ran, the user sent this message.') +
+  say(messages, (notes.length > 1 ? 'While the work ran, the user sent these messages.' : 'While the work ran, the user sent this message.') +
     ' Agents at work read it too. Take it into account from here on. If the user asks to stop or pause, give out no more tasks:' +
     ' set any task that is not really finished back to todo with update_task, then reply without a tool, saying what was done and what is left.\n\n' +
-    notes.map(n => n.text.trim()).join('\n\n');
+    notes.map(n => n.text.trim()).join('\n\n'));
+}
+
+// Tells the orchestrator something between its steps.
+function say(messages: ChatTurnMessage[], text: string) {
   const last = messages.at(-1);
   if (last?.role === 'user') messages[messages.length - 1] = { ...last, content: last.content + '\n\n' + text };
   else messages.push({ role: 'user', content: text, note: true });
@@ -208,11 +237,12 @@ export class WorkstreamRunner {
   private instructions(room: Room & { workstream: Workstream }, plan: Plan) {
     const { template, goal, autonomy, tasks } = room.workstream;
     const stopped = tasks.filter(stoppedPartway);
+    const writable = !!room.workspacePath && !room.readOnlyWorkspace;
     const commands = autonomy === 'low' ? 'The user approves every command.'
       : autonomy === 'medium' ? 'Tests and builds run straight away. The user approves other commands.'
       : autonomy === 'full' ? 'Every command runs straight away, so take care with commands that delete or publish.'
       : 'Most commands run straight away. The user approves ones that delete, publish or reach outside the project.';
-    const names = plan.agents.map(a => PROVIDER_META[a.providerId].shortLabel + ' (' + modelName(a) + ')');
+    const names = plan.agents.map(choiceName);
     const team = plan.agents.length > 1
       ? 'The agents are ' + names.join(', ') + '. Choose the one that suits each task with run_task’s agent field. Without it, the first free agent takes the task.'
       : 'The agent is ' + names[0] + '.';
@@ -246,6 +276,9 @@ export class WorkstreamRunner {
       '5. Keep going until the goal is met. Stop early only when you need a decision or access from the user, and then ask one clear question.',
       '6. To finish, reply without using a tool. Say what was done, how it was checked and what is not done. Never claim something works if it was not checked.',
       '7. If the user only asks a question, answer it. Do not add tasks for it.',
+      ...(writable ? ['8. Agents change files and run commands through the room tools. Their CLIs run in plan or read-only mode on purpose, so an agent that says it cannot write files or run commands, or that its role does not allow changes, is mistaken.' +
+        ' Give the task again and tell it to use the room tools, or give it to another agent. Never ask the user to change modes or settings for this.'] : []),
+      (writable ? '9' : '8') + '. Only the agents named above can take tasks. If the user asks for another agent or orchestrator by name, call use_agent. Do not change the team on your own: if an agent keeps failing, use another one on the team or ask the user.',
     ].join('\n');
   }
 
@@ -255,6 +288,8 @@ export class WorkstreamRunner {
     const why = stoppedPartway(task) ? ': the run was stopped while it worked' : attempt?.stepLimit ? ': it used all its steps'
       : task.status === 'blocked' && task.result ? ': ' + task.result.replace(/\s+/g, ' ').slice(0, 300) : task.gate?.check === 'failed' ? ': its check failed' + (task.gate.outcome === 'out' ? ', so its changes were not kept' : '') : '';
     const cut = attempt?.steps?.filter(s => s.state === 'stopped' || s.state === 'running').map(s => '- ' + (s.kind === 'command' ? 'running' : s.kind) + ' ' + (s.command ?? s.target).slice(0, 300)) ?? [];
+    // An agent whose CLI ran in plan mode may have said it could not change anything. Given that report, the next one says the same.
+    const wrong = !!attempt && !!room.workspacePath && !room.readOnlyWorkspace && couldNot.test(attempt.content + '\n' + (task.result ?? ''));
     return [
       'You are working on one task in a larger piece of work.',
       'Overall goal:\n' + room.workstream.goal,
@@ -263,6 +298,7 @@ export class WorkstreamRunner {
       attempt ? (task.status === 'done' ? 'An earlier attempt at this task ended with the report below' : 'An earlier attempt at this task did not finish' + why) +
         '. Continue from where it left off: check what it already made, and do not redo steps it finished.' +
         (cut.length ? '\nIt was in the middle of:\n' + cut.join('\n') : '') + (task.status === 'done' ? '\nIts report:\n' : '\nIts report so far:\n') + (excerpt(attempt.content.trim(), 8000) || '(no report yet)') : '',
+      wrong ? 'That attempt said it could not change files or run commands. It was wrong: the project is writable through the room tools, and run_command runs commands. Do the task.' : '',
       earlier.length ? 'Finished before this:\n' + earlier.map(t => '- ' + t.title + ': ' + t.result!.replace(/\s+/g, ' ').slice(0, 300)).join('\n') : '',
       room.memory.filesChanged.length ? 'Files changed so far: ' + room.memory.filesChanged.slice(-30).join(', ') : '',
     ].filter(Boolean).join('\n\n');
@@ -342,8 +378,10 @@ export class WorkstreamRunner {
   private async work(roomId: string, attached: string, settings: AppSettings, signal: AbortSignal): Promise<Room> {
     this.release(roomId);
     const start = this.room(roomId);
-    const { orchestrator } = start.workstream;
-    const lead = this.available(settings, orchestrator, 'orchestrator');
+    let { orchestrator } = start.workstream;
+    let lead = this.available(settings, orchestrator, 'orchestrator');
+    // The user's words in this run. Only agents named there can join the team through use_agent.
+    let said = start.messages.filter(m => m.role === 'user').at(-1)?.content ?? '';
 
     const messages = buildCleanHistory(this.forOrchestrator(start), settings.contextBudgetTokens, attached);
     const seen = new Set<string>();
@@ -376,17 +414,47 @@ export class WorkstreamRunner {
       if (open && !signal.aborted) { open.message.content = 'The workstream could not start.'; publish(); }
       throw e;
     }
-    // Instructions stay the same during a run. Changes to the tasks arrive as tool results.
-    const system = this.instructions(this.room(roomId), plan);
+    // Instructions stay the same unless the user changes the workstream's settings. Changes to the tasks arrive as tool results.
+    let system = this.instructions(this.room(roomId), plan);
     const canRun = !!start.workspacePath && !start.readOnlyWorkspace;
-    const ids = plan.agents.map(a => a.providerId);
-    const taskTool: ToolDefinition = ids.length > 1 ? { ...planTools[1], parameters: { ...planTools[1].parameters,
-      properties: { ...planTools[1].parameters.properties, agent: { type: 'string', enum: ids, description: 'Which agent does it. Leave it out to let the first free agent take it.' } } } } : planTools[1];
-    const tools = [planTools[0], taskTool, planTools[2], ...(start.workspacePath ? inspectionTools : []), ...COLLAB_TOOLS.filter(t => canRun && t.name === 'run_command')];
+    const connected = PROVIDER_IDS.filter(id => settings.providers[id].enabled);
+    const toolsFor = (plan: Plan) => {
+      const ids = plan.agents.map(a => a.providerId);
+      const taskTool: ToolDefinition = ids.length > 1 ? { ...planTools[1], parameters: { ...planTools[1].parameters,
+        properties: { ...planTools[1].parameters.properties, agent: { type: 'string', enum: ids, description: 'Which agent does it. Leave it out to let the first free agent take it.' } } } } : planTools[1];
+      return [planTools[0], taskTool, planTools[2], teamTool(connected), ...(start.workspacePath ? inspectionTools : []), ...COLLAB_TOOLS.filter(t => canRun && t.name === 'run_command')];
+    };
+    let tools = toolsFor(plan);
     const busy = new Map<ProviderId, number>();
+    // Settings saved during the run apply from the next step. A task already at work finishes with its agent.
+    const settled = (s: Workstream) => JSON.stringify([s.orchestrator, streamAgents(s), s.goal, s.check ?? '', s.parallel ?? 1]);
+    let known = settled(start.workstream);
+    const refresh = (told: boolean) => {
+      const room = this.room(roomId);
+      const now = room.workstream;
+      if (settled(now) === known) return;
+      known = settled(now);
+      const before = orchestrator;
+      if (!sameChoice(now.orchestrator, orchestrator)) {
+        lead = this.available(settings, now.orchestrator, 'orchestrator');
+        orchestrator = now.orchestrator;
+        // The new orchestrator writes in a message of its own.
+        if (open?.message.content || open?.message.steps?.length) { publish(); open = undefined; }
+      }
+      const allowed = streamAgents(now);
+      const agents = allowed.filter(a => settings.providers[a.providerId].enabled);
+      if (!agents.length) this.available(settings, allowed[0], 'agent');
+      plan = { ...plan, agents, parallel: plan.copies ? streamParallel(now) : 1, check: plan.folder && !room.readOnlyWorkspace ? now.check?.trim() ?? '' : '' };
+      system = this.instructions(room, plan);
+      tools = toolsFor(plan);
+      if (told) say(messages, 'The user changed the workstream’s settings while it ran. Your instructions now show the current goal, agents and check.' +
+        (before.providerId !== orchestrator.providerId ? ' You are the orchestrator now, taking over from ' + PROVIDER_META[before.providerId].shortLabel + ': carry on from where it left off.' : '') +
+        ' Orchestrator: ' + modelName(orchestrator) + '. Agents that can take tasks: ' + plan.agents.map(modelName).join(', ') + '.');
+    };
 
     for (let round = 0; ; round++) {
       signal.throwIfAborted();
+      refresh(true);
       const last = round + 1 >= MAX_ROUNDS || this.desk.tooLong(messages, orchestrator.providerId);
       const { message, log } = current();
       const heard = this.desk.takeNotes(roomId);
@@ -396,6 +464,7 @@ export class WorkstreamRunner {
         const fresh = heard.filter(n => !shown.has(n.id));
         if (fresh.length) message.notes = [...(message.notes ?? []), ...fresh.map(n => ({ ...n, at: Date.now() }))];
         tell(messages, heard);
+        said += '\n' + heard.map(n => n.text).join('\n');
         // The orchestrator may stop for the user's message. It isn't told to carry on.
         reminded = true;
         publish();
@@ -481,6 +550,11 @@ export class WorkstreamRunner {
           seen.clear();
         } else if (call.name === 'add_tasks') answers.push(Promise.resolve(this.addTasks(roomId, String(call.arguments.tasks || ''), result.providerId, log)));
         else if (call.name === 'update_task') answers.push(Promise.resolve(this.updateTask(roomId, call.arguments, result.providerId, log)));
+        else if (call.name === 'use_agent') {
+          answers.push(Promise.resolve(this.useAgent(roomId, call.arguments, said, settings, result.providerId, log)));
+          // The tool's answer already tells the orchestrator.
+          refresh(false);
+        }
         else answers.push(Promise.resolve('Unknown tool: ' + call.name));
       }
       // The orchestrator's next words follow the agents' reports.
@@ -493,6 +567,41 @@ export class WorkstreamRunner {
       if (handedOff) { seen.clear(); reminded = false; }
       publish();
     }
+  }
+
+  // Adds an agent the user asked for to the team, or makes it the orchestrator from the next step.
+  private useAgent(roomId: string, args: Record<string, unknown>, said: string, settings: AppSettings, provider: ProviderId, log: WorkLog) {
+    const id = String(args.agent ?? '').toLowerCase() as ProviderId;
+    const lead = args.for === 'orchestrator';
+    if (!PROVIDER_IDS.includes(id) || !settings.providers[id].enabled) {
+      return 'That agent is not connected. Connected agents: ' + PROVIDER_IDS.filter(p => settings.providers[p].enabled).map(p => PROVIDER_META[p].shortLabel).join(', ') + '.';
+    }
+    const name = PROVIDER_META[id].shortLabel;
+    if (!spoken[id].test(said)) {
+      return 'The user has not asked for ' + name + ', so the team stays as it is. Only the user changes it. If an agent keeps failing, give the task to another agent on the team, or ask the user.';
+    }
+    const stream = this.room(roomId).workstream;
+    const team = streamAgents(stream);
+    const cfg = settings.providers[id];
+    // Keep the model the user chose for this agent, if it already had one here.
+    const pick = team.find(a => a.providerId === id) ?? (stream.orchestrator.providerId === id ? stream.orchestrator
+      : { providerId: id, model: cfg.model, reasoningEffort: cfg.reasoningEffort });
+    if (lead ? stream.orchestrator.providerId === id : team[0].providerId === id) {
+      return name + ' already ' + (lead ? 'is the orchestrator.' : 'is the main agent. Give it tasks with run_task.');
+    }
+    const others = team.filter(a => a.providerId !== id);
+    log.start(provider, 'plan', lead ? 'Orchestrator' : 'Agents')(lead ? name + ' is the orchestrator from the next step' : name + ' takes tasks', 'done');
+    this.save(roomId, s => {
+      if (lead) s.orchestrator = pick;
+      else {
+        s.agents = [pick, ...others];
+        s.agent = pick;
+      }
+    });
+    return lead
+      ? 'The user asked for ' + modelName(pick) + ' as the orchestrator. From the next step, it plans and checks this workstream and carries on from here.'
+      : modelName(pick) + ' is now the main agent and can take tasks' + (others.length ? ', beside ' + others.map(a => PROVIDER_META[a.providerId].shortLabel).join(', ') : '') +
+        '. Give it the next task with run_task, with the agent field set to ' + id + '.';
   }
 
   // The agent the orchestrator asked for, or the first free one.
