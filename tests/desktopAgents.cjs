@@ -237,6 +237,14 @@ async function run({ db, evaluate, click, until, wait, snap, providerRegistry, a
   assert.ok((await text()).includes('Update available · 0.179.0'));
   await press('Cancel');
 
+  // Settings → General shows the app's own version.
+  await click('.rail-foot button');
+  await press('General');
+  await until("!!document.querySelector('[data-app-version]')?.innerText.startsWith('Version ')");
+  assert.match(await evaluate("document.querySelector('[data-app-version]').innerText"), /^Version \d+\.\d+\.\d+/);
+  await snap('Settings-About');
+  await press('Cancel');
+
   providerRegistry.detectClis = detect;
   db.saveSettings(saved);
   console.log('Desktop checks passed for agent accounts, usage limits, models, pickers, health, updates, abilities and session import.');

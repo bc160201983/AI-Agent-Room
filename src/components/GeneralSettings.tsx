@@ -18,7 +18,9 @@ function Toggle({ checked, disabled, title, text, onChange }: { checked: boolean
 // Notifications and the editor, in the style of the Collaboration tab.
 export function GeneralSettings({ draft, onDraft }: { draft: AppSettings; onDraft: (next: AppSettings) => void }) {
   const [editors, setEditors] = useState<{ id: string; name: string }[] | null>(null);
+  const [version, setVersion] = useState<string | null>(null);
   useEffect(() => { void window.agentRoom.editors.list().then(setEditors, () => setEditors([])); }, []);
+  useEffect(() => { void window.agentRoom.app.version().then(setVersion, () => setVersion(null)); }, []);
   const alerts = draft.notifications;
   const set = (fields: Partial<AppSettings['notifications']>) => onDraft({ ...draft, notifications: { ...alerts, ...fields } });
   return <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -49,6 +51,16 @@ export function GeneralSettings({ draft, onDraft }: { draft: AppSettings; onDraf
           ? 'Found ' + editors.map(editor => editor.name).join(', ') + '. Use Room actions or Ctrl K to open the project.'
           : 'No editor command was found on PATH. VS Code, Cursor, Windsurf and Zed work once their command is installed. Until then, projects open in the file manager.'}
       </p>
+    </div>
+    <div className="p-4 rounded-xl border border-slate-800 bg-[#080c14] space-y-3">
+      <h3 className="text-sm font-semibold text-white">About</h3>
+      <div>
+        <div className="text-slate-200 font-medium">AI Agent Room</div>
+        <div className="text-slate-400" data-app-version>{version ? 'Version ' + version : 'Version unknown'}</div>
+      </div>
+      <a className="inline-block text-blue-400 hover:text-blue-300" href="https://github.com/bc160201983/AI-Agent-Room/releases" target="_blank" rel="noreferrer">
+        Release notes and downloads
+      </a>
     </div>
   </div>;
 }

@@ -71,6 +71,9 @@ export interface AgentRoomApi {
   git: {
     info: (folder: string) => Promise<GitInfo>;
   };
+  app: {
+    version: () => Promise<string>;
+  };
   editors: {
     list: () => Promise<{ id: string; name: string }[]>;
     open: (roomId: string, relativePath?: string, line?: number) => Promise<string>;
@@ -196,6 +199,9 @@ const api: AgentRoomApi = {
   },
   git: {
     info: folder => ipcRenderer.invoke('git:info', folder),
+  },
+  app: {
+    version: () => ipcRenderer.invoke('app:version'),
   },
   editors: {
     list: () => ipcRenderer.invoke('editors:list'),

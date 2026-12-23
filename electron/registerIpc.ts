@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { AgentCliUpdater } from './services/agentCliUpdates';
 import { NotificationCenter } from './services/notificationCenter';
 import { AgentAccounts } from './services/agentAccounts';
@@ -134,6 +134,7 @@ export function registerIpcHandlers(services: Services) {
     if (!root) throw new Error('Open a project folder first.');
     return insideProject(root, relative);
   }
+  ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('editors:list', () => findEditors(true).then(list => list.map(({ id, name }) => ({ id, name }))));
   const git = new GitService();
   ipcMain.handle('git:info', (_e, folder: unknown) => typeof folder === 'string' && folder ? git.info(folder) : { repo: false });
