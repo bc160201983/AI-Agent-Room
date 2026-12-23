@@ -22,8 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # An Intel Mac builds both the Apple silicon and the Intel app. Apple silicon runners are often busy.
           - name: macOS
-            os: macos-latest
+            os: macos-15-intel
             target: --mac
           - name: Windows
             os: windows-latest
