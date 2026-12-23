@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prepareChange, replaceText } from '../electron/orchestrator/fileChanges';
-import { OrchestratorEngine } from '../electron/orchestrator/orchestratorEngine';
+import { OrchestratorEngine, REREAD_WARNING, REREADS_AFTER_WARNING } from '../electron/orchestrator/orchestratorEngine';
+import { ReadRanges } from '../electron/orchestrator/workspaceTools';
 import type { ParsedToolCall } from '../electron/providers/types';
 import type { ProviderRunner } from '../electron/providers/providerRegistry';
 import { SecretAndDataStore } from '../electron/services/secretStore';
@@ -261,6 +262,106 @@ describe('Longer tasks', () => {
     expect(room.diffProposals).toHaveLength(11);
     expect(room.messages.at(-1)).toMatchObject({ content: 'Eleven files are done. One is left.', stepLimit: 12 });
     expect(s.events.some(e => e.type === 'escalation_triggered')).toBe(false);
+  });
+  it('stops an agent that keeps rereading, after one warning', async () => {
+    const lines = Array.from({ length: 120 }, (_, i) => 'line ' + (i + 1)).join('\n');
+    const requests: { tools: boolean; system: string; last: string; messages: string[] }[] = [];
+    // As one agent did: the same lines again, and lines it had already read under shifted numbers.
+    const s = engineFor(async (_id, req) => {
+      const round = requests.push({ tools: !!req.tools, system: req.systemPrompt, last: req.messages.at(-1)!.content,
+        messages: req.messages.filter(m => m.role === 'tool').map(m => m.content) });
+      if (!req.tools) return reply('I read the code but changed nothing.');
+      if (round === 1) return reply('', [call('read_file', { path: 'a.ts', start_line: 40, end_line: 100 })]);
+      return reply('', [call('read_file', { path: './a.ts', start_line: 40 + round, end_line: 90 }), call('read_file', { path: 'a.ts', start_line: 40, end_line: 100 })]);
+    }, { 'a.ts': lines }, { maxToolSteps: 30, maxLeadStepsBeforeCollaborate: 50 });
+    const room = await s.engine.sendUserMessage(s.room.id, 'Fix it');
+    // Two repeats a step: warned once the count reaches the warning, stopped after as many more, then one answer.
+    expect(REREAD_WARNING).toBe(4);
+    expect(REREADS_AFTER_WARNING).toBe(4);
+    expect(requests.map(r => r.tools)).toEqual([true, true, true, true, true, false]);
+    expect(requests[2].messages.at(-2)).toContain('You already read lines 42–90 of a.ts');
+    expect(requests[2].last).toContain('You already asked for exactly this');
+    expect(requests[2].last).not.toContain('times for something you already read');
+    expect(requests[3].last).toContain('You have asked 4 times for something you already read');
+    expect(requests.flatMap(r => r.messages).filter(m => m.includes('times for something you already read'))).toHaveLength(3);
+    expect(requests[5].system).toContain('You kept asking for what you had already read');
+    expect(requests[5].system).not.toContain('This is the last step');
+    expect(room.messages.at(-1)).toMatchObject({ content: 'I read the code but changed nothing.', stepLimit: 6, rereading: true });
+    expect(room.messages.at(-1)!.steps!.filter(step => step.state === 'skipped')).toHaveLength(8);
+  });
+  it('warns before stopping, even after many repeats in one step', async () => {
+    const tools: boolean[] = [];
+    const s = engineFor(async (_id, req) => {
+      const round = tools.push(!!req.tools);
+      if (round === 1) return reply('', [call('read_file', { path: 'a.ts', start_line: 1, end_line: 3 })]);
+      if (round === 2) return reply('', Array.from({ length: 9 }, () => call('read_file', { path: 'a.ts', start_line: 2, end_line: 3 })));
+      if (round === 3) {
+        expect(req.messages.at(-1)!.content).toContain('You have asked 9 times');
+        return reply('', [call('edit_file', { path: 'a.ts', old_text: 'line 2', new_text: 'line two', explanation: 'Name it' })]);
+      }
+      return reply('Done');
+    }, { 'a.ts': 'line 1\nline 2\nline 3\n' }, { autoReviewEdits: false, maxLeadStepsBeforeCollaborate: 50 });
+    const room = await s.engine.sendUserMessage(s.room.id, 'Rename line 2');
+    expect(tools).toEqual([true, true, true, true]);
+    expect(room.messages.at(-1)).toMatchObject({ content: 'Done' });
+    expect(room.messages.at(-1)!.rereading).toBeUndefined();
+  });
+  it('starts the count again after a change, so new reading is not stopped', async () => {
+    let round = 0;
+    const results: string[] = [];
+    const s = engineFor(async (_id, req) => {
+      round++;
+      const tool = req.messages.at(-1)!;
+      if (tool.role === 'tool') results.push(tool.content);
+      if (round <= 3) return reply('', [call('read_file', { path: 'a.ts', start_line: 1, end_line: 3 }), call('read_file', { path: 'a.ts', start_line: 2, end_line: 3 })]);
+      if (round === 4) return reply('', [call('edit_file', { path: 'a.ts', old_text: 'line 2', new_text: 'line two', explanation: 'Name it' })]);
+      if (round <= 7) return reply('', [call('read_file', { path: 'a.ts', start_line: 1, end_line: 3 })]);
+      return reply('Done');
+    }, { 'a.ts': 'line 1\nline 2\nline 3\n' }, { autoReviewEdits: false, maxLeadStepsBeforeCollaborate: 50 });
+    const room = await s.engine.sendUserMessage(s.room.id, 'Rename line 2');
+    // 5 repeats before the change: warned, and the change cleared the count, so reading the changed file goes on.
+    expect(results[2]).toContain('You have asked 5 times');
+    expect(results[4]).toContain('line two');
+    expect(results.slice(5).every(r => r.includes('You already asked for exactly this'))).toBe(true);
+    expect(room.messages.at(-1)).toMatchObject({ content: 'Done' });
+    expect(room.messages.at(-1)!.rereading).toBeUndefined();
+    expect(room.messages.at(-1)!.stepLimit).toBeUndefined();
+  });
+  it('counts only lines it really got as read', async () => {
+    const long = Array.from({ length: 300 }, (_, i) => 'x'.repeat(100) + i).join('\n');
+    let results: string[] = [];
+    const s = engineFor(async (_id, req) => {
+      results = req.messages.filter(m => m.role === 'tool').map(m => m.content);
+      const round = req.messages.filter(m => m.role === 'assistant').length;
+      if (round === 0) return reply('', [call('read_file', { path: 'long.ts', start_line: 1 }), call('read_file', { path: 'gone.ts', start_line: 1, end_line: 50 })]);
+      if (round === 1) return reply('', [call('read_file', { path: 'long.ts', start_line: 200, end_line: 210 }), call('read_file', { path: 'gone.ts', start_line: 5, end_line: 10 })]);
+      return reply('Done');
+    }, { 'long.ts': long }, { maxLeadStepsBeforeCollaborate: 50 });
+    await s.engine.sendUserMessage(s.room.id, 'Read');
+    // The first read stopped at its size limit, before line 200, and the other file was missing.
+    expect(results[0]).toContain('...[truncated]');
+    expect(results[0]).not.toContain('x'.repeat(100) + '199');
+    expect(results[1]).toContain('Workspace error');
+    expect(results[2]).toContain('x'.repeat(100) + '199');
+    expect(results[3]).toContain('Workspace error');
+  });
+  it('knows which lines were read, under any numbers', () => {
+    const read = new ReadRanges();
+    const at = (args: Record<string, unknown>) => ReadRanges.of(call('read_file', { path: 'src/a.ts', ...args }))!;
+    expect(ReadRanges.of(call('read_file', { path: 'a.ts' }))).toBeUndefined();
+    expect(ReadRanges.of(call('search_files', { query: 'x', start_line: 1 }))).toBeUndefined();
+    expect(at({ start_line: 10 })).toEqual({ path: 'src/a.ts', first: 10, last: 259 });
+    expect(at({ end_line: 20 })).toEqual({ path: 'src/a.ts', first: 1, last: 20 });
+    expect(at({ start_line: 30.7, end_line: 5 })).toEqual({ path: 'src/a.ts', first: 30, last: 30 });
+    read.add(at({ start_line: 100, end_line: 150 }));
+    read.add(at({ start_line: 151, end_line: 200 }));
+    expect(read.has(at({ start_line: 120, end_line: 190 }))).toBe(true);
+    expect(read.has(ReadRanges.of(call('read_file', { path: '.\\src\\a.ts', start_line: 140, end_line: 160 }))!)).toBe(true);
+    expect(read.has(at({ start_line: 99, end_line: 120 }))).toBe(false);
+    expect(read.has(at({ start_line: 190, end_line: 201 }))).toBe(false);
+    expect(read.has(ReadRanges.of(call('read_file', { path: 'src/b.ts', start_line: 120, end_line: 130 }))!)).toBe(false);
+    read.clear();
+    expect(read.has(at({ start_line: 120, end_line: 130 }))).toBe(false);
   });
   it('does not mark a normal answer as cut short', async () => {
     const s = engineFor(async () => reply('Hello'), {});

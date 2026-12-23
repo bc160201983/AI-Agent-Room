@@ -139,7 +139,7 @@ export function Composer({ room, team, health, draft, empty, busy, status, pendi
     ...(stream ? [{ id: 'tasks', title: 'Open the task list', icon: <ListTodo/>, blocked: '', run: () => actions.panel('tasks') }] : []),
     { id: 'btw', title: 'Ask on the side: /btw then your question', icon: <MessageCircleQuestion/>, blocked: '',
       run: (text: string) => write('/btw ' + text.replace(/^\s+/, ''), 5) },
-    { id: 'side', title: stream ? 'Ask about the work without interrupting it' : 'Open the side chat', icon: <MessageCircleQuestion/>, blocked: '', run: () => actions.side() },
+    { id: 'side', title: stream ? 'Ask or tell the orchestrator, without stopping the work' : 'Open the side chat', icon: <MessageCircleQuestion/>, blocked: '', run: () => actions.side() },
     { id: 'changes', title: 'Review proposed changes', icon: <FileDiff/>, blocked: '', run: () => actions.panel('changes') },
     { id: 'terminal', title: 'Open the terminal', icon: <TerminalSquare/>, blocked: '', run: () => actions.panel('terminal') },
     { id: 'memory', title: 'Open room memory', icon: <Brain/>, blocked: '', run: () => actions.panel('memory') },

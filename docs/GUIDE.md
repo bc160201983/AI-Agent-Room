@@ -46,7 +46,7 @@ With one agent at a time and no check, edits are written straight to the folder,
 
 Agent CLIs run with their own edit and shell tools turned off, so every change goes through the app. Some agents take that for a read-only project. The app tells them it isn't, and tells the orchestrator to give the task again when an agent says it can't write.
 
-**Side chat** answers questions about the work while it continues. It can read the project but can’t change files, tasks or instructions.
+**Side chat** is a direct line to the orchestrator. It answers questions about the work there, while the work continues. When you ask for a change, such as “skip task 7” or “use Claude for the tasks”, it passes your message word for word to the orchestrator running the work, which acts on it at its next step, and your message shows **Passed to the orchestrator**. If the work isn’t running, the message starts it. The side chat can read the project, but it doesn’t change files or tasks itself.
 
 ### Autonomy
 

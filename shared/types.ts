@@ -230,6 +230,8 @@ export interface RoomMessage {
   notes?: { id: string; text: string; at: number }[];
   // The run used all its steps, so there may be work left.
   stepLimit?: number;
+  // It stopped early, at stepLimit, because the agent kept asking for what it had already read.
+  rereading?: boolean;
   // Which part of a workstream wrote this. Agents work on one task, the orchestrator plans them.
   workstream?: { by: 'orchestrator' } | { by: 'agent'; taskId: string; label: string };
   isFallback?: {
@@ -360,6 +362,8 @@ export interface SideMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: number;
+  // A workstream's side chat passed this message to the orchestrator: read at its next step, or it started the work.
+  passed?: 'read' | 'started';
 }
 
 export interface Workstream {

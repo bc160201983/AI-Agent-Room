@@ -8,6 +8,7 @@ import { AgentMark } from './Brand';
 import { MarkdownView } from './MarkdownView';
 
 const ideas = ['What has changed so far?', 'What is left to do?', 'Is anything stuck or risky?'];
+const passedText = { read: 'Passed to the orchestrator', started: 'Sent to the orchestrator. It started the work' };
 const roomIdeas = ['Summarize this conversation', 'What is left to do?', 'Is anything risky in these changes?'];
 
 interface Props {
@@ -45,16 +46,17 @@ export function SideChat({ room, team, draft, asking, onDraft, onAsk, onStop }: 
     <div className="side-messages" ref={list} role="log" aria-live="polite">
       {!side.length && !asking && <div className="side-empty"><MessageCircleQuestion size={24}/>
         <b>{stream ? 'Ask the orchestrator' : 'Ask on the side'}</b>
-        <p>{stream ? 'Get an answer about this work without interrupting it. Nothing here changes files or tasks.'
+        <p>{stream ? 'Ask about this work, or tell the orchestrator what to change. Questions are answered here. Instructions go to the orchestrator, which acts on them at its next step.'
           : 'Ask about this conversation without adding to it. Nothing here changes files. You can also type /btw in the message box.'}</p>
         {(stream ? ideas : roomIdeas).map(text => <button key={text} onClick={() => ask(text)}>{text}</button>)}
       </div>}
-      {side.map(message => message.role === 'user' ? <p key={message.id} className="side-question">{message.content}</p>
+      {side.map(message => message.role === 'user' ? <p key={message.id} className="side-question">{message.content}
+        {message.passed && <small>{passedText[message.passed]}</small>}</p>
         : <div key={message.id} className="side-answer"><MarkdownView text={message.content}/></div>)}
       {asking && <p className="side-waiting" role="status"><Loader2 size={13} className="animate-spin"/>Looking…</p>}
     </div>
     <div className="side-box">
-      <textarea ref={input} rows={1} aria-label="Side chat question" placeholder={stream ? 'Ask about this work…' : 'Ask about this conversation…'} value={draft} onChange={e => onDraft(e.target.value)} onKeyDown={onKeyDown}/>
+      <textarea ref={input} rows={1} aria-label="Side chat question" placeholder={stream ? 'Ask or tell the orchestrator…' : 'Ask about this conversation…'} value={draft} onChange={e => onDraft(e.target.value)} onKeyDown={onKeyDown}/>
       <div>{agent ? <><AgentMark id={agent.providerId} size={15}/><small title={agent.label}>{agent.label}</small></> : <small>Connect an agent first</small>}
         {asking ? <button className="send stop" title="Stop the answer" aria-label="Stop side chat answer" onClick={onStop}><Square size={12} fill="currentColor"/></button>
           : <button className="send" disabled={!draft.trim() || !agent} title="Ask · Enter" aria-label="Ask" onClick={() => ask(draft)}><ArrowUp size={17} strokeWidth={2.4}/></button>}

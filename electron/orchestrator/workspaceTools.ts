@@ -9,9 +9,41 @@ import { COLLAB_TOOLS } from './tools';
 export { fileTools };
 export const inspectionTools = COLLAB_TOOLS.filter(tool => fileTools.has(tool.name));
 
+// The line ranges an agent has read in each file. A read inside them only repeats what it already has,
+// even when the numbers differ: agents asked for 8460–8520, then 8470–8520, then 8480–8520 of one file.
+export class ReadRanges {
+  private readonly files = new Map<string, [number, number][]>();
+
+  // The lines a read_file call returns, as inspectWorkspace reads them. Reads without line numbers aren't tracked.
+  static of(call: ParsedToolCall) {
+    const { path, start_line: start, end_line: end } = call.arguments;
+    if (call.name !== 'read_file' || typeof start !== 'number' && typeof end !== 'number') return undefined;
+    const first = typeof start === 'number' ? Math.max(1, Math.trunc(start)) : 1;
+    const last = typeof end === 'number' ? Math.max(first, Math.trunc(end)) : first + 249;
+    return { path: String(path || '').replaceAll('\\', '/').replace(/^(\.\/)+/, ''), first, last };
+  }
+
+  has(read: { path: string; first: number; last: number }) {
+    return this.files.get(read.path)?.some(([first, last]) => first <= read.first && read.last <= last) ?? false;
+  }
+
+  add(read: { path: string; first: number; last: number }) {
+    const ranges = [...this.files.get(read.path) ?? [], [read.first, read.last] as [number, number]].sort((a, b) => a[0] - b[0]);
+    const merged: [number, number][] = [];
+    for (const range of ranges) {
+      const end = merged.at(-1);
+      if (end && range[0] <= end[1] + 1) end[1] = Math.max(end[1], range[1]);
+      else merged.push([...range]);
+    }
+    this.files.set(read.path, merged);
+  }
+
+  clear() { this.files.clear(); }
+}
+
 export async function inspectWorkspace(
   workspace: WorkspaceService, room: Room, provider: ProviderId, call: ParsedToolCall,
-  log: WorkLog | undefined, signal: AbortSignal, repeated = false, waiting: DiffProposal[] = []
+  log: WorkLog | undefined, signal: AbortSignal, repeated: boolean | string = false, waiting: DiffProposal[] = []
 ) {
   const args = call.arguments;
   const dir = typeof args.directory === 'string' ? args.directory : '';
@@ -28,7 +60,8 @@ export async function inspectWorkspace(
   const finish: FinishStep = log?.start(provider, kind, target + (filter ? ' · ' + filter : '')) ?? (() => {});
   if (repeated) {
     finish('Already checked', 'skipped');
-    return 'Already checked this exact input. Use the earlier result or try a different question.';
+    return typeof repeated === 'string' ? repeated
+      : 'You already asked for exactly this. The result is above in this conversation, so use it instead of asking again.';
   }
   const root = room.workspacePath;
   if (!root) {

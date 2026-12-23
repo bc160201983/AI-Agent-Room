@@ -69,6 +69,13 @@ const spoken: Record<ProviderId, RegExp> = {
 // What an agent says when it thinks it may not change the project.
 const couldNot = /read[- ]only|plan mode|approval mode|researcher role|(?:cannot|can['’]t|unable to|not (?:allowed|permitted) to) (?:write|edit|modify|change|create|run|execute)/i;
 
+// The side chat's direct line to the orchestrator running the work.
+const passTool: ToolDefinition = {
+  name: 'pass_to_orchestrator',
+  description: 'Pass the user’s latest message, word for word, to the orchestrator running the work. Use it when the user asks for a change to the work: an instruction, a change to the plan, tasks or agents, or to stop. Not for questions.',
+  parameters: { type: 'object', properties: {} },
+};
+
 const choiceName = (choice: AgentChoice) => PROVIDER_META[choice.providerId].shortLabel + ' (' + modelName(choice) + ')';
 const sameChoice = (a: AgentChoice, b: AgentChoice) => a.providerId === b.providerId && a.model === b.model && a.reasoningEffort === b.reasoningEffort;
 
@@ -209,7 +216,8 @@ export class WorkstreamRunner {
       const task = m.workstream.taskId ? tasks.get(m.workstream.taskId) : undefined;
       const stopped = m.steps?.some(s => s.state === 'stopped') || (!!task && stoppedPartway(task) && latest.get(task.id) === m.id);
       return { ...m, content: 'Report on ' + (m.workstream.label ?? (task ? taskName(task) : 'a task')) +
-        (stopped ? ' (stopped before the task finished)' : m.stepLimit ? ' (it used all its steps before finishing)' : '') + ':\n' + (m.content.trim() || '(no report yet)') };
+        (stopped ? ' (stopped before the task finished)' : m.rereading ? ' (stopped early: it kept rereading what it had already read)'
+          : m.stepLimit ? ' (it used all its steps before finishing)' : '') + ':\n' + (m.content.trim() || '(no report yet)') };
     }) };
   }
 
@@ -285,7 +293,9 @@ export class WorkstreamRunner {
   // attempt: the task's last attempt, so the agent carries on from it instead of starting over.
   private brief(room: Room & { workstream: Workstream }, task: WorkstreamTask, instructions: string, attempt?: RoomMessage) {
     const earlier = room.workstream.tasks.filter(t => t.id !== task.id && t.result && t.status === 'done').slice(-6);
-    const why = stoppedPartway(task) ? ': the run was stopped while it worked' : attempt?.stepLimit ? ': it used all its steps'
+    const why = stoppedPartway(task) ? ': the run was stopped while it worked'
+      : attempt?.rereading ? ': it kept rereading what it had already read, so it was stopped. Read only what you still need, then make the change'
+      : attempt?.stepLimit ? ': it used all its steps'
       : task.status === 'blocked' && task.result ? ': ' + task.result.replace(/\s+/g, ' ').slice(0, 300) : task.gate?.check === 'failed' ? ': its check failed' + (task.gate.outcome === 'out' ? ', so its changes were not kept' : '') : '';
     const cut = attempt?.steps?.filter(s => s.state === 'stopped' || s.state === 'running').map(s => '- ' + (s.kind === 'command' ? 'running' : s.kind) + ' ' + (s.command ?? s.target).slice(0, 300)) ?? [];
     // An agent whose CLI ran in plan mode may have said it could not change anything. Given that report, the next one says the same.
@@ -707,7 +717,9 @@ export class WorkstreamRunner {
     const changes = after.diffProposals.filter(p => message?.diffProposalIds?.includes(p.id));
     const commands = message?.steps?.filter(s => s.kind === 'command') ?? [];
     return [
-      !finished ? taskName(task) + ' is not finished. The agent used all its steps. Run it again to continue from here, or split it into smaller tasks.'
+      !finished && message?.rereading ? taskName(task) + ' is not finished. The agent kept asking for what it had already read, so it was stopped.' +
+        ' Run it again with clearer instructions, give it to another agent on the team, or split it into smaller tasks.'
+      : !finished ? taskName(task) + ' is not finished. The agent used all its steps. Run it again to continue from here, or split it into smaller tasks.'
         : !passed ? taskName(task) + ' is not done. ' + gate!.detail
         : taskName(task) + ' is marked done. Check it now. If it is not right, run it again with corrections.',
       'Done by: ' + PROVIDER_META[choice.providerId].shortLabel,
@@ -815,8 +827,8 @@ export class WorkstreamRunner {
     return Boolean(run);
   }
 
-  // Answer a question about the work without touching it. This runs beside the main work, never inside it.
-  async ask(roomId: string, question: string, settings: AppSettings): Promise<Room> {
+  // Answer a question about the work beside it, never inside it. Instructions go on to the orchestrator through pass.
+  async ask(roomId: string, question: string, settings: AppSettings, pass?: (text: string) => SideMessage['passed'] | 'busy'): Promise<Room> {
     const text = question.trim();
     if (!text) throw new Error('Write a question first.');
     if (this.sideRuns.has(roomId)) throw new Error('Wait for the current answer first.');
@@ -825,12 +837,26 @@ export class WorkstreamRunner {
     const owner = new AbortController();
     const { signal } = owner;
     this.sideRuns.set(roomId, owner);
-    const add = (role: SideMessage['role'], content: string) => this.save(roomId, stream => {
-      stream.side = [...stream.side, { id: crypto.randomUUID(), role, content, timestamp: Date.now() }].slice(-SIDE_HISTORY);
-    });
+    const add = (role: SideMessage['role'], content: string) => {
+      const id = crypto.randomUUID();
+      this.save(roomId, stream => {
+        stream.side = [...stream.side, { id, role, content, timestamp: Date.now() }].slice(-SIDE_HISTORY);
+      });
+      return id;
+    };
+    let passed: SideMessage['passed'];
     try {
       const earlier = this.room(roomId).workstream.side.slice(-12).map(m => ({ role: m.role, content: m.content.slice(0, 4000) }));
-      add('user', text);
+      const asked = add('user', text);
+      const passOn = () => {
+        if (passed) return 'It is already passed on.';
+        const result = pass!(text);
+        if (result === 'busy') return 'The orchestrator can’t take messages at this moment. Tell the user to send it again in a moment.';
+        passed = result;
+        this.save(roomId, stream => { const message = stream.side.find(m => m.id === asked); if (message) message.passed = result; });
+        return result === 'read' ? 'Passed on. The orchestrator reads it before its next step and acts on it.'
+          : 'The work was not running, so the message started it. The orchestrator is acting on it now.';
+      };
       const room = this.room(roomId);
       const { tasks, goal } = room.workstream;
       const latest = room.messages.filter(m => m.content && m.role !== 'system').slice(-8)
@@ -838,14 +864,17 @@ export class WorkstreamRunner {
       const changes = room.diffProposals.slice(0, 30).map(p => '- ' + changeLabel(p) + ' (' + p.status + ')').join('\n');
       const work = this.router.inspect(room, orchestrator.providerId, chosen, signal, () => ({
         systemPrompt: [
-          'You are the orchestrator of a workstream in AI Agent Room. The user is asking you something in a side chat while the work continues in the main chat.',
-          'Answer from the notes below and the project files. You cannot change files, tasks or instructions here. If the user wants the work itself to change, tell them to write it in the main chat.',
+          'You are the orchestrator of a workstream in AI Agent Room. The user writes to you in a side chat, beside the work in the main chat.',
+          ...(pass ? ['Answer questions here, from the notes below and the project files. When the user asks for a change to the work itself, such as an instruction,' +
+            ' a change to the plan, tasks or agents, or to stop, call pass_to_orchestrator. Their message then reaches the orchestrator running the work, which acts on it.' +
+            ' Then say in one short line what happens next. You cannot change files or tasks here yourself.']
+            : ['Answer from the notes below and the project files. You cannot change files, tasks or instructions here. If the user wants the work itself to change, tell them to write it in the main chat.']),
           'Be brief and plain.',
           '=== GOAL ===', goal, '=== TASKS ===', listTasks(tasks), '=== FILE CHANGES ===', changes || '(none yet)',
           '=== LATEST FROM THE MAIN CHAT ===', latest || '(nothing yet)',
         ].join('\n'),
         messages: [...earlier, { role: 'user', content: text }],
-      }), { quiet: true });
+      }), { quiet: true }, undefined, pass && { tools: [passTool], run: passOn });
       // Settle right away on Stop, even if the provider is slow to notice.
       const result = await Promise.race([work, new Promise<never>((_, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });

@@ -1,7 +1,7 @@
 import { SendOptions } from '../../shared/attachments';
 import { validateAttachments } from '../services/attachments';
 import { WorkLog, commandLabel, FinishStep } from './workLog';
-import { fileTools, inspectWorkspace } from './workspaceTools';
+import { fileTools, inspectWorkspace, ReadRanges } from './workspaceTools';
 import { VerificationService } from './verification';
 import { pipelineTeam, resolveLead } from '../../shared/team';
 import crypto from 'node:crypto';
@@ -56,6 +56,12 @@ interface Turn {
   pausedMs: number;
   declined: Set<string>;
   attempts: Map<string, number>;
+  // What the agent has read since its last change or command, how often it asked again for something
+  // it already had, the count when it was warned about that, and whether it is stopped for it.
+  read: ReadRanges;
+  repeats: number;
+  warnedAt?: number;
+  rereading?: boolean;
   changes: Set<string>;
   // Set when a workstream gave this agent one task.
   task?: { id: string; label: string; brief: string };
@@ -76,8 +82,24 @@ export interface CommandOutcome {
 function newTurn(task?: Turn['task']): Turn {
   const now = Date.now();
   return { handoffs: 0, steps: 0, started: now, progressAt: now, pausedMs: 0,
-    declined: new Set(), attempts: new Map(), changes: new Set(), task, heard: new Set() };
+    declined: new Set(), attempts: new Map(), read: new ReadRanges(), repeats: 0, changes: new Set(), task, heard: new Set() };
 }
+
+// A change or a command can change what is on disk, so reading again after one is new work.
+function changedDisk(turn: Turn) {
+  turn.attempts.clear();
+  turn.read.clear();
+  turn.repeats = 0;
+  turn.warnedAt = undefined;
+}
+
+// An agent that keeps asking for what it already read is warned once. After this many more such requests it
+// answers with what it has, so a workstream's orchestrator can move on. One agent spent 23 steps this way.
+export const REREAD_WARNING = 4;
+export const REREADS_AFTER_WARNING = 4;
+const rereadWarning = (count: number) => 'You have asked ' + count + ' times for something you already read. Everything you read is above' +
+  ' in this conversation. Stop reading: make the change now, or finish with your answer and say what is blocking you.' +
+  ' If you keep asking again for what you have, this message is stopped.';
 
 // Messages the user sends while an agent works join its conversation as a message from the user.
 function addNotes(messages: ChatTurnMessage[], notes: { text: string }[]) {
@@ -90,6 +112,7 @@ function addNotes(messages: ChatTurnMessage[], notes: { text: string }[]) {
 export const MAX_NOTE_CHARS = 20_000;
 
 const LAST_STEP = 'This is the last step for this message, so tools are closed. Give your answer now: what is done, how it was checked, and exactly what is left to do.';
+const REREAD_STOP = 'You kept asking for what you had already read, so tools are closed. Give your answer now: what is done, how it was checked, and exactly what is left to do.';
 
 // Everything read during a run is sent again with each step, so stop collecting before a model runs out of room.
 export const contextLimit = (provider: ProviderId) => provider === 'ollama' ? 60_000 : 400_000;
@@ -253,7 +276,16 @@ export class OrchestratorEngine {
   isRunning(id: string) { return this.runs.active(id); }
   abortAll() { this.runs.stopAll(); }
   askSide(roomId: string, question: string) {
-    return this.current(roomId).workstream ? this.workstreams.ask(roomId, question, this.settings()) : this.sides.ask(roomId, question, this.settings());
+    return this.current(roomId).workstream ? this.workstreams.ask(roomId, question, this.settings(), text => this.passOn(roomId, text)) : this.sides.ask(roomId, question, this.settings());
+  }
+
+  // A workstream's side chat passes the user's instruction to the orchestrator: as a note while it works, otherwise as a message that starts it.
+  private passOn(roomId: string, text: string): 'read' | 'started' | 'busy' {
+    if (this.isRunning(roomId)) return this.addNote(roomId, { id: crypto.randomUUID(), text }) ? 'read' : 'busy';
+    // The run takes as long as the work does, so it isn't waited for. Its problems show in the room.
+    void this.sendUserMessage(roomId, text).catch((error: unknown) =>
+      this.emit({ type: 'run_error', roomId, error: error instanceof Error ? error.message : String(error) }));
+    return 'started';
   }
   stopSide(roomId: string) { return this.workstreams.stopSide(roomId) || this.sides.stop(roomId); }
   commandRequests() { return this.approvals.list(); }
@@ -381,7 +413,8 @@ export class OrchestratorEngine {
     if (rules === 'task') {
       return [...context, '=== RULES ===',
         '1. Do only the task you were given. Say so if you notice something else that needs work, but leave it.',
-        '2. Read the related code first and follow how the project already does things.',
+        '2. Read the related code first and follow how the project already does things. Each step takes time, so ask for everything you need at once:' +
+          ' several reads and searches in one step, and whole functions rather than small slices. What you read stays in this conversation, so never read it again.',
         '3. Respect every PINNED INVARIANT and NEVER repeat any DEAD-END already tried.',
         editing,
         '5. Check your work, for example by running the tests, when you can. Never say something works if you did not check it.',
@@ -745,7 +778,7 @@ export class OrchestratorEngine {
       const tools = COLLAB_TOOLS.filter(t => (!view.readOnlyWorkspace && view.workspacePath) || (t.name !== 'run_command' && !changeTools.has(t.name)))
         .filter(t => !task || !['consult_model', 'request_handoff', 'update_memory'].includes(t.name));
       // Finish with an answer while there is still room for one, instead of stopping without a word.
-      const last = step + 1 >= maxSteps || contentSize(loopMessages) > contextLimit(activeProviderId);
+      const last = step + 1 >= maxSteps || contentSize(loopMessages) > contextLimit(activeProviderId) || !!turn.rereading;
 
       // Compute remaining time-box for lead before forcing collaboration
       const remainingLeadMs =
@@ -755,7 +788,7 @@ export class OrchestratorEngine {
 
       const boxed = await runWithTimeBox(signal, remainingLeadMs, (attemptSignal, writing) =>
         this.router.call(room.id, activeProviderId, settings, (cfg) => ({
-          systemPrompt: this.buildSystemPrompt(view, cfg, settings, task ? 'task' : 'lead') + (last ? '\n' + LAST_STEP : ''),
+          systemPrompt: this.buildSystemPrompt(view, cfg, settings, task ? 'task' : 'lead') + (last ? '\n' + (turn.rereading ? REREAD_STOP : LAST_STEP) : ''),
           messages: loopMessages, images: this.store.attachments.imagesFor(room),
           tools: last ? undefined : tools,
           closedTools: tools,
@@ -839,6 +872,7 @@ export class OrchestratorEngine {
       if (toolCalls.length === 0) {
         assistantMsg.content = text || (last ? 'I used all the steps for this message. Check the changes above, then ask me to continue.' : text);
         if (last) assistantMsg.stepLimit = step + 1;
+        if (last && turn.rereading) assistantMsg.rereading = true;
         assistantMsg.durationMs = Date.now() - runStart;
         room = this.updateMessageInRoom(room, assistantMsg);
         this.emit({ type: 'message_updated', roomId: room.id, message: assistantMsg });
@@ -870,8 +904,14 @@ export class OrchestratorEngine {
           const key = tc.name + JSON.stringify(tc.arguments);
           const visits = (turn.attempts.get(key) || 0) + 1;
           turn.attempts.set(key, visits);
-          const content = await inspectWorkspace(this.workspace, here(room), activeProviderId, tc, log, signal, visits > 1, waiting());
+          const lines = ReadRanges.of(tc);
+          const repeated = visits > 1 || (lines && turn.read.has(lines) ? 'You already read lines ' + lines.first + '–' + lines.last + ' of ' + lines.path +
+            ' for this. That text is above in this conversation, so use it instead of reading it again.' : false);
+          if (repeated) turn.repeats++;
+          const content = await inspectWorkspace(this.workspace, here(room), activeProviderId, tc, log, signal, repeated, waiting());
           signal.throwIfAborted();
+          // Only lines it really got count as read: not an error, and not an excerpt cut short.
+          if (!repeated && lines && !content.endsWith('...[truncated]') && !/^(Workspace error|No workspace|You deleted)/.test(content)) turn.read.add(lines);
           attemptedSteps.push(tc.name + ' ' + (tc.arguments.path || tc.arguments.query || tc.arguments.directory || '.'));
           if (visits === 1) latestEvidence = content.slice(0, 2400);
           loopMessages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content });
@@ -992,7 +1032,7 @@ export class OrchestratorEngine {
               { proposedBy: activeProviderId, roomId: room.id, fallback: 'Proposed edit' }, waiting());
             held.set(proposal.id, { proposal, answers: [...(held.get(proposal.id)?.answers ?? []), { answer, edited }] });
             turn.changes.add(proposal.id);
-            turn.attempts.clear();
+            changedDisk(turn);
             madeConcreteFixThisStep = true;
             attemptedSteps.push(tc.name + ' ' + changeLabel(proposal) + ': ' + proposal.explanation);
           } catch (e) {
@@ -1013,6 +1053,7 @@ export class OrchestratorEngine {
             continue;
           }
           const succeeded = run.outcome === 'passed';
+          changedDisk(turn);
           latestEvidence = run.output.slice(-2600);
           attemptedSteps.push(`Ran "${cmd}" -> exit ${run.exitCode}`);
 
@@ -1138,8 +1179,14 @@ export class OrchestratorEngine {
         turn.pausedMs = 0;
       } else if (!declinedThisStep) unproductiveSteps++;
 
-      const left = maxSteps - turn.steps;
       const newest = loopMessages.at(-1);
+      if (turn.warnedAt !== undefined && turn.repeats - turn.warnedAt >= REREADS_AFTER_WARNING) turn.rereading = true;
+      else if (turn.warnedAt === undefined && turn.repeats >= REREAD_WARNING && newest?.role === 'tool') {
+        turn.warnedAt = turn.repeats;
+        newest.content += '\n\n[' + rereadWarning(turn.repeats) + ']';
+      }
+
+      const left = maxSteps - turn.steps;
       if (left > 0 && left <= 3 && newest?.role === 'tool') {
         newest.content += '\n\n[' + (left === 1 ? 'No steps with tools are left. The next reply must be your answer.'
           : (left - 1) + (left === 2 ? ' step' : ' steps') + ' with tools left for this message, then your answer. Finish the most important part.') + ']';

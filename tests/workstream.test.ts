@@ -181,6 +181,48 @@ describe('Workstreams', () => {
     expect(s.events.some(e => e.type === 'escalation_triggered')).toBe(false);
   });
 
+  it('stops an agent that keeps rereading, and says so to the orchestrator and the next attempt', async () => {
+    let told = '', history = '', brief = '';
+    const s = setup((req, round) => {
+      if (round === 1) return reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' }));
+      if (round === 2) { told = last(req); return reply('Stopping here.'); }
+      if (round === 3) return reply('', call('run_task', { task: 1, instructions: 'Make the change' }));
+      history ||= round > 4 ? req.messages.map(m => m.content).join('\n') : '';
+      return reply('Finished.');
+    }, (req, round) => {
+      if (!req.tools) return reply('Still reading.');
+      if (round > 6) { brief = req.messages[0].content; return reply('Did it.'); }
+      const again = () => call('read_file', { path: 'a.ts', start_line: 1, end_line: 1 });
+      return round === 1 ? reply('', again()) : reply('', again(), again());
+    });
+    await s.start();
+    expect(told).toContain('TASK-1 is not finished. The agent kept asking for what it had already read, so it was stopped.');
+    expect(told).toContain('give it to another agent on the team');
+    expect(s.store.getRoom(s.room.id)!.messages.filter(m => m.workstream?.by === 'agent').map(m => [m.content, m.rereading, m.stepLimit]))
+      .toEqual([['Still reading.', true, 6], ['Did it.', undefined, undefined]]);
+    // On a later turn, the orchestrator reads the stopped report with the reason.
+    await s.start('What happened?');
+    expect(history).toContain('(stopped early: it kept rereading what it had already read)');
+    expect(brief).toContain('did not finish: it kept rereading what it had already read, so it was stopped. Read only what you still need, then make the change.');
+    expect(s.stream().tasks[0]).toMatchObject({ status: 'done', result: 'Did it.' });
+  });
+
+  it('reads again freely after a command, which may have changed files', async () => {
+    const results: string[] = [];
+    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' })) : reply('Finished.'),
+      (req, round) => {
+        if (round > 1) results.push(last(req));
+        if (round === 1 || round === 3) return reply('', call('read_file', { path: 'a.ts', start_line: 1, end_line: 1 }));
+        if (round === 2) return reply('', call('run_command', { command: 'npm run format' }));
+        return reply('Done.');
+      });
+    s.asked(true);
+    await s.start();
+    expect(results[1]).toContain('ran npm run format');
+    expect(results[2]).toContain('one');
+    expect(results[2]).not.toContain('already');
+  });
+
   it('puts a stopped task back on the list and picks it up again', async () => {
     let reached!: () => void;
     const working = new Promise<void>(resolve => { reached = resolve; });
@@ -527,7 +569,7 @@ describe('Side chat', () => {
       () => { reached(); return new Promise(resolve => { finish = () => resolve(reply('Did it.')); }); },
       { side: (req, round) => {
         expect(req.systemPrompt).toContain('TASK-1 [doing] (ChatGPT) One');
-        expect(req.tools!.map(t => t.name).sort()).toEqual(['list_files', 'read_file', 'read_project', 'search_in_files']);
+        expect(req.tools!.map(t => t.name).sort()).toEqual(['list_files', 'pass_to_orchestrator', 'read_file', 'read_project', 'search_in_files']);
         if (round === 2) expect(req.messages.map(m => m.content)).toEqual(['How far?', 'One task is running.', 'And now?']);
         return reply(round === 1 ? 'One task is running.' : 'Still running.');
       } });
@@ -546,6 +588,47 @@ describe('Side chat', () => {
     expect(room.workstream!.side).toHaveLength(4);
     expect(room.messages.some(m => m.content.includes('How far?'))).toBe(false);
   });
+  it('passes an instruction to the orchestrator at work, once, word for word', async () => {
+    let finish!: () => void;
+    let reached!: () => void;
+    let told = '';
+    const working = new Promise<void>(resolve => { reached = resolve; });
+    const s = setup((req, round) => {
+      if (round === 2) told = last(req);
+      return round === 1 ? reply('', call('add_tasks', { tasks: 'One\nTwo' }), call('run_task', { task: 1, instructions: 'Go' }))
+        : round === 2 ? reply('', call('update_task', { task: 2, status: 'removed' })) : reply('Finished without task 2.');
+    }, () => { reached(); return new Promise(resolve => { finish = () => resolve(reply('Did it.')); }); },
+    { side: (req, round) => {
+      if (round === 1) expect(req.systemPrompt).toContain('call pass_to_orchestrator');
+      return round === 1 ? reply('', call('pass_to_orchestrator'), call('pass_to_orchestrator')) : reply('Passed on: task 2 will be skipped.');
+    } });
+    const task = s.start();
+    await working;
+    await s.engine.askSide(s.room.id, 'Skip task 2, it is not needed.');
+    expect(s.stream().side.map(m => [m.content, m.passed])).toEqual([['Skip task 2, it is not needed.', 'read'], ['Passed on: task 2 will be skipped.', undefined]]);
+    finish();
+    const room = await task;
+    expect(told).toContain('While the work ran, the user sent this message.');
+    expect(told.split('Skip task 2, it is not needed.')).toHaveLength(2);
+    expect(room.workstream!.tasks.map(t => t.title)).toEqual(['One']);
+  });
+
+  it('starts the work with an instruction when it is not running', async () => {
+    let asked = '';
+    const s = setup(req => { asked = last(req); return reply('Claude takes the tasks from now on.'); }, () => reply(''),
+      { side: (_req, round) => round === 1 ? reply('', call('pass_to_orchestrator')) : reply('Sent. The orchestrator is on it.') });
+    // Even with one step, the side chat gets a step to pass the message on and one to answer.
+    const settings = s.store.getSettings();
+    settings.maxToolSteps = 1;
+    s.store.saveSettings(settings);
+    await s.engine.askSide(s.room.id, 'Use Claude for the tasks');
+    expect(s.stream().side[0]).toMatchObject({ content: 'Use Claude for the tasks', passed: 'started' });
+    await vi.waitFor(() => expect(s.store.getRoom(s.room.id)!.messages.at(-1)!.content).toBe('Claude takes the tasks from now on.'));
+    await vi.waitFor(() => expect(s.engine.isRunning(s.room.id)).toBe(false));
+    expect(asked).toContain('Use Claude for the tasks');
+    expect(s.store.getRoom(s.room.id)!.messages.filter(m => m.role === 'user').map(m => m.content)).toEqual(['Use Claude for the tasks']);
+  });
+
   it('can be stopped, and refuses a second question until then', async () => {
     let reached!: () => void;
     const thinking = new Promise<void>(resolve => { reached = resolve; });

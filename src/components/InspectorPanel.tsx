@@ -112,7 +112,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               label: 'Side chat',
               icon: MessageCircleQuestion,
               tipTitle: 'Side chat',
-              tipDesc: room.workstream ? 'Ask the orchestrator about the work without interrupting it.'
+              tipDesc: room.workstream ? 'Ask the orchestrator about the work, or tell it what to change, without stopping it.'
                 : 'Ask about this conversation without adding to it. Type /btw in the message box for the same thing.',
             },
             {

@@ -6,7 +6,7 @@ import { CostTracker } from './costTracker';
 import { EventEmitter } from './runManager';
 import type { WorkspaceService } from '../services/workspaceService';
 import type { ProjectPage } from '../services/projectFiles';
-import type { ChatTurnMessage } from '../providers/types';
+import type { ChatTurnMessage, ParsedToolCall, ToolDefinition } from '../providers/types';
 import type { WorkLog } from './workLog';
 import { fileTools, inspectWorkspace, inspectionTools } from './workspaceTools';
 
@@ -65,11 +65,15 @@ export class ProviderRouter {
 
   // Short read-only tool loop for the judge, consultants, planners and reviewers.
   // Every round still goes through the normal routing and budget checks.
+  // extra: tools beside file inspection, run by the caller.
   async inspect(room: Room, primary: ProviderId, settings: AppSettings, signal: AbortSignal,
-    build: (provider: ProviderConfig) => Request, options: Route = {}, log?: WorkLog) {
+    build: (provider: ProviderConfig) => Request, options: Route = {}, log?: WorkLog,
+    extra?: { tools: ToolDefinition[]; run: (call: ParsedToolCall) => string }) {
     const turns: ChatTurnMessage[] = [];
     const seen = new Set<string>();
-    const rounds = room.workspacePath ? Math.max(1, Math.min(6, settings.maxToolSteps)) : 1;
+    const tools = [...inspectionTools, ...extra?.tools ?? []];
+    // An extra tool needs a round to call it and one to answer.
+    const rounds = room.workspacePath || extra ? Math.max(extra ? 2 : 1, Math.min(6, settings.maxToolSteps)) : 1;
     let cost = 0, input = 0, output = 0;
     let active = primary;
     for (let round = 0; ; round++) {
@@ -78,7 +82,7 @@ export class ProviderRouter {
         const req = build(cfg);
         return {
           ...req, readOnly: true, signal, cwd: room.workspacePath || undefined,
-          tools: last ? undefined : inspectionTools, closedTools: inspectionTools, messages: [...req.messages, ...turns],
+          tools: last ? undefined : tools, closedTools: tools, messages: [...req.messages, ...turns],
           systemPrompt: req.systemPrompt + (last && turns.length ? '\nFinish now using the available evidence.' : ''),
           onWork: log ? (kind, target) => log.start(cfg.id, kind, target) : req.onWork,
         };
@@ -99,6 +103,7 @@ export class ProviderRouter {
         const key = call.name + JSON.stringify(call.arguments);
         const content = call.error ? call.error : fileTools.has(call.name)
           ? await inspectWorkspace(this.workspace, room, result.providerId, call, log, signal, seen.has(key))
+          : extra?.tools.some(t => t.name === call.name) ? extra.run(call)
           : 'Only file inspection is available in this role.';
         seen.add(key);
         turns.push({role: 'tool', toolName: call.name, toolCallId: call.id, content});

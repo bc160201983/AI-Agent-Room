@@ -28,7 +28,7 @@ export function WorkstreamBar({ room, busy, tab, onPanel }: Props) {
       <ListTodo size={15}/>{progress}
       {tasks.length > 0 && <i aria-hidden="true">{tasks.map(t => <em key={t.id} className={taskState(t, busy)}/>)}</i>}
     </button>
-    <button className={'goal-side' + (tab === 'side' ? ' lit' : '')} aria-pressed={tab === 'side'} title="Ask about the work without interrupting it" onClick={() => toggle('side')}>
+    <button className={'goal-side' + (tab === 'side' ? ' lit' : '')} aria-pressed={tab === 'side'} title="Ask or tell the orchestrator, without stopping the work" onClick={() => toggle('side')}>
       <MessageCircleQuestion size={16}/><span>Side chat</span></button>
   </section>;
 }
