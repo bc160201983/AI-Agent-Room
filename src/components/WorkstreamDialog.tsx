@@ -236,7 +236,7 @@ export function WorkstreamDialog({ team: teamSettings, folder, room, from, busy,
         <div className="field"><span>Autonomy</span>
           <AutonomyMenu id="stream-autonomy" className="select-button" value={autonomy} onChange={setAutonomy}/>
           <small>{autonomyLevels.find(l => l.id === autonomy)!.desc}</small></div>
-        {busy && <p className="stream-intro">Autonomy changes now. The goal, orchestrator, agents and check change with your next message.</p>}
+        {busy && <p className="stream-intro">Changes apply from the next step, while it works. A task already underway finishes with its agent.</p>}
       </div>}
       {error && <p className="stream-error" role="alert">{error}</p>}
       <footer>

@@ -1,4 +1,5 @@
 import type { CliUpdate } from './agentCli';
+import type { AppUpdate } from './appUpdates';
 export type ProviderId = 'claude' | 'chatgpt' | 'gemini' | 'ollama' | 'openrouter';
 
 export type ConnectionMode = 'api' | 'cli';
@@ -283,6 +284,8 @@ export interface AppSettings {
   defaultJudge: ProviderId;
   // Look for newer agent CLIs every few hours. Updating always needs your click.
   cliUpdateChecks: boolean;
+  // Look for a newer AI Agent Room every few hours. Updating always needs your click.
+  appUpdateChecks: boolean;
   notifications: NotificationSettings;
   // The editor that opens projects and files, or auto for the first one found.
   editor: string;
@@ -558,6 +561,7 @@ export type StreamEvent =
   | { type: 'run_complete'; roomId: string; stopped?: boolean }
   | { type: 'run_error'; roomId: string; error: string }
   | { type: 'cli_updates'; updates: CliUpdate[] }
+  | { type: 'app_update'; update: AppUpdate }
   | { type: 'notifications'; items: AppNotification[] }
   // A desktop alert was clicked.
   | { type: 'open_room'; roomId: string };

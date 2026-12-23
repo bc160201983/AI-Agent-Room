@@ -42,7 +42,9 @@ It runs on this computer, in the folder you choose, while the app is open. The g
 
 With one agent at a time and no check, edits are written straight to the folder, as before. Each task's merge shows in its reply as Git steps, and a merged change can still be reverted from the chat.
 
-**Stop** ends the work and puts the current task back on the list. **Continue** carries on with what is left, starting with a task that was stopped partway, also after the app restarts. The agent gets its earlier report on that task and continues from there instead of starting over. A message you write while it works waits until the run finishes. Choose **Send now** on it to pass it on straight away: each agent at work reads it at its next step, and the orchestrator before its next turn. If you ask it to stop and save, the agents save their work and the orchestrator ends the run, saying what is done and what is left. **Stop** ends the run at once. Choose the orchestrator’s name in the message box to change the goal, models or autonomy.
+**Stop** ends the work and puts the current task back on the list. **Continue** carries on with what is left, starting with a task that was stopped partway, also after the app restarts. The agent gets its earlier report on that task and continues from there instead of starting over. A message you write while it works waits until the run finishes. Choose **Send now** on it to pass it on straight away: each agent at work reads it at its next step, and the orchestrator before its next turn. If you ask it to stop and save, the agents save their work and the orchestrator ends the run, saying what is done and what is left. **Stop** ends the run at once. Choose the orchestrator’s name in the message box to change the goal, models or autonomy. Changes apply from the next step, also while it works, and a task already underway finishes with its agent. You can also ask in the chat, for example “use Claude for the tasks” or “let Claude orchestrate”. The orchestrator can switch to an agent you name, but never changes the team on its own.
+
+Agent CLIs run with their own edit and shell tools turned off, so every change goes through the app. Some agents take that for a read-only project. The app tells them it isn't, and tells the orchestrator to give the task again when an agent says it can't write.
 
 **Side chat** answers questions about the work while it continues. It can read the project but can’t change files, tasks or instructions.
 
@@ -128,6 +130,15 @@ When Gemini uses Antigravity (`agy`), a read-only project review uses the CLI’
 - **Models** lists the models the agent reports: `codex debug models`, `agy models`, the provider's list with your API key, or the models pulled into Ollama. Claude Code and Gemini CLI have no command that lists models, so the tab shows the names the app knows and says that they are not checked. Ticked models appear in the model pickers for rooms and workstreams. Until you change the list, pickers show the same models as before. Models the agent hides, and names the app knows that the agent didn't list, are labelled. **Make default** sets the model the agent uses. Save settings to keep these changes.
 - **Health** sums up the connection, sign-in, updates, model list and limits. A limit at 80% or more is a warning. **Test connection** sends one short message, which counts toward usage.
 - **Abilities & import** compares what the app does with the agent in API and CLI mode, such as images, reasoning effort, edits, read-only rooms and live plans. The table is checked against the real requests in the tests. MCP servers, plugins and skills set up in a CLI still work when it runs, but are not listed. For Claude Code and Codex, **Find sessions** reads that CLI's own session folder (`~/.claude/projects` or `~/.codex/sessions`, or the folder set by `CLAUDE_CONFIG_DIR` or `CODEX_HOME`). It runs only when you choose it. **Import** copies one session's messages into a new room. Tool calls, tool output and the agent's own instructions are left out. If the session's project folder still exists, the room opens it with project files locked. The original session is not changed. Antigravity and Gemini CLI sessions can't be imported.
+
+## App updates
+
+**Settings → General → About** shows the version you have. The installed app looks for a newer release on [GitHub](https://github.com/bc160201983/AI-Agent-Room/releases) about 30 seconds after it starts and every 6 hours. Turn this off with **Check every 6 hours**, or choose **Check for updates** at any time. A copy run from source doesn't update itself.
+
+When a new version is out, the bell shows **AI Agent Room … is available**. Choosing it opens the About card. Nothing changes until you choose **Update**:
+
+- **Windows, Linux AppImage and .deb**: the update downloads in the background while you keep working. When it's ready, save your work and choose **Restart to update**. The app closes, installs the new version and opens again. The `.deb` asks for your password to install it. If a download fails, try again or choose **Open the download page**.
+- **macOS**: **Update** opens the release page to download the new version. A Mac app can replace itself only when it is signed with an Apple Developer ID, which this app isn't yet.
 
 ## Agent CLI updates
 

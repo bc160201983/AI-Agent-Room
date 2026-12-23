@@ -74,7 +74,10 @@ module.exports = async function changes({win, db, root, evaluate, click, until, 
   await send('Read every file');
   await until("!!document.querySelector('.step-limit button') && " + idle);
   assert.match(await evaluate("document.querySelector('.step-limit').innerText"), /limit of 6 steps for one message/);
-  assert.ok(await evaluate("document.querySelector('.step-limit').getBoundingClientRect().bottom < document.querySelector('.timeline').getBoundingClientRect().bottom"), 'Sending scrolls to the new message');
+  // The chat may still be scrolling on a slower machine.
+  const inView = "document.querySelector('.step-limit').getBoundingClientRect().bottom < document.querySelector('.timeline').getBoundingClientRect().bottom";
+  await until(inView).catch(() => {});
+  assert.ok(await evaluate(inView), 'Sending scrolls to the new message');
   await snap('Step-Limit');
   looping = false;
   await click('.step-limit button');

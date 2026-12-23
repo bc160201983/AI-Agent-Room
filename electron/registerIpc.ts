@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { AgentCliUpdater } from './services/agentCliUpdates';
 import { NotificationCenter } from './services/notificationCenter';
 import { AgentAccounts } from './services/agentAccounts';
@@ -24,6 +24,8 @@ import { OrchestratorEngine } from './orchestrator/orchestratorEngine';
 import { GitService } from './services/gitService';
 import { PhoneRemote } from './services/phoneRemote';
 import { PcLinks } from './services/pcLinks';
+import { AppUpdates } from './services/appUpdates';
+import type { AppUpdate } from '../shared/appUpdates';
 
 interface Services {
   store: SecretAndDataStore;
@@ -38,10 +40,11 @@ interface Services {
   importer?: SessionImporter;
   phone?: PhoneRemote;
   pcs?: PcLinks;
+  appUpdates?: AppUpdates;
 }
 
 export function registerIpcHandlers(services: Services) {
-  const { store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications, accounts, importer, phone, pcs } = services;
+  const { store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications, accounts, importer, phone, pcs, appUpdates } = services;
   const terminals = new Map<string, string>();
   function stopRoom(id: string) {
     orchestrator.abortRoom(id);
@@ -152,6 +155,13 @@ export function registerIpcHandlers(services: Services) {
     if (!root) throw new Error('Open a project folder first.');
     return insideProject(root, relative);
   }
+  // The app's own updates. Without the service, as when run from source, the app doesn't update itself.
+  const noUpdates = (): AppUpdate => ({ current: app.getVersion(), status: 'off', installs: false });
+  ipcMain.handle('appUpdates:get', () => appUpdates?.get() ?? noUpdates());
+  ipcMain.handle('appUpdates:check', () => appUpdates?.check() ?? noUpdates());
+  ipcMain.handle('appUpdates:download', () => appUpdates?.download() ?? noUpdates());
+  ipcMain.handle('appUpdates:openRelease', () => appUpdates?.openReleasePage());
+  ipcMain.handle('appUpdates:install', () => appUpdates?.install() ?? false);
   ipcMain.handle('editors:list', () => findEditors(true).then(list => list.map(({ id, name }) => ({ id, name }))));
   const git = new GitService();
   ipcMain.handle('git:info', (_e, folder: unknown) => typeof folder === 'string' && folder ? git.info(folder) : { repo: false });

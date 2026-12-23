@@ -25,17 +25,18 @@ child.on('exit', code => { exited = code ?? 'signal'; });
 const problems = /Error occurred in handler|Cannot find module|App threw an error|Unable to load preload|Uncaught /;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function evaluate(target, expression) {
+async function evaluate(target, expression, awaitPromise = false) {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const answer = new Promise(resolve => { socket.onmessage = event => resolve(JSON.parse(event.data)); });
-  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
-  const reply = await answer;
+  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise } }));
+  const reply = await Promise.race([answer, wait(30_000).then(() => ({ result: { result: { value: 'timed out' } } }))]);
   socket.close();
   return reply.result?.result?.value;
 }
 
 let shown = false;
+let updateCheck = 'not run';
 try {
   for (let i = 0; i < 90 && !shown && exited === null && !problems.test(log); i++) {
     await wait(1000);
@@ -43,6 +44,8 @@ try {
     const page = targets.find(t => t.type === 'page' && /index\.html/.test(t.url));
     if (page) shown = await evaluate(page, "document.title + ' | ' + document.body.innerText")
       .then(text => typeof text === 'string' && text.includes('New room')).catch(() => false);
+    // A real update check against GitHub, for the log only: before the first release there is nothing to find.
+    if (shown) updateCheck = await evaluate(page, "window.agentRoom.appUpdates.check().then(u => JSON.stringify(u))", true).catch(error => String(error));
   }
 } finally {
   if (process.platform === 'win32') {
@@ -58,5 +61,6 @@ if (found || !shown || exited !== null) {
   throw new Error(found ? 'Startup error: ' + found[0] : exited !== null ? 'The app exited early (' + exited + ')' : 'The window never showed the sidebar');
 }
 console.log('The packaged app started and showed its window: ' + app);
+console.log('Update check: ' + updateCheck);
 // Helper processes can hold the output pipes open for a moment after the app is stopped.
 process.exit(0);

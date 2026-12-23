@@ -15,7 +15,13 @@ files:
 asarUnpack:
   - dist-electron/search.cjs
   - dist-electron/history.cjs
-publish: null
+# Where installed copies look for updates. electron-builder writes the update files (latest.yml and
+# latest-linux.yml) next to the installers, and the release workflow uploads them. It publishes nothing itself.
+publish:
+  provider: github
+  owner: bc160201983
+  repo: AI-Agent-Room
+  releaseType: release
 
 mac:
   category: public.app-category.developer-tools

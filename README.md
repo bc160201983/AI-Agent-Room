@@ -58,6 +58,18 @@ Removing the app keeps your rooms and settings.
 
 </details>
 
+<details>
+<summary><b>Updating</b></summary>
+
+The app checks [Releases](https://github.com/bc160201983/AI-Agent-Room/releases) for a new version shortly after it starts and every 6 hours. When one is out, a notice appears under the bell. Nothing changes until you choose to update, so you can save your work first.
+
+- **Windows, Linux AppImage and .deb**: open **Settings → General** and choose **Update**. The new version downloads in the background. Then choose **Restart to update**. The `.deb` asks for your password to install it.
+- **macOS**: **Update** opens the download page. The app isn't signed with an Apple Developer ID yet, and macOS only lets a signed app replace itself.
+
+Turn off the automatic check with **Check every 6 hours** in the same place.
+
+</details>
+
 ## Features
 
 ### Rooms: one conversation, one or more agents
@@ -104,6 +116,7 @@ Describe a goal, and the orchestrator plans tasks, gives each one to an agent an
 - **Attachments.** Add files, PDFs, Word documents and screenshots to a message.
 - **History you can trust.** Checkpoints, archive and restore, forks, and automatic backups that recover a damaged room.
 - **Agent management.** See each CLI's sign-in, plan limits, models and health. Get told about CLI updates, and import Claude Code or Codex sessions into a room.
+- **Updates you control.** The app tells you when a new version is out, downloads it when you choose to, and installs it when you restart.
 
 ### Your phone
 

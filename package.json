@@ -32,6 +32,7 @@
     "cross-env": "^7.0.3",
     "diff": "^8.0.4",
     "electron": "^45.8.2",
+    "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.4",
     "lucide-react": "^0.469.0",

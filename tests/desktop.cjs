@@ -19,13 +19,14 @@ require('esbuild').buildSync({
     'export * from "./electron/services/sessionImport"',
     'export * from "./electron/services/phoneRemote"',
     'export * from "./electron/services/pcLinks"',
+    'export * from "./electron/services/appUpdates"',
   ].join('\n')},
   bundle: true, platform: 'node', external: ['electron'], outfile: fixture,
 });
 for (const script of ['history.cjs','search.cjs']) {
   fs.copyFileSync(path.resolve('dist-electron', script), path.join(dir, script));
 }
-const {SecretAndDataStore, WorkspaceService, TerminalService, OrchestratorEngine, registerIpcHandlers, AgentAccounts, SessionImporter, PhoneRemote, PcLinks} = require(fixture);
+const {SecretAndDataStore, WorkspaceService, TerminalService, OrchestratorEngine, registerIpcHandlers, AgentAccounts, SessionImporter, AppUpdates, PhoneRemote, PcLinks} = require(fixture);
 const db = new SecretAndDataStore(dir);
 const clients = ['claude','chatgpt','gemini'];
 const events = [];
@@ -151,7 +152,7 @@ async function test(){
     }
   };
   const orchestrator = new OrchestratorEngine(db,providerRegistry,workspaceService,terminalService,emitEvent);
-  const agents = require('./desktopAgents.cjs').services({AgentAccounts, SessionImporter, db, dir});
+  const agents = require('./desktopAgents.cjs').services({AgentAccounts, SessionImporter, AppUpdates, db, dir, emitEvent});
   // Phone access listens on this computer only, on a free port, in place of the Tailscale address.
   const phonePort = 41000 + Math.floor(Math.random() * 9000);
   fs.writeFileSync(path.join(dir, 'phone.json'), JSON.stringify({enabled: false, port: phonePort, phones: []}));
@@ -164,7 +165,7 @@ async function test(){
   // This PC's links to the user's other PCs.
   const pcs = new PcLinks(dir, () => undefined, event => { if (!win.isDestroyed()) win.webContents.send('pcs:event', event); }, 'Desk');
   registerIpcHandlers({store:db,workspaceService,terminalService,providerRegistry,orchestrator,emitEvent,
-    accounts:agents.accounts,importer:agents.importer,updater:agents.updater,phone,pcs});
+    accounts:agents.accounts,importer:agents.importer,updater:agents.updater,appUpdates:agents.appUpdates,phone,pcs});
   win=new BrowserWindow({show:false,width:1440,height:900,useContentSize:true,frame:false,
     webPreferences:{offscreen:true,preload:path.resolve('dist-electron/preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:false}});
   const errors=[];

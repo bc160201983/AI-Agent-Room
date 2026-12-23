@@ -14,6 +14,7 @@ The first release of AI Agent Room, a desktop app where Claude, ChatGPT, Gemini,
 - **You stay in control**: change cards with diffs, apply and revert, command approval with autonomy levels, read-only rooms and spending caps.
 - **See the work**: live Activity and Plan cards, a sidebar that shows what each agent is doing, and **Send now** to tell a working agent something without stopping it.
 - **Agent management**: sign-in, plan limits, models and health for each CLI, update alerts, and importing Claude Code or Codex sessions.
+- **App updates**: the app tells you when a new version is out. On Windows and Linux it downloads the update when you choose **Update** and installs it when you choose **Restart to update**. On macOS, **Update** opens the download page. **Settings → General** shows your version.
 
 ### Downloads
 

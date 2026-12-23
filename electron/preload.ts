@@ -23,6 +23,7 @@ import {
   GitInfo,
 } from '../shared/types';
 import type { CliUpdate } from '../shared/agentCli';
+import type { AppUpdate } from '../shared/appUpdates';
 import type { AgentAccount, AgentModels } from '../shared/agents';
 import type { SessionSummary } from './services/sessionImport';
 import type { FullRoom, PhoneStatus } from '../shared/phone';
@@ -92,6 +93,14 @@ export interface AgentRoomApi {
     carryOn: (pcId: string, roomId: string) => Promise<void>;
     answer: (pcId: string, requestId: string, approved: boolean) => Promise<void>;
     onEvent: (callback: (event: PcEvent) => void) => () => void;
+  };
+  // The app's own updates from GitHub. Nothing downloads or installs until you choose to.
+  appUpdates: {
+    get: () => Promise<AppUpdate>;
+    check: () => Promise<AppUpdate>;
+    download: () => Promise<AppUpdate>;
+    openRelease: () => Promise<void>;
+    install: () => Promise<boolean>;
   };
   editors: {
     list: () => Promise<{ id: string; name: string }[]>;
@@ -240,6 +249,13 @@ const api: AgentRoomApi = {
       ipcRenderer.on('pcs:event', listener);
       return () => { ipcRenderer.removeListener('pcs:event', listener); };
     },
+  },
+  appUpdates: {
+    get: () => ipcRenderer.invoke('appUpdates:get'),
+    check: () => ipcRenderer.invoke('appUpdates:check'),
+    download: () => ipcRenderer.invoke('appUpdates:download'),
+    openRelease: () => ipcRenderer.invoke('appUpdates:openRelease'),
+    install: () => ipcRenderer.invoke('appUpdates:install'),
   },
   editors: {
     list: () => ipcRenderer.invoke('editors:list'),
