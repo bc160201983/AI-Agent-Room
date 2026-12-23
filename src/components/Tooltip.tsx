@@ -112,19 +112,10 @@ export const Tooltip: React.FC<TooltipProps> = ({
               width: 264,
               zIndex: 9999,
             }}
-            className="pointer-events-none rounded-xl border border-slate-700/90 bg-[#0b1220]/95 backdrop-blur-md px-3 py-2 shadow-2xl text-left"
+            className="tooltip"
           >
-            {title && (
-              <div className="flex items-center justify-between gap-2 mb-0.5">
-                <span className="text-[11px] font-semibold text-white">{title}</span>
-                {shortcut && (
-                  <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300">
-                    {shortcut}
-                  </span>
-                )}
-              </div>
-            )}
-            <p className="text-[11px] leading-snug text-slate-300">{description}</p>
+            {title && <b>{title}{shortcut && <kbd>{shortcut}</kbd>}</b>}
+            <p>{description}</p>
           </div>,
           document.body
         )}

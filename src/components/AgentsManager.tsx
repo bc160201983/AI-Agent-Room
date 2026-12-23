@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, CircleHelp, Copy, Download, Loader2, RefreshCw, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CircleHelp, Copy, Download, Loader2, XCircle } from 'lucide-react';
 import type { AppSettings, CliStatus, ProviderConfig, ProviderId, ProviderTestResult, Room, SecretStatus } from '../../shared/types';
 import { PROVIDER_IDS, PROVIDER_META } from '../../shared/pricing';
 import { CliUpdate, updateReady } from '../../shared/agentCli';
@@ -26,8 +26,6 @@ interface Props {
   initial?: ProviderId;
 }
 
-const card = 'rounded-xl border border-slate-800 bg-[#080c14] p-4';
-const smallButton = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 disabled:opacity-60';
 const message = (error: unknown) => error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(error);
 const ready = <T,>(value: Loaded<T> | undefined): T | undefined =>
   value && value !== 'loading' && !(typeof value === 'object' && 'failed' in value) ? value as T : undefined;
@@ -49,30 +47,24 @@ function used(window: UsageWindow) {
   return window.usedPercent ?? (window.remainingPercent !== undefined ? 100 - window.remainingPercent : undefined);
 }
 
-const tone = { ok: 'text-emerald-300', warn: 'text-amber-200', bad: 'text-red-300', none: 'text-slate-400' } as const;
-function Mark({ kind }: { kind: keyof typeof tone }) {
+type Tone = 'ok' | 'warn' | 'bad' | 'none';
+function Mark({ kind }: { kind: Tone }) {
   const Icon = kind === 'ok' ? CheckCircle2 : kind === 'warn' ? AlertTriangle : kind === 'bad' ? XCircle : CircleHelp;
-  return <Icon className={'w-4 h-4 shrink-0 ' + tone[kind]} aria-label={{ ok: 'Fine', warn: 'Warning', bad: 'Problem', none: 'Unknown' }[kind]}/>;
+  return <Icon className={'tone-mark ' + kind} aria-label={{ ok: 'Fine', warn: 'Warning', bad: 'Problem', none: 'Unknown' }[kind]}/>;
 }
-const supportMark: Record<Support, keyof typeof tone> = { yes: 'ok', partly: 'warn', no: 'none' };
+const supportMark: Record<Support, Tone> = { yes: 'ok', partly: 'warn', no: 'none' };
 
 function UsageRow({ window }: { window: UsageWindow }) {
   const share = used(window);
-  const level = share === undefined ? 'bg-slate-600' : share >= 95 ? 'bg-red-400' : share >= 80 ? 'bg-amber-400' : 'bg-blue-500';
   const reset = window.resetsAt ? when(window.resetsAt) + ' · ' + untilText(window.resetsAt) : window.resetText;
-  return <div className="space-y-1.5" aria-label={window.label + (window.scope ? ' ' + window.scope : '')}>
-    <div className="flex items-baseline justify-between gap-3">
-      <span className="text-slate-200">{window.label}{window.scope && <span className="text-slate-400"> · {window.scope}</span>}</span>
-      <span className="text-slate-200 font-medium tabular-nums">
-        {window.usedPercent !== undefined ? Math.round(window.usedPercent) + '% used'
-          : window.remainingPercent !== undefined ? Math.round(window.remainingPercent) + '% left' : 'Not reported'}
-      </span>
+  return <div className={'usage-row' + (share === undefined ? '' : share >= 95 ? ' bad' : share >= 80 ? ' warn' : '')} aria-label={window.label + (window.scope ? ' ' + window.scope : '')}>
+    <p><span>{window.label}{window.scope && ' · ' + window.scope}</span>
+      <b>{window.usedPercent !== undefined ? Math.round(window.usedPercent) + '% used'
+        : window.remainingPercent !== undefined ? Math.round(window.remainingPercent) + '% left' : 'Not reported'}</b></p>
+    <div className="meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} aria-label={window.label + ' used'}>
+      <i style={{ width: Math.max(0, Math.min(100, share ?? 0)) + '%' }}/>
     </div>
-    <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={share}
-      aria-label={window.label + ' used'}>
-      <div className={'h-full rounded-full ' + level} style={{ width: Math.max(0, Math.min(100, share ?? 0)) + '%' }}/>
-    </div>
-    <div className="text-[11px] text-slate-400">{reset ? 'Resets ' + reset : 'No reset time reported'}</div>
+    <small>{reset ? 'Resets ' + reset : 'No reset time reported'}</small>
   </div>;
 }
 
@@ -152,13 +144,13 @@ export function AgentsManager({ draft, onDraft, secretStatus, cliStatus, updates
   const accountTab = () => {
     if (!cliMode) {
       const secret = secretStatus[selected];
-      return <div className={card + ' space-y-2'}>
-        <h4 className="text-sm font-semibold text-white">{selected === 'ollama' ? 'Local server' : 'API key'}</h4>
+      return <div className="manager-block">
+        <h4>{selected === 'ollama' ? 'Local server' : 'API key'}</h4>
         {selected === 'ollama'
-          ? <p className="text-slate-400">Ollama runs on this computer at <span className="font-mono text-slate-300">{cfg.baseUrl || 'http://127.0.0.1:11434'}</span>. It has no account or usage limits.</p>
-          : <p className="text-slate-300">{secret?.hasApiKey ? <>Saved: <span className="font-mono">{secret.maskedKey}</span></> : 'No API key saved.'} <span className="text-slate-400">Change it on the Agents tab.</span></p>}
-        {selected !== 'ollama' && <p className="text-slate-400">API use is billed per request, so there are no plan limits to show. The app tracks spending under Costs.</p>}
-        {meta.supportsCli && <p className="text-slate-400">Switch {meta.shortLabel} to CLI mode to see the signed-in account and its plan limits.</p>}
+          ? <p>Ollama runs on this computer at <code>{cfg.baseUrl || 'http://127.0.0.1:11434'}</code>. It has no account or usage limits.</p>
+          : <p>{secret?.hasApiKey ? <>Saved: <code>{secret.maskedKey}</code></> : 'No API key saved.'} Change it on the Agents tab.</p>}
+        {selected !== 'ollama' && <p>API use is billed per request, so there are no plan limits to show. The app tracks spending under Costs.</p>}
+        {meta.supportsCli && <p>Switch {meta.shortLabel} to CLI mode to see the signed-in account and its plan limits.</p>}
       </div>;
     }
     const state = account?.state;
@@ -169,48 +161,44 @@ export function AgentsManager({ draft, onDraft, secretStatus, cliStatus, updates
       : state === 'error' || accountFailed ? { text: 'Could not check', kind: 'bad' as const }
       : { text: 'Unknown', kind: 'none' as const };
     return <>
-      <div className={card + ' space-y-3'} aria-label="Account">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <h4 className="text-sm font-semibold text-white">Account</h4>
-            <span className={'inline-flex items-center gap-1 text-[11px] ' + tone[badge.kind]}><Mark kind={badge.kind}/>{badge.text}</span>
-          </div>
-          <button className={smallButton} disabled={accountLoading} onClick={() => loadAccount(selected, true)}>
-            {accountLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <RefreshCw className="w-3.5 h-3.5"/>}<span>Check again</span>
-          </button>
-        </div>
-        <div className="grid grid-cols-3 gap-3">
-          <div className="min-w-0"><div className="text-slate-400 mb-1">Signed in as</div><div className="text-slate-200 truncate" title={account?.identity}>{account?.identity ?? '—'}</div></div>
-          <div><div className="text-slate-400 mb-1">Method</div><div className="text-slate-200">{account?.method ?? '—'}</div></div>
-          <div><div className="text-slate-400 mb-1">Plan</div><div className="text-slate-200">{account?.plan ?? '—'}</div></div>
-        </div>
-        {(account?.detail || accountFailed) && <p className={state === 'error' || accountFailed ? 'text-red-300' : 'text-slate-400'}>{accountFailed ?? account?.detail}</p>}
-        {account?.signIn && <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-slate-300">Sign in from a terminal:</span>
-          <code className="font-mono text-[11.5px] text-blue-100 bg-slate-950/70 rounded px-2 py-1">{account.signIn}</code>
-          <button className={smallButton} onClick={() => copy(account.signIn!)}><Copy className="w-3.5 h-3.5"/><span>{copied === account.signIn ? 'Copied' : 'Copy'}</span></button>
+      <div className="manager-block" aria-label="Account">
+        <header>
+          <h4>Account</h4>
+          <span className={'state ' + badge.kind}><Mark kind={badge.kind}/>{badge.text}</span>
+          <button className="btn small" disabled={accountLoading} onClick={() => loadAccount(selected, true)}>
+            {accountLoading && <Loader2 className="animate-spin"/>}Check again</button>
+        </header>
+        <dl className="facts">
+          <div><dt>Signed in as</dt><dd title={account?.identity}>{account?.identity ?? '—'}</dd></div>
+          <div><dt>Method</dt><dd>{account?.method ?? '—'}</dd></div>
+          <div><dt>Plan</dt><dd>{account?.plan ?? '—'}</dd></div>
+        </dl>
+        {(account?.detail || accountFailed) && <p className={state === 'error' || accountFailed ? 'bad' : undefined}>{accountFailed ?? account?.detail}</p>}
+        {account?.signIn && <div className="sign-in">
+          <span>Sign in from a terminal:</span><code>{account.signIn}</code>
+          <button className="btn small" onClick={() => copy(account.signIn!)}><Copy/>{copied === account.signIn ? 'Copied' : 'Copy'}</button>
         </div>}
-        <p className="text-[11px] text-slate-500">{name} reports this itself. The app does not sign in for you or open its sign-in files.</p>
+        <p className="fine">{name} reports this itself. The app does not sign in for you or open its sign-in files.</p>
       </div>
-      <div className={card + ' space-y-3'} aria-label="Usage limits">
-        <h4 className="text-sm font-semibold text-white">Usage limits</h4>
-        {accountLoading && <p className="text-slate-400 inline-flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin"/>Asking {name}…</p>}
+      <div className="manager-block" aria-label="Usage limits">
+        <h4>Usage limits</h4>
+        {accountLoading && <p className="busy"><Loader2 className="animate-spin"/>Asking {name}…</p>}
         {!accountLoading && account?.usage && <>
           {account.usage.windows.map((window, index) => <UsageRow key={index} window={window}/>)}
-          {account.usage.note && <p className="text-slate-400">{account.usage.note}</p>}
-          {account.usage.raw && <pre className="max-h-48 overflow-auto rounded-lg bg-slate-950/70 p-2 font-mono text-[11px] text-slate-300 whitespace-pre-wrap">{account.usage.raw}</pre>}
-          <p className="text-[11px] text-slate-500">From {account.usage.source} · checked {when(account.usage.checkedAt)}</p>
+          {account.usage.note && <p>{account.usage.note}</p>}
+          {account.usage.raw && <pre>{account.usage.raw}</pre>}
+          <p className="fine">From {account.usage.source} · checked {when(account.usage.checkedAt)}</p>
         </>}
-        {!accountLoading && !account?.usage && <p className="text-slate-400">{account?.usageNote ?? (accountFailed ? 'Limits could not be read.' : 'Not checked yet.')}</p>}
+        {!accountLoading && !account?.usage && <p>{account?.usageNote ?? (accountFailed ? 'Limits could not be read.' : 'Not checked yet.')}</p>}
       </div>
-      {update && <>
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h4 className="text-sm font-semibold text-white">Installation and updates</h4>
+      {update && <div className="manager-block">
+        <header>
+          <h4>Installation and updates</h4>
           <UpdateChecks updates={updates} checks={draft.cliUpdateChecks} onChecks={cliUpdateChecks => onDraft({ ...draft, cliUpdateChecks })}
             onCheck={onCheckUpdates} onFailure={setFailure}/>
-        </div>
+        </header>
         <CliUpdateCard cli={update} onUpdate={onUpdateCli} onCancel={onCancelCliUpdate} onFailure={setFailure}/>
-      </>}
+      </div>}
     </>;
   };
 
@@ -227,58 +215,51 @@ export function AgentsManager({ draft, onDraft, secretStatus, cliStatus, updates
       delete rest[selected];
       onDraft({ ...draft, pickerModels: rest });
     };
-    return <div className={card + ' space-y-3'} aria-label="Models">
-      <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div>
-          <h4 className="text-sm font-semibold text-white">Models</h4>
-          <p className="text-slate-400 mt-1">Ticked models appear in the model pickers for rooms and workstreams.
-            {custom ? ' You chose this list.' : ' Until you change this, the pickers show the models the app knows.'}</p>
-        </div>
-        <div className="flex gap-2">
-          {custom && <button className={smallButton} onClick={reset}>Use the app’s list</button>}
-          <button className={smallButton} disabled={models[key] === 'loading'} onClick={() => loadModels(selected)}>
-            {models[key] === 'loading' ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <RefreshCw className="w-3.5 h-3.5"/>}<span>List again</span>
-          </button>
-        </div>
-      </div>
-      {models[key] === 'loading' && <p className="text-slate-400 inline-flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin"/>Listing models…</p>}
-      {failedText(models[key]) && <p className="text-red-300">{failedText(models[key])}</p>}
-      {modelList?.error && <p className="text-red-300">{modelList.error}</p>}
-      {modelList?.note && <p className="text-slate-400">{modelList.note}</p>}
-      {modelList && <p className="text-[11px] text-slate-500">From {modelList.source} · {when(modelList.checkedAt)}</p>}
-      <div className="divide-y divide-slate-800/80">
+    return <div className="manager-block" aria-label="Models">
+      <header>
+        <p>Ticked models appear in the model pickers for rooms and workstreams.
+          {custom ? ' You chose this list.' : ' Until you change this, the pickers show the models the app knows.'}</p>
+        {custom && <button className="btn small" onClick={reset}>Use the app’s list</button>}
+        <button className="btn small" disabled={models[key] === 'loading'} onClick={() => loadModels(selected)}>
+          {models[key] === 'loading' && <Loader2 className="animate-spin"/>}List again</button>
+      </header>
+      {models[key] === 'loading' && <p className="busy"><Loader2 className="animate-spin"/>Listing models…</p>}
+      {failedText(models[key]) && <p className="bad">{failedText(models[key])}</p>}
+      {modelList?.error && <p className="bad">{modelList.error}</p>}
+      {modelList?.note && <p>{modelList.note}</p>}
+      <div className="model-rows">
         {rows.map(model => {
           const on = chosen.includes(model.id);
           const isDefault = cfg.model === model.id;
-          return <div key={model.id} className="flex items-center gap-3 py-2">
-            <input type="checkbox" className="accent-blue-500" checked={on} aria-label={'Show ' + (model.name ?? model.id) + ' in pickers'}
+          return <div key={model.id}>
+            <input type="checkbox" checked={on} aria-label={'Show ' + (model.name ?? model.id) + ' in pickers'}
               onChange={event => setPicker(event.target.checked ? [...chosen, model.id] : chosen.filter(id => id !== model.id))}/>
-            <div className="min-w-0 flex-1">
-              <div className="text-slate-200">{model.id === 'default' ? 'Default model' : model.name ?? model.id}
-                {model.hiddenByAgent && <span className="ml-2 text-[11px] text-slate-400">Hidden by {name}</span>}
-                {fromAgent && !model.listed && model.id !== 'default' && <span className="ml-2 text-[11px] text-amber-200">Not listed by {name}</span>}
-              </div>
+            <span>
+              <b>{model.id === 'default' ? 'Default model' : model.name ?? model.id}
+                {model.hiddenByAgent && <em>Hidden by {name}</em>}
+                {fromAgent && !model.listed && model.id !== 'default' && <em className="asks">Not listed by {name}</em>}
+              </b>
               {(() => {
                 const details = [model.efforts?.length ? 'effort ' + model.efforts.join(', ') : '',
                   model.contextWindow ? Math.round(model.contextWindow / 1000) + 'K context' : '', model.description ?? ''].filter(Boolean).join(' · ');
                 const id = model.id !== 'default' && model.name;
-                if (model.id === 'default') return <div className="text-[11px] text-slate-400">The agent chooses its own model.</div>;
-                return (id || details) ? <div className="text-[11px] text-slate-400 truncate">
-                  {id && <span className="font-mono">{model.id}</span>}{id && details ? ' · ' : ''}{details}
-                </div> : null;
+                if (model.id === 'default') return <small>The agent chooses its own model.</small>;
+                const line = (id ? model.id : '') + (id && details ? ' · ' : '') + details;
+                return line ? <small title={line}>{line}</small> : null;
               })()}
-            </div>
-            {isDefault ? <span className="text-[11px] px-2 py-0.5 rounded border border-blue-500/30 bg-blue-500/15 text-blue-300">Default</span>
-              : <button className={smallButton} onClick={() => onDraft({ ...draft, providers: { ...draft.providers, [selected]: { ...cfg, model: model.id } } })}>Make default</button>}
+            </span>
+            {isDefault ? <strong>Default</strong>
+              : <button className="btn quiet small" onClick={() => onDraft({ ...draft, providers: { ...draft.providers, [selected]: { ...cfg, model: model.id } } })}>Make default</button>}
           </div>;
         })}
-        {!rows.length && <p className="py-2 text-slate-400">No models to show.</p>}
+        {!rows.length && <p>No models to show.</p>}
       </div>
+      {modelList && <p className="fine">From {modelList.source} · {when(modelList.checkedAt)}</p>}
     </div>;
   };
 
   const healthTab = () => {
-    const checks: Array<{ label: string; kind: keyof typeof tone; text: string }> = [];
+    const checks: Array<{ label: string; kind: Tone; text: string }> = [];
     checks.push(cfg.enabled ? { label: 'Team', kind: 'ok', text: 'On. Rooms can use it.' } : { label: 'Team', kind: 'warn', text: 'Off. Turn it on in the Agents tab.' });
     if (cliMode) {
       const cli = cliStatus[selected];
@@ -320,23 +301,19 @@ export function AgentsManager({ draft, onDraft, secretStatus, cliStatus, updates
     }
     const test = tests[selected];
     const result = ready(test);
-    return <div className={card + ' space-y-3'} aria-label="Health">
-      <h4 className="text-sm font-semibold text-white">Health</h4>
-      <ul className="space-y-2">
-        {checks.map(check => <li key={check.label} className="flex items-start gap-2">
-          <Mark kind={check.kind}/><span className="w-24 shrink-0 text-slate-400">{check.label}</span><span className="text-slate-200">{check.text}</span>
-        </li>)}
-        {result && <li className="flex items-start gap-2"><Mark kind={result.ok ? 'ok' : 'bad'}/><span className="w-24 shrink-0 text-slate-400">Test</span>
-          <span className="text-slate-200">{result.message} ({result.latencyMs} ms)</span></li>}
-        {failedText(test) && <li className="flex items-start gap-2"><Mark kind="bad"/><span className="w-24 shrink-0 text-slate-400">Test</span><span className="text-red-300">{failedText(test)}</span></li>}
+    return <div className="manager-block" aria-label="Health">
+      <ul className="health">
+        {checks.map(check => <li key={check.label}><Mark kind={check.kind}/><b>{check.label}</b><span>{check.text}</span></li>)}
+        {result && <li><Mark kind={result.ok ? 'ok' : 'bad'}/><b>Test</b><span>{result.message} ({result.latencyMs} ms)</span></li>}
+        {failedText(test) && <li><Mark kind="bad"/><b>Test</b><span className="bad">{failedText(test)}</span></li>}
       </ul>
-      <div className="flex items-center gap-3 flex-wrap">
-        <button className={smallButton} disabled={test === 'loading'} onClick={() => {
+      <div className="test-line">
+        <button className="btn" disabled={test === 'loading'} onClick={() => {
           setTests(prev => ({ ...prev, [selected]: 'loading' }));
           onTest(selected).then(res => setTests(prev => ({ ...prev, [selected]: res })))
             .catch(error => setTests(prev => ({ ...prev, [selected]: { failed: message(error) } })));
-        }}>{test === 'loading' ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <RefreshCw className="w-3.5 h-3.5"/>}<span>Test connection</span></button>
-        <span className="text-[11px] text-slate-500">Sends one short message, which counts toward usage.</span>
+        }}>{test === 'loading' && <Loader2 className="animate-spin"/>}Test connection</button>
+        <small>Sends one short message, which counts toward usage.</small>
       </div>
     </div>;
   };
@@ -346,97 +323,79 @@ export function AgentsManager({ draft, onDraft, secretStatus, cliStatus, updates
     const found = source ? sessions[source] : undefined;
     const list = ready(found);
     return <>
-      <div className={card} aria-label="Abilities">
-        <h4 className="text-sm font-semibold text-white mb-3">What the app can do with {meta.shortLabel}</h4>
-        <table className="w-full text-left">
-          <thead><tr className="text-slate-400">
-            <th className="font-normal pb-2 w-48">Ability</th>
-            <th className="font-normal pb-2">API mode{cfg.mode === 'api' && ' (current)'}</th>
-            {meta.supportsCli && <th className="font-normal pb-2">CLI mode{cfg.mode === 'cli' && ' (current)'}</th>}
+      <div className="manager-block" aria-label="Abilities">
+        <h4>What the app can do with {meta.shortLabel}</h4>
+        <table className="abilities">
+          <thead><tr>
+            <th>Ability</th>
+            <th>API mode{cfg.mode === 'api' && ' (current)'}</th>
+            {meta.supportsCli && <th>CLI mode{cfg.mode === 'cli' && ' (current)'}</th>}
           </tr></thead>
-          <tbody className="align-top">
-            {abilities.map(row => <tr key={row.id} className="border-t border-slate-800/80">
-              <td className="py-2 pr-3 text-slate-200">{row.label}</td>
-              {[row.api, ...(meta.supportsCli ? [row.cli] : [])].map((cell, index) => <td key={index} className="py-2 pr-3">
-                {cell ? <span className="flex items-start gap-1.5"><Mark kind={supportMark[cell.support]}/><span className="text-slate-300">{cell.how}</span></span>
-                  : <span className="text-slate-500">—</span>}
+          <tbody>
+            {abilities.map(row => <tr key={row.id}>
+              <th scope="row">{row.label}</th>
+              {[row.api, ...(meta.supportsCli ? [row.cli] : [])].map((cell, index) => <td key={index}>
+                {cell ? <span><Mark kind={supportMark[cell.support]}/>{cell.how}</span> : '—'}
               </td>)}
             </tr>)}
           </tbody>
         </table>
-        {meta.supportsCli && <p className="text-[11px] text-slate-500 mt-3">MCP servers, plugins and skills set up in {cliName(selected, cliStatus[selected])} still work when it runs, but the app does not list them here.</p>}
+        {meta.supportsCli && <p className="fine">MCP servers, plugins and skills set up in {cliName(selected, cliStatus[selected])} still work when it runs, but the app does not list them here.</p>}
       </div>
-      {source && <div className={card + ' space-y-3'} aria-label="Import sessions">
-        <div className="flex items-start justify-between gap-3 flex-wrap">
-          <div className="max-w-xl">
-            <h4 className="text-sm font-semibold text-white">Import past {source === 'claude' ? 'Claude Code' : 'Codex'} sessions</h4>
-            <p className="text-slate-400 mt-1">Copies a session’s messages into a new room. Tool calls, tool output and the agent’s own instructions are left out, and the original stays as it is.
-              The app reads {source === 'claude' ? 'Claude Code' : 'Codex'}’s session folder only when you ask.</p>
-          </div>
-          <button className={smallButton} disabled={found === 'loading'} onClick={() => {
+      {source && <div className="manager-block" aria-label="Import sessions">
+        <header>
+          <h4>Import past {source === 'claude' ? 'Claude Code' : 'Codex'} sessions</h4>
+          <button className="btn small" disabled={found === 'loading'} onClick={() => {
             setSessions(prev => ({ ...prev, [source]: 'loading' }));
             api.sessions(source).then(items => setSessions(prev => ({ ...prev, [source]: items })))
               .catch(error => setSessions(prev => ({ ...prev, [source]: { failed: message(error) } })));
-          }}>{found === 'loading' ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <RefreshCw className="w-3.5 h-3.5"/>}<span>{found ? 'Look again' : 'Find sessions'}</span></button>
-        </div>
-        {failedText(found) && <p className="text-red-300">{failedText(found)}</p>}
-        {list && !list.length && <p className="text-slate-400">No sessions found.</p>}
-        {list && list.length > 0 && <div className="divide-y divide-slate-800/80 max-h-72 overflow-y-auto">
-          {list.map(session => <div key={session.file} className="flex items-center gap-3 py-2">
-            <div className="min-w-0 flex-1">
-              <div className="text-slate-200 truncate" title={session.title}>{session.title}</div>
-              <div className="text-[11px] text-slate-400 truncate" title={session.folder}>{when(session.updatedAt)}{session.folder ? ' · ' + session.folder : ''}</div>
-            </div>
-            <button className={smallButton} disabled={!!importing} onClick={() => {
+          }}>{found === 'loading' && <Loader2 className="animate-spin"/>}{found ? 'Look again' : 'Find sessions'}</button>
+        </header>
+        <p>Copies a session’s messages into a new room. Tool calls, tool output and the agent’s own instructions are left out, and the original stays as it is.
+          The app reads {source === 'claude' ? 'Claude Code' : 'Codex'}’s session folder only when you ask.</p>
+        {failedText(found) && <p className="bad">{failedText(found)}</p>}
+        {list && !list.length && <p>No sessions found.</p>}
+        {list && list.length > 0 && <div className="model-rows sessions">
+          {list.map(session => <div key={session.file}>
+            <span>
+              <b title={session.title}>{session.title}</b>
+              <small title={session.folder}>{when(session.updatedAt)}{session.folder ? ' · ' + session.folder : ''}</small>
+            </span>
+            <button className="btn small" disabled={!!importing} onClick={() => {
               setImporting(session.file);
               setFailure('');
               api.import(source, session.file).then(room => onImported?.(room)).catch(error => setFailure(message(error))).finally(() => setImporting(''));
-            }}>{importing === session.file ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <Download className="w-3.5 h-3.5"/>}<span>Import</span></button>
+            }}>{importing === session.file ? <Loader2 className="animate-spin"/> : <Download/>}Import</button>
           </div>)}
         </div>}
       </div>}
-      {selected === 'gemini' && cliMode && <p className="text-slate-400 px-1">{abilities.find(a => a.id === 'import')?.cli?.how}</p>}
+      {selected === 'gemini' && cliMode && <p>{abilities.find(a => a.id === 'import')?.cli?.how}</p>}
     </>;
   };
 
   const tabs: Array<[Tab, string]> = useMemo(() => [['account', 'Account'], ['models', 'Models'], ['health', 'Health'], ['abilities', 'Abilities & import']], []);
-  return <div className="grid grid-cols-[13rem_minmax(0,1fr)] gap-4 text-xs" aria-label="Manage agents">
-    <nav className="space-y-1" aria-label="Agents">
+  return <div className="manager" aria-label="Manage agents">
+    <nav aria-label="Agents">
       {PROVIDER_IDS.map(id => {
         const config = draft.providers[id];
-        const active = id === selected;
         const newer = config.mode === 'cli' && updates.some(cli => cli.providerId === id && updateReady(cli));
-        return <button key={id} onClick={() => setSelected(id)} aria-current={active ? 'true' : undefined}
-          className={'w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left border ' + (active ? 'border-blue-500/40 bg-blue-500/10' : 'border-transparent hover:bg-slate-800/60')}>
-          <AgentMark id={id} size={21}/>
-          <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5">
-              <span className={'font-medium ' + (config.enabled ? 'text-white' : 'text-slate-400')}>{PROVIDER_META[id].shortLabel}</span>
-              <span className="text-[10px] uppercase text-slate-500">{PROVIDER_META[id].supportsCli ? config.mode : 'api'}</span>
-              {newer && <span className="inline-block w-1.5 h-1.5 rounded-full bg-blue-400" aria-label="Update available"/>}
-            </span>
-            <span className="block truncate text-[11px] text-slate-400">{config.enabled ? summary(id) : 'Off'}</span>
-          </span>
+        return <button key={id} onClick={() => setSelected(id)} aria-current={id === selected ? 'true' : undefined} className={config.enabled ? undefined : 'off'}>
+          <AgentMark id={id} size={18}/>
+          <span><b>{PROVIDER_META[id].shortLabel}</b><small>{config.enabled ? summary(id) : 'Off'}</small></span>
+          {newer && <i aria-label="Update available"/>}
         </button>;
       })}
     </nav>
-    <section className="min-w-0 space-y-4" aria-label={meta.label}>
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2.5">
-          <AgentMark id={selected} size={24}/>
-          <span className="text-sm font-semibold text-white">{name}</span>
-          <span className="text-[11px] px-2 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-400">{cliMode ? 'CLI' : 'API'}</span>
-          {!cfg.enabled && <span className="text-[11px] text-slate-400">Off</span>}
-        </div>
-        <button className={smallButton} onClick={onEdit}>Edit connection</button>
+    <section aria-label={meta.label}>
+      <header>
+        <AgentMark id={selected} size={22}/>
+        <h3>{name}<small>{cliMode ? 'Local CLI' : 'API'}{!cfg.enabled && ', off'}</small></h3>
+        <button className="btn" onClick={onEdit}>Edit connection</button>
+      </header>
+      <div className="manager-tabs" role="tablist">
+        {tabs.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}
       </div>
-      <div className="flex gap-2 border-b border-slate-800" role="tablist">
-        {tabs.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
-          className={'px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-colors ' + (tab === id ? 'border-blue-500 text-blue-300' : 'border-transparent text-slate-400 hover:text-slate-200')}>
-          {label}
-        </button>)}
-      </div>
-      {failure && <div role="alert" className="text-red-300">{failure}</div>}
+      {failure && <p role="alert" className="bad">{failure}</p>}
       {tab === 'account' ? accountTab() : tab === 'models' ? modelsTab() : tab === 'health' ? healthTab() : abilitiesTab()}
     </section>
   </div>;

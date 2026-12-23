@@ -1,4 +1,4 @@
-import { BookmarkPlus, Archive, ChevronRight, CircleHelp, FolderOpen, LockKeyhole, Menu, PanelRight, PanelLeft, UnlockKeyhole, X, Sparkles, Flame, Minimize2, SlidersHorizontal, Bell, CircleAlert, CircleCheck, CircleX, CircleArrowUp, GitFork, Code2, FolderSearch, Search, Workflow } from 'lucide-react';
+import { BookmarkPlus, Archive, CircleHelp, Ellipsis, FolderOpen, LockKeyhole, PanelRight, PanelLeft, UnlockKeyhole, X, Sparkles, Flame, Minimize2, SlidersHorizontal, Bell, CircleAlert, CircleCheck, CircleX, CircleArrowUp, GitFork, Code2, FolderSearch, Search, Workflow } from 'lucide-react';
 import { useState } from 'react';
 import { AppNotification, ContextHealth, CostSummary, Room } from '../../shared/types';
 import { InspectorTab } from './InspectorPanel';
@@ -56,21 +56,15 @@ export function TopBar({room,health,costs,running,showSidebar,tab,canCollaborate
   const pending = room.diffProposals.filter(p=>p.status==='pending').length;
   const folder = room.workspacePath?.split(/[\\/]/).filter(Boolean).at(-1);
   return <header className="room-header">
-    <button className="icon-button" onClick={toggleLeft} aria-label="Toggle sidebar" title="Toggle sidebar">{showSidebar?<PanelLeft/>:<Menu/>}</button>
-    <span className="bar-divider"/>
+    {!showSidebar && <button className="icon-button" onClick={toggleLeft} aria-label="Toggle sidebar" title="Show the sidebar · Ctrl B"><PanelLeft/></button>}
     <strong title={room.name}>{room.name}</strong>
-    <ChevronRight className="crumb" size={14}/>
     <button className="header-folder" onClick={onPick} title={room.workspacePath || 'Open folder'} disabled={running}>
-      <FolderOpen size={16}/><span>{folder || 'Open folder'}</span>
+      <FolderOpen size={15}/><span>{folder || 'Open folder'}</span>
     </button>
     <div className="spacer"/>
-    {health.activeMessageCount > 0 && <button className="header-cost" onClick={()=>onPanel('memory')}
+    {health.activeMessageCount > 0 && <button className={'header-cost'+(pct>=80?' high':'')} onClick={()=>onPanel('memory')}
       title={health.usedTokens.toLocaleString()+' of '+health.budgetTokens.toLocaleString()+' context tokens used'}>
-      <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
-        <circle cx="10" cy="10" r="8" fill="none" stroke="#404549" strokeWidth="2.5"/>
-        <circle cx="10" cy="10" r="8" fill="none" stroke={pct>=80?'#f4ba73':'var(--accent)'} strokeWidth="2.5"
-          pathLength="100" strokeDasharray={pct+' 100'} transform="rotate(-90 10 10)"/>
-      </svg>{pct}% context
+      {pct}% context
     </button>}
     <button className="header-cost" onClick={()=>onPanel('costs')} title="Estimated session spend">
       ${costs.totalCostUsd.toFixed(2)}
@@ -80,15 +74,15 @@ export function TopBar({room,health,costs,running,showSidebar,tab,canCollaborate
       {room.readOnlyWorkspace?<LockKeyhole size={14}/>:<UnlockKeyhole size={14}/>}
       <span>{room.readOnlyWorkspace?'Read only':'Writable'}</span>
     </button>
+    <div className="header-tools">
     <Alerts items={alerts} onSeen={onAlertsSeen} onOpen={onAlert} onClear={onClearAlerts}/>
-    <span className="bar-divider"/>
     <button className={'inspector-toggle '+(tab?'lit':'')} aria-label="Toggle inspector" title={(room.workstream?'Tasks, side chat, m':'M')+'emory, changes, terminal and costs'}
       onClick={()=>onPanel(tab?null:pending?'changes':room.workstream?'tasks':'memory')}>
-      <PanelRight size={17}/><span>Inspector</span>{!!pending && <b>{pending}</b>}
+      <PanelRight size={17}/>{!!pending && <b>{pending}</b>}
     </button>
     <div className="relative" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget)) setOpen(false);}}
       onKeyDown={e=>{if(e.key==='Escape') setOpen(false);}}>
-      <button aria-label="Room actions" onClick={()=>setOpen(!open)} title="Room actions" className="icon-button">{open?<X/>:<span className="ellipsis">•••</span>}</button>
+      <button aria-label="Room actions" onClick={()=>setOpen(!open)} title="Room actions" className="icon-button">{open?<X/>:<Ellipsis/>}</button>
       {open && <div className="popup actions" onClick={()=>setOpen(false)}>
         <strong>Room actions</strong>
         {!room.workstream && <button disabled={running || !canCollaborate || !room.messages.length} onClick={onRescue}><Flame/>War Room</button>}
@@ -104,6 +98,7 @@ export function TopBar({room,health,costs,running,showSidebar,tab,canCollaborate
         <button disabled={!room.workspacePath} onClick={onReveal}><FolderSearch/>Show project folder</button>
         <button onClick={onHelp}><CircleHelp/>Quick guide</button>
       </div>}
+    </div>
     </div>
   </header>;
 }

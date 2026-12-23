@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleSlash, ListTodo, Loader2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleSlash, Loader2 } from 'lucide-react';
 import type { AgentPlan, PlanStep, ProviderId } from '../../shared/types';
 import { PROVIDER_META } from '../../shared/pricing';
 import { planProgress } from '../../shared/plans';
@@ -28,10 +28,9 @@ function PlanCard({plan, live, named}: {plan: AgentPlan; live: boolean; named: b
     : total > 0 && done === total ? 'All steps done' : done + ' of ' + total + ' done';
   return <section className="work-history plan-card" aria-label={name + ' plan'}>
     <button className="work-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      <ListTodo size={15}/><b>Plan</b><span className="work-count" title={done + ' of ' + total + ' steps done'}>{done}/{total}</span>
+      {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}<b>Plan</b><span className="work-count" title={done + ' of ' + total + ' steps done'}>{done}/{total}</span>
       {named && <span className="plan-agent"><AgentMark id={plan.providerId} size={14}/>{name}</span>}
       <span className="work-summary" title={summary}>{summary}</span>
-      {expanded ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
     </button>
     {expanded && <ol className="plan-steps" aria-live="polite"
       title={plan.doneOnly ? name + ' reports only which steps are done.' : undefined}>

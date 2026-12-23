@@ -25,7 +25,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { HelpModal } from './components/HelpModal';
 import { WorkstreamDialog } from './components/WorkstreamDialog';
-import { WorkstreamBar } from './components/WorkstreamBar';
+import { StoppedLine, WorkstreamBar } from './components/WorkstreamBar';
 import { LiveRun, nextProgress, mergeStep, duration } from './activity';
 import { liveWork } from '../shared/liveWork';
 import { mergePlan, newerPlans } from '../shared/plans';
@@ -625,7 +625,7 @@ function App() {
       onPreview={previewProjectFile}
       onAttach={attach} onPlaybook={book=>playbook(book,draft.text)}
       onSettings={openSettings} onHelp={help} onError={notify} updates={updates} onUpdates={openClis}
-      pcs={pcs} remote={remotePc ? remote : null} onRemote={(pc,roomId)=>setRemote({pc,room:roomId})}/>}
+      pcs={pcs} remote={remotePc ? remote : null} onRemote={(pc,roomId)=>setRemote({pc,room:roomId})} onHide={()=>setLeft(false)}/>}
     <main className="stage">
       {remotePc ? <RemoteRoom key={remotePc.id+'/'+remote!.room} pc={remotePc} roomId={remote!.room} team={team}
         showSidebar={left} toggleLeft={()=>setLeft(!left)}/> : <>
@@ -636,7 +636,7 @@ function App() {
         alerts={alerts} onAlertsSeen={()=>void api.notifications.read().then(setAlerts).catch(notify)} onAlert={openAlert}
         onClearAlerts={()=>void api.notifications.clear().then(setAlerts).catch(notify)}
         forkAt={forkAt} onFork={fork} onFind={find} editor={editor} onEditor={openEditor} onReveal={reveal}/>
-      {room.workstream && <WorkstreamBar key={'goal-'+id} room={room} busy={busy} tab={panel} onPanel={setPanel} onContinue={carryOn}/>}
+      {room.workstream && <WorkstreamBar key={'goal-'+id} room={room} busy={busy} tab={panel} onPanel={setPanel}/>}
       {room.forkedFrom && room.messages.length===room.forkedFrom.messageCount && !forkNoted[id] && <div className="notice" role="status"><GitFork size={17}/>
         <span>Forked from {room.forkedFrom.name}. {root ? 'Both rooms work in the same project folder, so applied changes show up in both.' : 'The original room is unchanged.'}</span>
         <button className="icon-button" aria-label="Dismiss" title="Dismiss" onClick={()=>setForkNoted(prev=>({...prev,[id]:true}))}><X/></button>
@@ -670,6 +670,7 @@ function App() {
           replace(await api.rooms.update(id,room.workstream ? {workstream:{autonomy:'full'}} : {autoCommands:true}));
           for(const waiting of commands.filter(c=>c.roomId===id)) await api.orchestrator.answerCommand(waiting.id,true);
         })().catch(notify)}/>}
+      {room.workstream && !busy && <StoppedLine room={room} onContinue={carryOn}/>}
       {composer}
       {files.dragging && <div className="file-drop" role="status">
         <div><Paperclip size={28}/><strong>Drop files to attach</strong>

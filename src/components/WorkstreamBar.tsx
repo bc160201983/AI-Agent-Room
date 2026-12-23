@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ListTodo, MessageCircleQuestion, Play } from 'lucide-react';
+import { ListTodo, MessageCircleQuestion, Pause, Play } from 'lucide-react';
 import type { Room } from '../../shared/types';
 import { openTasks, taskState } from '../../shared/workstream';
 import type { InspectorTab } from './InspectorPanel';
@@ -10,10 +10,9 @@ interface Props {
   busy: boolean;
   tab: InspectorTab | null;
   onPanel: (tab: InspectorTab | null) => void;
-  onContinue: () => void;
 }
 
-export function WorkstreamBar({ room, busy, tab, onPanel, onContinue }: Props) {
+export function WorkstreamBar({ room, busy, tab, onPanel }: Props) {
   const [full, setFull] = useState(false);
   const { goal, template, tasks } = room.workstream!;
   const Icon = templateIcons[template] ?? templateIcons.general;
@@ -31,6 +30,16 @@ export function WorkstreamBar({ room, busy, tab, onPanel, onContinue }: Props) {
     </button>
     <button className={'goal-side' + (tab === 'side' ? ' lit' : '')} aria-pressed={tab === 'side'} title="Ask about the work without interrupting it" onClick={() => toggle('side')}>
       <MessageCircleQuestion size={16}/><span>Side chat</span></button>
-    {!busy && openTasks(room).length > 0 && <button className="goal-continue" onClick={onContinue}><Play size={13}/>Continue</button>}
+  </section>;
+}
+
+// Above the message box while a workstream with tasks left is not running.
+export function StoppedLine({ room, onContinue }: { room: Room; onContinue: () => void }) {
+  const { tasks } = room.workstream!;
+  if (!openTasks(room).length) return null;
+  return <section className="stopped-line" aria-label="Workstream stopped">
+    <span className="mark-tile"><Pause size={14}/></span>
+    <p><b>Stopped</b>{tasks.filter(t => t.status === 'done').length} of {tasks.length} tasks done. Continue picks up where it left off.</p>
+    <button className="btn primary goal-continue" onClick={onContinue}><Play/>Continue</button>
   </section>;
 }

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Play, TerminalSquare } from 'lucide-react';
+import { Play } from 'lucide-react';
 import type { CommandRequest } from '../../shared/types';
 import { PROVIDER_META } from '../../shared/pricing';
 import { commandSize, visibleCommand } from '../activity';
+import { AgentMark } from './Brand';
 
 interface Props {
   request: CommandRequest;
@@ -28,7 +29,7 @@ export function CommandApproval({request, onAnswer, onAlways, stream}: Props) {
   const size = commandSize(request.command);
   return <section className="command-approval" role="group" aria-labelledby={'ask-' + request.id}>
     <header id={'ask-' + request.id} role="status">
-      <TerminalSquare size={16}/><b>{PROVIDER_META[request.providerId].shortLabel} wants to run a command</b>
+      <span className="mark-tile"><AgentMark id={request.providerId} size={16}/></span><p><b>{PROVIDER_META[request.providerId].shortLabel}</b> wants to run a command</p>
     </header>
     <pre tabIndex={0} aria-label="Command">{visibleCommand(request.command)}</pre>
     {size && <p className="command-size">{size}. Scroll to read all of it.</p>}

@@ -1,15 +1,16 @@
 import React, { useRef, useState } from 'react';
-import { Archive, Check, CircleAlert, CircleArrowUp, CircleHelp, FileCode2, Folder, FolderOpen, FolderPlus, MessageSquare, Monitor, Pencil, Plus, RefreshCw, Search, Settings2, ChevronDown, ChevronRight, Loader2, X, Sparkles, Workflow } from 'lucide-react';
+import { Archive, Check, CircleAlert, CircleArrowUp, CircleHelp, FileCode2, Folder, FolderOpen, FolderPlus, MessageSquare, PanelLeft, Pencil, Plus, RefreshCw, Search, Settings2, ChevronDown, ChevronRight, Loader2, X, Sparkles, Workflow } from 'lucide-react';
 import { AppSettings, FileTreeNode, Playbook, ProviderId, Room, SearchResult } from '../../shared/types';
 import { BUILTIN_PLAYBOOKS, PROVIDER_IDS, PROVIDER_META } from '../../shared/pricing';
 import { Tooltip } from './Tooltip';
 import { fileDragType } from '../../shared/attachments';
-import { AgentMark, Logo } from './Brand';
+import { AgentMark, Logo, Ring } from './Brand';
 import { CliUpdate, updateReady } from '../../shared/agentCli';
 import { taskName } from '../../shared/workstream';
 import { LiveRun, roomWork } from '../activity';
 import type { LinkedPc } from '../../shared/pcs';
 import type { PhoneRoomSummary } from '../../shared/phone';
+import { awaitingApproval } from '../../shared/workSteps';
 
 function dragFile(event: React.DragEvent, path: string) {
   event.dataTransfer.effectAllowed = 'copy';
@@ -28,9 +29,10 @@ interface Props {
   updates?:CliUpdate[]; onUpdates?:(id:ProviderId)=>void;
   // The user's other PCs and their rooms, and the one of their rooms that is open here.
   pcs?:LinkedPc[]; remote?:{pc:string;room:string}|null; onRemote?:(pc:string,room:string)=>void;
+  onHide:()=>void;
 }
 export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={},files,showFiles,onFiles,onPick,onRefresh,onRoom,onNew,onNewStream,onArchived,onRename,
-  onSettings,onHelp,onPreview,onAttach,onPlaybook,onError,updates=[],onUpdates,pcs=[],remote=null,onRemote}:Props) {
+  onSettings,onHelp,onPreview,onAttach,onPlaybook,onError,updates=[],onUpdates,pcs=[],remote=null,onRemote,onHide}:Props) {
   const [query,setQuery] = useState('');
   const [found,setFound] = useState<SearchResult|null>(null);
   const searchId = useRef(0);
@@ -70,7 +72,7 @@ export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={
       return lines.length ? <ul className="agent-work" aria-label={'Now working in '+r.name}>
         {lines.map(line=>{
           const name = PROVIDER_META[line.agent].shortLabel;
-          return <li key={line.agent} title={name+' · '+line.text}><AgentMark id={line.agent} size={13}/><b>{name}</b><span>{line.text}</span></li>;
+          return <li key={line.agent} className={line.text===awaitingApproval?'asks':undefined} title={name+' · '+line.text}><AgentMark id={line.agent} size={13}/><b>{name}</b><span>{line.text}</span></li>;
         })}
       </ul> : null;
     }
@@ -90,7 +92,7 @@ export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={
       {r.id===room.id && name!==null ?
         <form onSubmit={e=>{e.preventDefault();rename();}}><input autoFocus aria-label={kind==='room'?'Room name':'Workstream name'} value={name} onKeyDown={e=>{if(e.key==='Escape')setName(null);}} onChange={e=>setName(e.target.value)}/><button><Check size={15}/></button></form>
       : <><button aria-current={r.id===room.id&&!remote} title={r.name + (waiting.has(r.id) ? ' · Waiting for your approval' : '')} onClick={()=>onRoom(r.id)}>
-          {waiting.has(r.id)?<CircleAlert size={16} className="needs-answer" aria-label="Waiting for your approval"/>:busy[r.id]?<Loader2 size={16} className="animate-spin"/>:r.workstream?<Workflow size={16}/>:<MessageSquare size={16}/>}<span>{r.name}</span>
+          {waiting.has(r.id)?<CircleAlert size={16} className="needs-answer" aria-label="Waiting for your approval"/>:busy[r.id]?<Ring size={14}/>:r.workstream?<Workflow size={16}/>:<MessageSquare size={16}/>}<span>{r.name}</span>
           {!!tasks.length && <small title={'Tasks done: '+tasks.filter(t=>t.status==='done').length+' of '+tasks.length}>{tasks.filter(t=>t.status==='done').length}/{tasks.length}</small>}
         </button>
         {r.id===room.id&&<button className="rename" title={'Rename '+kind} aria-label={'Rename '+kind} onClick={()=>setName(room.name)}><Pencil size={13}/></button>}</>}
@@ -102,20 +104,21 @@ export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={
     const current = remote?.pc===pc.id && remote.room===r.id;
     return <React.Fragment key={r.id}><div className={'room-link '+(current?'current':'')}>
       <button aria-current={current} title={r.name+' on '+pc.name+(r.asking?' · Waiting for your approval':'')} onClick={()=>onRemote?.(pc.id,r.id)}>
-        {r.asking?<CircleAlert size={16} className="needs-answer" aria-label="Waiting for your approval"/>:r.busy?<Loader2 size={16} className="animate-spin"/>:r.workstream?<Workflow size={16}/>:<MessageSquare size={16}/>}<span>{r.name}</span>
+        {r.asking?<CircleAlert size={16} className="needs-answer" aria-label="Waiting for your approval"/>:r.busy?<Ring size={14}/>:r.workstream?<Workflow size={16}/>:<MessageSquare size={16}/>}<span>{r.name}</span>
         {r.tasks && r.tasks.total>0 && <small title={'Tasks done: '+r.tasks.done+' of '+r.tasks.total}>{r.tasks.done}/{r.tasks.total}</small>}
       </button>
     </div>
     {r.busy && r.work.length>0 && <ul className="agent-work" aria-label={'Now working in '+r.name+' on '+pc.name}>
       {r.work.map(line=>{
         const name = PROVIDER_META[line.agent]?.shortLabel ?? line.agent;
-        return <li key={line.agent} title={name+' · '+line.text}><AgentMark id={line.agent} size={13}/><b>{name}</b><span>{line.text}</span></li>;
+        return <li key={line.agent} className={line.text===awaitingApproval?'asks':undefined} title={name+' · '+line.text}><AgentMark id={line.agent} size={13}/><b>{name}</b><span>{line.text}</span></li>;
       })}
     </ul>}</React.Fragment>;
   };
   return <aside className="rail">
-    <div className="brand"><Logo/>AI Agent Room</div>
-    <button className="new-room" onClick={onNew}><Plus size={18} strokeWidth={2.3}/>New room<kbd>Ctrl N</kbd></button>
+    <div className="brand"><Logo/>AI Agent Room
+      <button className="icon-button" onClick={onHide} aria-label="Toggle sidebar" title="Hide the sidebar · Ctrl B"><PanelLeft/></button></div>
+    <button className="new-room" onClick={onNew}><Plus size={16}/>New room<kbd>Ctrl N</kbd></button>
     <div className="rail-scroll">
       <div className="section-title">Rooms<button aria-label="Archived rooms" onClick={onArchived} title="Archive and checkpoints"><Archive size={15}/></button></div>
       <div className="rooms">
@@ -124,16 +127,13 @@ export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={
       <div className="section-title">Workstreams<button aria-label="New workstream" title="New workstream" onClick={onNewStream}><Plus size={17}/></button></div>
       {streams.length ? <div className="rooms streams">{streams.map(row)}</div>
         : <button className="rail-link" onClick={onNewStream} title="Give agents a goal and let an orchestrator plan and check the work"><Workflow size={16}/><span>Start a workstream</span></button>}
-      {pcs.length>0 && <>
-        <div className="section-title">Other PCs</div>
-        {pcs.map(pc=><div key={pc.id} className="pc-group" aria-label={'Rooms on '+pc.name}>
-          <div className="pc-name" title={pc.name+' · '+pc.address}><Monitor size={15}/><span>{pc.name}</span>
-            <i className={pc.state==='online'?'ready':''} aria-label={pc.state==='online'?'Connected':pc.state==='connecting'?'Connecting':'Not connected'}/></div>
+      {pcs.map(pc=><div key={pc.id} className="pc-group" aria-label={'Rooms on '+pc.name}>
+          <div className="pc-name" title={pc.name+' · '+pc.address}><span>{pc.name}</span>
+            <i className={pc.state==='online'?'ready':''}>{pc.state==='online'?'Online':pc.state==='connecting'?'Connecting':'Offline'}</i></div>
           {pc.state!=='online' ? <p className={'pc-note '+pc.state}>{pc.state==='connecting' ? 'Connecting…'
             : pc.state==='offline' ? 'Can\'t reach it. It may be off or asleep. Trying again.' : 'No longer paired. Remove it in Settings and pair again.'}</p>
             : pc.rooms.length ? <div className="rooms">{pc.rooms.map(r=>remoteRow(pc,r))}</div> : <p className="pc-note">No rooms yet.</p>}
         </div>)}
-      </>}
       <div className="section-title">Workspace{workspace && <button onClick={()=>{setFound(null);onRefresh();}} aria-label="Refresh project"><RefreshCw size={14}/></button>}</div>
       {workspace ? <>
         <button onClick={onFiles} className="rail-link" title={workspace}><FolderOpen size={16}/><span>{workspace.split(/[\\/]/).at(-1)}</span>{showFiles?<ChevronDown size={15}/>:<ChevronRight size={15}/>}</button>
@@ -160,17 +160,18 @@ export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={
       {books && BUILTIN_PLAYBOOKS.map(book=><button key={book.id} className="playbook" onClick={()=>onPlaybook(book)} title={book.description}>{book.name}</button>)}
     </div>
     <div className="rail-bottom">
-      <div className="section-title">Agents<button onClick={onSettings} aria-label="Manage agents" title="Manage agents"><Plus size={17}/></button></div>
+      <div className="agent-tiles" role="group" aria-label="Agents">
       {ids.map((id:ProviderId)=>{
         const cfg = team.providers[id];
         const update = settings.providers[id].mode==='cli' ? updates.find(u=>u.providerId===id && updateReady(u)) : undefined;
         return <button className="agent-row" key={id} onClick={update && onUpdates ? ()=>onUpdates(id) : onSettings}
-          title={update ? update.name+' '+update.latest+' is available. You have '+update.installed+'.' : cfg.enabled ? cfg.model+' · '+cfg.role : 'Connect this agent in Settings'}>
-          <AgentMark id={id}/><span>{PROVIDER_META[id].shortLabel}</span>{update && <CircleArrowUp size={14} className="update-mark" aria-label="Update available"/>}<small>{cfg.enabled?cfg.mode.toUpperCase():'Set up'}</small><i className={cfg.enabled?'ready':''}/>
+          title={PROVIDER_META[id].shortLabel+(update ? '. '+update.name+' '+update.latest+' is available. You have '+update.installed+'.' : cfg.enabled ? ', '+cfg.mode.toUpperCase()+' · '+cfg.model+' · '+cfg.role : '. Connect this agent in Settings')}>
+          <AgentMark id={id} size={17}/><span className="sr-only">{PROVIDER_META[id].shortLabel} {cfg.enabled?cfg.mode.toUpperCase():'Set up'}</span>{update && <CircleArrowUp size={14} className="update-mark" aria-label="Update available"/>}<i className={cfg.enabled?'ready':''}/>
         </button>;
       })}
-      {!ids.length && <button onClick={onSettings} className="rail-link">Connect an agent</button>}
-      <div className="rail-foot"><button onClick={onSettings}><Settings2 size={18}/>Settings</button>
+      {!ids.length && <button onClick={onSettings} className="agent-connect">Connect an agent</button>}
+      </div>
+      <div className="rail-foot"><button onClick={onSettings} title="Settings · Ctrl ," aria-label="Settings"><Settings2 size={18}/></button>
         <button onClick={onHelp} title="Quick guide" aria-label="Quick guide"><CircleHelp size={18}/></button></div>
     </div>
   </aside>;
@@ -207,16 +208,16 @@ const TreeItem: React.FC<{
         <div
           onClick={() => void handleToggleDir()}
           style={{ paddingLeft: `${depth * 10 + 4}px` }}
-          className="flex items-center gap-1.5 py-1 pr-1 rounded hover:bg-slate-800/60 text-xs text-slate-300 cursor-pointer"
+          className="flex items-center gap-1.5 py-1 pr-1 rounded hover:bg-slate-800/50 text-[13px] text-slate-300 cursor-pointer"
         >
           {loading ? (
-            <Loader2 className="w-3 h-3 text-blue-400 animate-spin shrink-0" />
+            <Loader2 className="w-3 h-3 text-slate-400 animate-spin shrink-0" />
           ) : expanded ? (
             <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
           ) : (
             <ChevronRight className="w-3 h-3 text-slate-500 shrink-0" />
           )}
-          <Folder className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+          <Folder className="w-3.5 h-3.5 text-slate-500 shrink-0" />
           <span className="truncate">{node.name}</span>
         </div>
         {expanded &&
@@ -237,7 +238,7 @@ const TreeItem: React.FC<{
   return (
     <div
       style={{ paddingLeft: `${depth * 10 + 18}px` }}
-      className="group flex items-center justify-between py-1 pr-1 rounded hover:bg-slate-800/60 text-xs text-slate-300"
+      className="group flex items-center justify-between py-1 pr-1 rounded hover:bg-slate-800/50 text-[13px] text-slate-300"
     >
       <button
         draggable onDragStart={event=>dragFile(event,node.relativePath)}
@@ -255,7 +256,7 @@ const TreeItem: React.FC<{
       >
         <button
           onClick={() => onAttach(node.relativePath)}
-          className="opacity-60 group-hover:opacity-100 text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 hover:bg-blue-500/30"
+          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-xs px-1.5 rounded text-slate-400 hover:text-slate-100"
         >
           + Add
         </button>

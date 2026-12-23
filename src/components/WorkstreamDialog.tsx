@@ -109,7 +109,6 @@ export function WorkstreamDialog({ team: teamSettings, folder, room, from, busy,
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const info = templateInfo(template);
-  const Icon = templateIcons[template];
 
   useEffect(() => {
     const node = dialog.current!;
@@ -160,7 +159,7 @@ export function WorkstreamDialog({ team: teamSettings, folder, room, from, busy,
     try { setRoot(await onPickFolder() ?? root); } catch (reason) { setError(errorText(reason)); }
   }
 
-  return <dialog ref={dialog} className="stream-dialog" aria-labelledby="stream-title" onCancel={event => { event.preventDefault(); onClose(); }}>
+  return <dialog ref={dialog} className={'stream-dialog' + (choosing ? ' choosing' : '')} aria-labelledby="stream-title" onCancel={event => { event.preventDefault(); onClose(); }}>
     <form onSubmit={submit}>
       <header>
         <h2 id="stream-title">{current ? 'Workstream settings' : from ? 'Turn into workstream' : 'New workstream'}</h2>
@@ -174,13 +173,14 @@ export function WorkstreamDialog({ team: teamSettings, folder, room, from, busy,
             const TemplateIcon = templateIcons[t.id];
             return <label key={t.id} className="template">
               <input type="radio" name="template" checked={template === t.id} onChange={() => setTemplate(t.id)}/>
-              <TemplateIcon size={19}/><span><b>{t.title}</b><small>{t.desc}</small></span>
+              <TemplateIcon size={18}/><span><b>{t.title}</b><small>{t.desc}</small></span>
             </label>;
           })}
         </div>
       </> : <div className="stream-fields">
-        {!current && <div className="stream-name"><Icon size={19}/>
-          <input aria-label="Workstream name" value={name} maxLength={80} placeholder="Name (optional)" onChange={e => setName(e.target.value)}/></div>}
+        <div className="stream-column">
+        {!current && <label className="field stream-name"><span>Name</span>
+          <input aria-label="Workstream name" value={name} maxLength={80} placeholder="Optional" onChange={e => setName(e.target.value)}/></label>}
         <label className="field"><span>Goal</span>
           <textarea ref={goalInput} rows={4} value={goal} onChange={e => { setGoal(e.target.value); setError(''); }}
             placeholder="What should be finished, and how will you know it works?"/>
@@ -190,6 +190,26 @@ export function WorkstreamDialog({ team: teamSettings, folder, room, from, busy,
             <FolderOpen size={16}/><span title={root ?? undefined}>{root ?? 'Choose a folder on this computer'}</span><em>{root ? 'Change' : 'Choose'}</em></button>
           <small>Changes are written straight to this folder. You can revert each one from Changes.</small>
         </div>}
+        <label className="field"><span>Check before work goes in</span>
+          <input aria-label="Check command" value={check} maxLength={500} placeholder="For example npm test (optional)" onChange={e => setCheck(e.target.value)}/>
+          <small>{committed ? 'Runs in each task’s copy, after the latest work is brought in. The work goes in only if it passes.'
+            : 'Runs in the folder after each task. Without Git, work that fails is already in the folder.'} It runs without asking, like a command you type.</small>
+        </label>
+        {!current && <fieldset className="field branch-picks">
+          <legend>Where the work goes</legend>
+          {([['current', 'Current branch' + (git?.branch ? ' (' + git.branch + ')' : '')], ['local', 'New local branch'], ['github', 'New branch on GitHub']] as const).map(([id, label]) =>
+            <label key={id} className="radio-field"><input type="radio" name="branch" checked={branchMode === id}
+              disabled={id !== 'current' && (!committed || (id === 'github' && !git?.origin))}
+              title={id === 'github' && committed && !git?.origin ? 'This repository has no origin on GitHub.' : undefined}
+              onChange={() => { setBranchMode(id); if (id !== 'current' && !branchName) setBranchName(suggestedBranch(name || goal.split('\n')[0])); }}/>{label}</label>)}
+          {branchMode !== 'current' && <input aria-label="Branch name" value={branchName} maxLength={100} onChange={e => { setBranchName(e.target.value); setError(''); }}/>}
+          <small>{branchHint}</small>
+        </fieldset>}
+        <div className="field"><span>Autonomy</span>
+          <AutonomyMenu id="stream-autonomy" className="select-button" value={autonomy} onChange={setAutonomy}/>
+          <small>{autonomyLevels.find(l => l.id === autonomy)!.desc}</small></div>
+        </div>
+        <div className="stream-column">
         <ModelField label="Orchestrator" hint="Plans the work and checks the results." value={orchestrator} team={teamSettings} agy={geminiAgy} onChange={setOrchestrator}/>
         <label className="check-field"><input type="checkbox" checked={same} onChange={e => { setSame(e.target.checked); if (!e.target.checked) setAgent(orchestrator); }}/>
           Use the same model for the agent</label>
@@ -200,12 +220,12 @@ export function WorkstreamDialog({ team: teamSettings, folder, room, from, busy,
             {orderedTeam(teamSettings).map(cfg => {
               const main = cfg.id === primary.providerId;
               const chosen = team.find(c => c.providerId === cfg.id);
-              return <label key={cfg.id} className="check-field">
-                <input type="checkbox" checked={!!chosen} disabled={main} aria-label={'Allow ' + PROVIDER_META[cfg.id].shortLabel}
+              return <label key={cfg.id} className="agent-pick">
+                <input type="checkbox" className="switch" checked={!!chosen} disabled={main} aria-label={'Allow ' + PROVIDER_META[cfg.id].shortLabel}
                   onChange={e => setHelpers(e.target.checked ? [...helpers, { providerId: cfg.id, model: cfg.model, reasoningEffort: cfg.reasoningEffort }]
                     : helpers.filter(h => h.providerId !== cfg.id))}/>
-                <AgentMark id={cfg.id} size={15}/><span>{PROVIDER_META[cfg.id].shortLabel}</span>
-                <small>{main ? 'Main agent · ' + modelName(primary) : modelName(chosen ?? { providerId: cfg.id, model: cfg.model })}</small>
+                <AgentMark id={cfg.id} size={17}/><span>{PROVIDER_META[cfg.id].shortLabel}</span>
+                <small>{main ? 'Main agent, ' + modelName(primary) : modelName(chosen ?? { providerId: cfg.id, model: cfg.model })}</small>
               </label>;
             })}
           </div>
@@ -218,31 +238,15 @@ export function WorkstreamDialog({ team: teamSettings, folder, room, from, busy,
           <small>{together ? 'Each one works in its own copy of the project, on its own Git branch. One agent can also take several tasks at once.'
             : 'Agents work one at a time here. Working at once needs a Git repository with a commit, on a branch.'}</small>
         </label>
-        <label className="field"><span>Check before work goes in</span>
-          <input aria-label="Check command" value={check} maxLength={500} placeholder="For example npm test (optional)" onChange={e => setCheck(e.target.value)}/>
-          <small>{committed ? 'Runs in each task’s copy, after the latest work is brought in. The work goes in only if it passes.'
-            : 'Runs in the folder after each task. Without Git, work that fails is already in the folder.'} It runs without asking, like a command you type.</small>
-        </label>
-        {!current && <fieldset className="field branch-picks">
-          <legend>Where the work goes</legend>
-          {([['current', 'Current branch' + (git?.branch ? ' (' + git.branch + ')' : '')], ['local', 'New local branch'], ['github', 'New branch on GitHub']] as const).map(([id, label]) =>
-            <label key={id} className="check-field"><input type="radio" name="branch" checked={branchMode === id}
-              disabled={id !== 'current' && (!committed || (id === 'github' && !git?.origin))}
-              title={id === 'github' && committed && !git?.origin ? 'This repository has no origin on GitHub.' : undefined}
-              onChange={() => { setBranchMode(id); if (id !== 'current' && !branchName) setBranchName(suggestedBranch(name || goal.split('\n')[0])); }}/>{label}</label>)}
-          {branchMode !== 'current' && <input aria-label="Branch name" value={branchName} maxLength={100} onChange={e => { setBranchName(e.target.value); setError(''); }}/>}
-          <small>{branchHint}</small>
-        </fieldset>}
-        <div className="field"><span>Autonomy</span>
-          <AutonomyMenu id="stream-autonomy" className="select-button" value={autonomy} onChange={setAutonomy}/>
-          <small>{autonomyLevels.find(l => l.id === autonomy)!.desc}</small></div>
-        {busy && <p className="stream-intro">Changes apply from the next step, while it works. A task already underway finishes with its agent.</p>}
+        </div>
       </div>}
       {error && <p className="stream-error" role="alert">{error}</p>}
       <footer>
-        {!choosing && !current && <button type="button" className="quiet" onClick={() => { setError(''); setChoosing(true); }}><ArrowLeft size={15}/>Back</button>}
+        {!choosing && !current && <button type="button" className="btn quiet" onClick={() => { setError(''); setChoosing(true); }}><ArrowLeft size={15}/>Back</button>}
+        {busy && !choosing && <p>Changes apply from the next step. A task already underway finishes with its agent.</p>}
         <div className="spacer"/>
-        <button className="primary" disabled={saving}>{saving ? <Loader2 size={15} className="animate-spin"/> : !choosing && !current && <Play size={14}/>}
+        {current && <button type="button" className="btn" onClick={onClose}>Cancel</button>}
+        <button className="btn primary" disabled={saving}>{saving ? <Loader2 size={15} className="animate-spin"/> : !choosing && !current && <Play size={14}/>}
           {choosing ? 'Continue' : current ? 'Save changes' : from ? 'Turn into workstream' : 'Start workstream'}</button>
       </footer>
     </form>

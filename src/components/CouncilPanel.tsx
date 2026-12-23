@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, ChevronDown, CircleStop, Columns3, Copy, Flame, Loader2, Maximize2,
-  RefreshCw, RotateCw, Scale, Sparkles, Users } from 'lucide-react';
+  RefreshCw, RotateCw, Scale, Users } from 'lucide-react';
 import type { AppSettings, CouncilEntry, DiffProposal, ProviderId, RoomMessage, WorkStep } from '../../shared/types';
 import { PROVIDER_META } from '../../shared/pricing';
 import { duration, LiveRun, verbs } from '../activity';
@@ -58,7 +58,7 @@ export function CouncilPanel({message, settings, proposals, busy, run, onNavigat
   const shown = focused ? entries.filter(entry => entry.providerId === focused) : entries;
   return <section ref={panel} className="council" aria-label={message.council ? 'Council responses' : 'War Room responses'}>
     <header className="council-heading">
-      {message.warRoom ? <Flame size={19}/> : <Users size={19}/>}
+      {message.warRoom ? <Flame size={17}/> : <Users size={17}/>}
       <h3>{message.warRoom ? 'War Room' : 'Council'}</h3>
       <span className="council-count" role="status">{ready} of {entries.length} ready</span>
       <div className="spacer"/>
@@ -87,9 +87,9 @@ export function CouncilPanel({message, settings, proposals, busy, run, onNavigat
         onFocus={shown.length === 1 ? undefined : () => setFocused(entry.providerId)}/>)}
     </div>
     <PlanCards plans={message.plans} live={!!run}/>
-    <WorkHistory steps={message.steps} proposals={proposals} live={!!run}/>
+    <WorkHistory named steps={message.steps} proposals={proposals} live={!!run}/>
     {judge && (synthesis || judging) ? <section ref={combined} className="combined-answer">
-      <header><Sparkles size={17}/><h4>{message.warRoom ? 'Team diagnosis' : 'Council answer'}</h4>
+      <header><h4>{message.warRoom ? 'Team diagnosis' : 'Council answer'}</h4>
         <span className="judge-name"><AgentMark id={judge} size={14}/>{PROVIDER_META[judge].shortLabel}</span>
         <div className="spacer"/>
         {judging ? <Loader2 size={16} className="animate-spin"/> : <>
@@ -190,7 +190,7 @@ function AnswerCard({entry, steps, live, startedAt, enabled, busy, onFocus, onRe
   return <article className={'agent-answer ' + (error ? 'has-error' : stopped ? 'stopped' : streaming ? 'responding' : 'ready-answer')}
     data-agent={entry.providerId} aria-label={name + ' response'}>
     <header>
-      <span className="answer-logo"><AgentMark id={entry.providerId} size={21}/></span>
+      <span className="mark-tile"><AgentMark id={entry.providerId} size={17}/></span>
       <div><b>{name}</b><small title={entry.model}>{label}</small></div>
       {streaming ? <Loader2 className="animate-spin" size={15}/> : done ?
         <CheckCircle2 className="answered" size={15}/> : stopped ? <CircleStop size={15}/> : <AlertCircle size={15}/>}

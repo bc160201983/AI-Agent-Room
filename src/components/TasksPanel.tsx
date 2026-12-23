@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChartNoAxesColumn, ChevronDown, Circle, CircleAlert, CircleCheck, CircleDot, Kanban, List, ListFilter, Loader2, MessageSquareText, RotateCcw, Search, X } from 'lucide-react';
+import { ListFilter, MessageSquareText, RotateCcw, Search, X } from 'lucide-react';
 import type { Room, WorkstreamTask } from '../../shared/types';
 import { modelName, taskName, taskState, workstreamStats } from '../../shared/workstream';
 import { duration } from '../activity';
@@ -16,12 +16,31 @@ const states: { id: State; title: string }[] = [
 ];
 const boardOrder: State[] = ['todo', 'doing', 'blocked', 'done'];
 const views = [
-  { id: 'list', title: 'List', icon: List }, { id: 'board', title: 'Board', icon: Kanban }, { id: 'insights', title: 'Insights', icon: ChartNoAxesColumn },
+  { id: 'list', title: 'List' }, { id: 'board', title: 'Board' }, { id: 'insights', title: 'Insights' },
 ] as const;
 
-function StateIcon({ state, moving }: { state: State; moving?: boolean }) {
-  const Icon = { doing: moving ? Loader2 : CircleDot, blocked: CircleAlert, todo: Circle, done: CircleCheck }[state];
-  return <Icon size={15} className={'task-state ' + state + (moving && state === 'doing' ? ' animate-spin' : '')}/>;
+// An empty circle to do, half full in progress, three quarters and amber when blocked, a check when done.
+function StateIcon({ state }: { state: State }) {
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" className={'task-state ' + state} aria-hidden>
+    <circle cx="8" cy="8" r="6.6" stroke="currentColor" strokeWidth="1.5"/>
+    {state === 'doing' && <path d="M8 3.6a4.4 4.4 0 0 1 0 8.8Z" fill="currentColor"/>}
+    {state === 'blocked' && <path d="M8 3.6A4.4 4.4 0 1 1 3.6 8H8Z" fill="currentColor"/>}
+    {state === 'done' && <path d="m5.2 8.2 2 2 3.6-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>}
+  </svg>;
+}
+
+// The goal, and how many of its tasks are done.
+function Goal({ goal, done, total }: { goal: string; done: number; total: number }) {
+  const [full, setFull] = useState(false);
+  return <div className="task-goal">
+    <span className="task-progress" role="img" aria-label={done + ' of ' + total + ' tasks done'}>
+      <svg width="42" height="42" viewBox="0 0 42 42" fill="none" aria-hidden>
+        <circle cx="21" cy="21" r="19" stroke="#2a2a2f" strokeWidth="2.5"/>
+        {done > 0 && <circle cx="21" cy="21" r="19" stroke="#f2f2f4" strokeWidth="2.5" strokeLinecap="round" pathLength="100"
+          strokeDasharray={done / total * 100 + ' 100'} transform="rotate(-90 21 21)"/>}
+      </svg>{done}/{total}</span>
+    <button aria-expanded={full} title={full ? 'Show less' : 'Show the full goal'} onClick={() => setFull(!full)}><small>Goal</small><span>{goal}</span></button>
+  </div>;
 }
 
 const shortDate = (time: number) => new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -64,24 +83,28 @@ export function TasksPanel({ room, running, view, onView, onShow, onRetry }: Pro
     <footer>
       {task.costUsd > 0 && <small>{money(task.costUsd)}</small>}
       {task.startedAt && task.finishedAt && <small>{duration(task.finishedAt - task.startedAt)}</small>}
+      <small>{shortDate(task.finishedAt ?? task.startedAt ?? task.createdAt)}</small>
       {started.has(task.id) && <button onClick={() => onShow(task)}><MessageSquareText size={13}/>Show in chat</button>}
       {!running && (task.status === 'blocked' || task.status === 'done') && <button onClick={() => onRetry(task)}><RotateCcw size={13}/>Run again</button>}
     </footer>
   </div>;
 
   return <section className="tasks-panel" aria-label="Tasks">
+    <Goal goal={room.workstream!.goal} done={tasks.filter(t => t.status === 'done').length} total={tasks.length}/>
+    <div className="task-bar">
     <div className="task-views" role="group" aria-label="View">
-      {views.map(v => <button key={v.id} aria-pressed={view === v.id} onClick={() => onView(v.id)}><v.icon size={14}/>{v.title}</button>)}
+      {views.map(v => <button key={v.id} aria-pressed={view === v.id} onClick={() => onView(v.id)}>{v.title}</button>)}
     </div>
     {view !== 'insights' && <div className="task-tools">
-      <label><Search size={14}/><input value={query} placeholder="Search tasks" aria-label="Search tasks" onChange={e => setQuery(e.target.value)}/>
+      <label className={query ? 'open' : undefined} title="Search tasks"><Search size={15}/><input value={query} placeholder="Search tasks" aria-label="Search tasks" onChange={e => setQuery(e.target.value)}/>
         {query && <button aria-label="Clear search" onClick={() => setQuery('')}><X size={13}/></button>}</label>
       <Menu id="task-filter" align="right" className={'task-filter' + (filter === 'all' ? '' : ' lit')} label="Filter tasks"
-        trigger={<><ListFilter size={14}/>{filter === 'all' ? 'Filter' : states.find(s => s.id === filter)!.title}<ChevronDown size={12}/></>}>
+        trigger={<><ListFilter size={15}/>{filter !== 'all' && states.find(s => s.id === filter)!.title}</>}>
         <MenuItem label="All tasks" checked={filter === 'all'} onSelect={() => setFilter('all')}/>
         {states.map(s => <MenuItem key={s.id} icon={<StateIcon state={s.id}/>} label={s.title} checked={filter === s.id} onSelect={() => setFilter(s.id)}/>)}
       </Menu>
     </div>}
+    </div>
     {view === 'insights' ? <Insights room={room} running={running}/>
       : !tasks.length ? <p className="panel-empty">{running ? 'The orchestrator is looking at the project. Tasks appear here once it has a plan.' : 'No tasks yet. Send a message to start the work.'}</p>
       : !shown.length ? <p className="panel-empty">No tasks match. <button onClick={() => { setQuery(''); setFilter('all'); }}>Show all tasks</button></p>
@@ -90,18 +113,17 @@ export function TasksPanel({ room, running, view, onView, onShow, onRetry }: Pro
           <h3>{title}<span>{inState(id).length}</span></h3>
           {inState(id).map(task => <div key={task.id} className="task-item">
             <button className="task-row" aria-expanded={open === task.id} onClick={() => setOpen(open === task.id ? '' : task.id)}>
-              <StateIcon state={id} moving/><code>{taskName(task)}</code><span title={task.title}>{task.title}</span>
-              {task.agent && id === 'doing' && <AgentMark id={task.agent} size={13}/>}
-              <time>{shortDate(task.finishedAt ?? task.startedAt ?? task.createdAt)}</time></button>
+              <StateIcon state={id}/><span title={task.title}>{task.title}</span>
+              <code>{taskName(task)}</code>{task.agent && <AgentMark id={task.agent} size={14}/>}</button>
             {open === task.id && detail(task)}
           </div>)}
         </section>)}
       </div>
       : <div className="task-board">
-        {boardOrder.map(id => (id !== 'blocked' || inState(id).length > 0) && <section key={id} aria-label={states.find(s => s.id === id)!.title}>
+        {boardOrder.map(id => (id !== 'blocked' || inState(id).length > 0) && <section key={id} className={id} aria-label={states.find(s => s.id === id)!.title}>
           <h3><StateIcon state={id}/>{states.find(s => s.id === id)!.title}<span>{inState(id).length}</span></h3>
           {inState(id).map(task => <div key={task.id} className="task-card">
-            <button aria-expanded={open === task.id} onClick={() => setOpen(open === task.id ? '' : task.id)}><code>{taskName(task)}</code>{task.title}</button>
+            <button aria-expanded={open === task.id} onClick={() => setOpen(open === task.id ? '' : task.id)}><span><code>{taskName(task)}</code>{task.agent && <AgentMark id={task.agent} size={14}/>}</span>{task.title}</button>
             {open === task.id && detail(task)}
           </div>)}
         </section>)}
@@ -127,7 +149,7 @@ function Insights({ room, running }: { room: Room; running: boolean }) {
     </section>}
     {most > 0 && <section><h3>Estimated cost by task</h3>
       <ul className="insight-costs">{stats.byTask.map(task => <li key={task.id} title={taskName(task) + ' · ' + task.title + ' · ' + money(task.costUsd)}>
-        <span><code>{taskName(task)}</code>{task.title}</span><b>{money(task.costUsd)}</b>
+        <span>{task.title}</span><b>{money(task.costUsd)}</b>
         <i style={{ width: Math.max(1, task.costUsd / most * 100) + '%' }}/></li>)}</ul>
     </section>}
     <section><h3>By role</h3>

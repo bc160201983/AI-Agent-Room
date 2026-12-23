@@ -1,5 +1,5 @@
 import { KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Archive, ArrowUp, ArrowUpRight, AtSign, BookmarkPlus, Bug, ChevronDown, CircleHelp, CodeXml, Coins, Crown, Brain,
+import { Archive, ArrowUp, AtSign, BookmarkPlus, Bug, ChevronDown, CircleHelp, CodeXml, Coins, Crown, Brain,
   FileCode2, FileDiff, FileText, Flame, Folder, FolderOpen, FolderSearch, GitBranch, ListPlus, ListTodo, Loader2, LockKeyhole, MessageCircleQuestion, MessageSquareShare, Minimize2, Paperclip,
   Pencil, Play, Plus, ScanSearch, Settings2, ShieldOff, SlidersHorizontal, Slash, Sparkles, Square, TerminalSquare, Users, Workflow, X } from 'lucide-react';
 import { Attachment, maxFiles } from '../../shared/attachments';
@@ -10,7 +10,7 @@ import { effortName, modelName, streamAgents } from '../../shared/workstream';
 import { displaySize } from '../attachments';
 import { matchCommands, matchFiles, pastPrompts, tokenAt } from '../composer';
 import type { InspectorTab } from './InspectorPanel';
-import { TeamArtwork, AgentMark } from './Brand';
+import { TeamArtwork, AgentMark, Ring } from './Brand';
 import { Menu, MenuItem, openMenu } from './Menu';
 import { AutonomyMenu } from './WorkstreamDialog';
 
@@ -24,9 +24,9 @@ const modes = [
   { id: 'pipeline', title: 'Pipeline', icon: GitBranch, desc: 'Plan, build and review in sequence' }
 ] as const;
 const starters = [
-  { title: 'Find a bug', desc: 'Trace a problem to its cause', icon: Bug, tone: 'peach', mode: 'lead', prompt: 'Diagnose this bug, explain its root cause and propose a minimal fix.\n\nWhat I observed: ' },
-  { title: 'Review code', desc: 'Compare agent feedback', icon: ScanSearch, tone: 'blue', mode: 'council', prompt: 'Review the following code for correctness, performance and missing tests. Prioritize the most important findings.\n\n' },
-  { title: 'Build a feature', desc: 'Plan, implement and verify', icon: CodeXml, tone: 'violet', mode: 'pipeline', prompt: 'Design, implement and review the following feature. Include verification steps.\n\n' },
+  { title: 'Find a bug', desc: 'Trace a problem to its cause', icon: Bug, mode: 'lead', prompt: 'Diagnose this bug, explain its root cause and propose a minimal fix.\n\nWhat I observed: ' },
+  { title: 'Review code', desc: 'Compare agent feedback', icon: ScanSearch, mode: 'council', prompt: 'Review the following code for correctness, performance and missing tests. Prioritize the most important findings.\n\n' },
+  { title: 'Build a feature', desc: 'Plan, implement and verify', icon: CodeXml, mode: 'pipeline', prompt: 'Design, implement and review the following feature. Include verification steps.\n\n' },
 ] as const;
 const stages = ['Plan', 'Build', 'Review'];
 
@@ -59,8 +59,8 @@ interface Option { key: string; label: string; detail: string; icon: ReactNode; 
 
 function ContextRing({ percent }: { percent: number }) {
   return <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
-    <circle cx="10" cy="10" r="8" fill="none" stroke="#454b4f" strokeWidth="2.5"/>
-    <circle cx="10" cy="10" r="8" fill="none" stroke={percent >= 80 ? '#f4ba73' : 'var(--accent)'} strokeWidth="2.5"
+    <circle cx="10" cy="10" r="8" fill="none" stroke="#3a3a41" strokeWidth="2.5"/>
+    <circle cx="10" cy="10" r="8" fill="none" stroke={percent >= 80 ? 'var(--ask)' : '#a4a4ad'} strokeWidth="2.5"
       pathLength="100" strokeDasharray={percent + ' 100'} transform="rotate(-90 10 10)"/>
   </svg>;
 }
@@ -283,9 +283,9 @@ export function Composer({ room, team, health, draft, empty, busy, status, pendi
           <span title={item.text}>{item.text || 'Attached files'}</span>
           {!!item.files.length && <small><Paperclip size={12}/>{item.files.length}</small>}
           {item.waiting ? <small className="queue-next" role="status">Agent reads this at its next step</small> : <>
-            {busy && !paused && onSendNow && <button type="button" aria-label="Send to the agent now" disabled={!!item.files.length}
+            {busy && !paused && onSendNow && <button type="button" className="send-now" aria-label="Send to the agent now" disabled={!!item.files.length}
               title={item.files.length ? 'Messages with files send when the agents finish' : 'Send now. The agent reads it at its next step, without stopping its work.'}
-              onClick={() => onSendNow(item)}><MessageSquareShare size={13}/></button>}
+              onClick={() => onSendNow(item)}><MessageSquareShare size={13}/>Send now</button>}
             <button type="button" title="Edit message" aria-label="Edit waiting message" onClick={() => edit(item)}><Pencil size={13}/></button>
             <button type="button" title="Remove message" aria-label="Remove waiting message" onClick={() => onQueue(queue.filter(q => q.id !== item.id))}><X size={14}/></button>
           </>}
@@ -340,13 +340,13 @@ export function Composer({ room, team, health, draft, empty, busy, status, pendi
           </Menu>}
           <div className="spacer"/>
           {stream && <button type="button" className="chip stream-button" title="Change the goal, models or autonomy" onClick={actions.workstream}>
-            <AgentMark id={stream.orchestrator.providerId} size={16}/><span>Orchestrator · {modelName(stream.orchestrator)}</span>
+            <AgentMark id={stream.orchestrator.providerId} size={16}/><span>Orchestrator, {modelName(stream.orchestrator)}</span>
             {effortName(stream.orchestrator, team, geminiAgy) && <small>{effortName(stream.orchestrator, team, geminiAgy)}</small>}</button>}
           {!stream && !!agents.length && <Menu id="agent-menu" align="right" className="chip agent-button" disabled={busy}
             label={pipeline ? 'Pipeline agents' : (council ? 'Judge: ' : 'Lead: ') + PROVIDER_META[routing].shortLabel}
             title={busy ? later : pipeline ? route : council ? 'Choose the judge and effort' : 'Choose the lead and effort'}
             trigger={<>{pipeline ? <GitBranch/> : <AgentMark id={routing} size={16}/>}
-              <span>{pipeline ? names.join(' → ') : (council ? 'Judge · ' : '') + PROVIDER_META[routing].shortLabel}</span>
+              <span>{pipeline ? names.join(' → ') : (council ? 'Judge, ' : '') + PROVIDER_META[routing].shortLabel}</span>
               {!pipeline && effort && effort.id !== 'default' && <small>{effort.shortLabel}</small>}<ChevronDown className="arrow"/></>}>
             {pipeline ? <>
               <strong>Pipeline</strong>
@@ -388,7 +388,7 @@ export function Composer({ room, team, health, draft, empty, busy, status, pendi
         </div>
       </div>
       <div className="route-line">
-        {busy ? <span className="working activity" role="status"><Loader2 size={13} className="animate-spin"/>{status}</span> :
+        {busy ? <span className="working activity" role="status"><Ring size={12}/><span>{status}</span></span> :
           agents.length ? <span title={route}>{route}</span> : <button onClick={actions.settings}>Connect a CLI or API account to start</button>}
         {root && <span className="project-scope" title="Agents can search and read files throughout the open project. Attach files to highlight them.">
           <FolderSearch size={14}/>Project-wide access
@@ -399,11 +399,11 @@ export function Composer({ room, team, health, draft, empty, busy, status, pendi
         <small>{busy ? <><kbd>Esc</kbd> to stop</> : <><kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</>}</small>
       </div>
       {empty && <div className="starters">
-        {starters.map(({ title, desc, icon: Icon, tone, mode, prompt }) => <button key={title} onClick={() => {
+        {starters.map(({ title, desc, icon: Icon, mode, prompt }) => <button key={title} onClick={() => {
           onPatch({ mode }); onDraft({ ...draft, text: prompt + draft.text }); focus();
-        }}><i className={tone}><Icon size={18}/></i><ArrowUpRight size={16}/><b>{title}</b><span>{desc}</span></button>)}
+        }}><Icon/><b>{title}</b><span>{desc}</span></button>)}
       </div>}
-      {empty && <button className="stream-offer" onClick={actions.newWorkstream}><Workflow size={16}/><span><b>Have a bigger job?</b> Give an orchestrator the goal and let it plan and check the work.</span><ArrowUpRight size={15}/></button>}
+      {empty && <button className="stream-offer" onClick={actions.newWorkstream}><Workflow/><b>Have a bigger job?</b><span>Give an orchestrator the goal and let it plan and check the work</span></button>}
     </div>
   </div>;
 }

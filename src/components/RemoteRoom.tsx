@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronRight, Loader2, Menu, Monitor, PanelLeft, Play, Square } from 'lucide-react';
+import { ArrowUp, Loader2, Monitor, PanelLeft, Play, Square } from 'lucide-react';
 import type { AppSettings } from '../../shared/types';
 import type { FullRoom } from '../../shared/phone';
 import type { LinkedPc } from '../../shared/pcs';
@@ -7,6 +7,7 @@ import { liveWork, nextProgress, type LiveRun } from '../../shared/liveWork';
 import { duration } from '../activity';
 import { RoomTimeline } from './RoomTimeline';
 import { CommandApproval } from './CommandApproval';
+import { Ring } from './Brand';
 
 const api = window.agentRoom;
 const clean = (err: unknown) => err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err);
@@ -84,11 +85,9 @@ export function RemoteRoom({ pc, roomId, team, showSidebar, toggleLeft }: Props)
 
   return <>
     <header className="room-header">
-      <button className="icon-button" onClick={toggleLeft} aria-label="Toggle sidebar" title="Toggle sidebar">{showSidebar ? <PanelLeft/> : <Menu/>}</button>
-      <span className="bar-divider"/>
+      {!showSidebar && <button className="icon-button" onClick={toggleLeft} aria-label="Toggle sidebar" title="Show the sidebar · Ctrl B"><PanelLeft/></button>}
       <strong title={room?.name}>{room?.name ?? pc.rooms.find(r => r.id === roomId)?.name ?? 'Room'}</strong>
-      <ChevronRight className="crumb" size={14}/>
-      <span className="header-folder remote-pc" title={pc.name + ' · ' + pc.address}><Monitor size={16}/><span>{pc.name}</span></span>
+      <span className="header-folder remote-pc" title={pc.name + ' · ' + pc.address}><Monitor size={15}/><span>{pc.name}</span></span>
       {!!tasks.length && <span className="remote-tasks">{tasks.filter(t => t.status === 'done').length} of {tasks.length} tasks done</span>}
       <div className="spacer"/>
       <span className={'remote-state ' + pc.state} role="status">{online ? 'Connected' : pc.state === 'connecting' ? 'Connecting…' : 'Not connected'}</span>
@@ -104,7 +103,7 @@ export function RemoteRoom({ pc, roomId, team, showSidebar, toggleLeft }: Props)
       : <div className="thread remote-loading">{!problem && online && <span role="status"><Loader2 size={16} className="animate-spin"/>Opening the room on {pc.name}…</span>}</div>}
     {command && online && <CommandApproval key={command.id} request={command} stream={!!room?.workstream}
       onAnswer={approved => act(api.pcs.answer(pc.id, command.id, approved))}/>}
-    {room && <div className="dock">
+    {room && <div className="dock"><div className="compose-wrap">
       <div className="prompt-box">
         <textarea aria-label="Message" value={text} rows={1} disabled={!online}
           placeholder={busy ? 'Tell the agents at work. They read it at their next step.' : 'Message ' + room.name + ' on ' + pc.name}
@@ -123,10 +122,10 @@ export function RemoteRoom({ pc, roomId, team, showSidebar, toggleLeft }: Props)
         </div>
       </div>
       <div className="route-line">
-        {busy ? <span className="working activity" role="status"><Loader2 size={13} className="animate-spin"/>{run?.status ?? 'Working'}{elapsed && ' · ' + elapsed}</span>
+        {busy ? <span className="working activity" role="status"><Ring size={12}/><span>{run?.status ?? 'Working'}{elapsed && ' · ' + elapsed}</span></span>
           : <span>Runs on {pc.name}</span>}
         <small>{busy ? <><kbd>Esc</kbd> to stop</> : <><kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</>}</small>
       </div>
-    </div>}
+    </div></div>}
   </>;
 }

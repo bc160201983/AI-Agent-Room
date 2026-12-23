@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ChevronRight, Loader2 } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { PROVIDER_META } from '../../shared/pricing';
 import type { LiveWork } from '../../shared/liveWork';
+import { awaitingApproval } from '../../shared/workSteps';
 import { duration } from '../activity';
-import { AgentMark } from './Brand';
+import { AgentMark, Ring } from './Brand';
 
 // Under the latest message while agents work: what is happening now and for how long. The arrow lists every agent.
 // skew is how far the clock of the PC running the agents is ahead of this one's.
@@ -18,12 +19,14 @@ export function LiveLine({ lines, start, status, skew = 0 }: { lines: LiveWork[]
   if (!head) return null;
   const since = (time: number) => duration(Math.max(0, now + skew - time));
   const others = lines.length - 1;
-  return <div className="live-line">
+  // One agent's request to run a command already shows under this line, so the line gives way to it.
+  return <div className={'live-line' + (!others && head.text === awaitingApproval ? ' asking' : '')}>
     <button className="live-head" aria-expanded={open} aria-label={(open ? 'Hide' : 'Show') + ' what each agent is doing'} onClick={() => setOpen(!open)}>
-      <Loader2 size={13} className="animate-spin live-spin"/>
+      <span className="mark-tile"><AgentMark id={head.agent} size={16}/></span>
+      <b>{PROVIDER_META[head.agent].shortLabel}</b>
       <span className="live-text" role="status">{head.text}</span>
-      <span className="live-time">{since(head.since)}</span>
       {others > 0 && <span className="live-more">+{others} agent{others === 1 ? '' : 's'}</span>}
+      <Ring/><span className="live-time">{since(head.since)}</span>
       <ChevronRight size={14} className={'live-chevron' + (open ? ' open' : '')}/>
     </button>
     {open && <ul className="live-details" aria-label="What each agent is doing">

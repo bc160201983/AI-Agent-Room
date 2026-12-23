@@ -120,7 +120,7 @@ function createWindow(): void {
     minWidth: 850,
     minHeight: 620,
     autoHideMenuBar: true,
-    backgroundColor: '#101214',
+    backgroundColor: '#141416',
     title: 'AI Agent Room',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

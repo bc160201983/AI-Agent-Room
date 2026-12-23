@@ -7,6 +7,7 @@ import './composer.css';
 import './markdown.css';
 import './workstream.css';
 import './features.css';
+import './settings.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
