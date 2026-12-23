@@ -17,19 +17,9 @@ class RoomsScreen extends StatelessWidget {
     if (choice == 'background') {
       await app.setKeepConnected(!app.keepConnected);
     } else if (choice == 'unpair') {
-      final sure = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          backgroundColor: surface,
-          title: const Text('Unpair this phone?'),
-          content: const Text('The phone forgets the PC. To pair again, show a new code on the PC.'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Unpair')),
-          ],
-        ),
-      );
-      if (sure == true) await app.unpair();
+      final sure = await confirm(context,
+          title: 'Unpair this phone?', body: 'The phone forgets the PC. To pair again, show a new code on the PC.', yes: 'Unpair', no: 'Cancel');
+      if (sure) await app.unpair();
     }
   }
 
@@ -38,54 +28,72 @@ class RoomsScreen extends StatelessWidget {
     final approvals = app.approvals.values.toList();
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 18,
+        toolbarHeight: 92,
+        titleSpacing: 22,
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Rooms', style: TextStyle(fontWeight: FontWeight.w600)),
+          const Text('Rooms', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w500, letterSpacing: -0.5)),
+          const SizedBox(height: 3),
           Row(children: [
             Container(
               width: 7,
               height: 7,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: app.link == Link.connected ? accent : app.link == Link.connecting ? warn : danger,
+                color: app.link == Link.connected ? liveColor : app.link == Link.connecting ? askColor : danger,
               ),
             ),
-            const SizedBox(width: 6),
-            Text(
-              app.link == Link.connected
-                  ? 'Connected to ${app.connection?.pc ?? 'your PC'}'
-                  : app.link == Link.connecting
-                      ? 'Connecting…'
-                      : 'Not connected',
-              style: const TextStyle(fontSize: 12, color: muted),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                app.link == Link.connected
+                    ? 'Connected to ${app.connection?.pc ?? 'your PC'}'
+                    : app.link == Link.connecting
+                        ? 'Connecting…'
+                        : 'Not connected',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w400, color: muted),
+              ),
             ),
           ]),
         ]),
         actions: [
           PopupMenuButton<String>(
-            color: surface,
+            iconColor: muted,
             onSelected: (choice) => _menu(context, choice),
             itemBuilder: (context) => [
-              CheckedPopupMenuItem(value: 'background', checked: app.keepConnected, child: const Text('Stay connected in the background')),
+              PopupMenuItem(
+                value: 'background',
+                child: Semantics(
+                  checked: app.keepConnected,
+                  child: Row(children: [
+                    const Expanded(child: Text('Stay connected in the background')),
+                    if (app.keepConnected) const Padding(padding: EdgeInsets.only(left: 12), child: Icon(Icons.check_rounded, size: 19, color: liveColor)),
+                  ]),
+                ),
+              ),
               const PopupMenuItem(value: 'unpair', child: Text('Unpair this phone')),
             ],
           ),
         ],
       ),
       body: RefreshIndicator(
+        color: ink,
+        backgroundColor: paper,
         onRefresh: () async {
           if (app.link != Link.connected) app.reconnectNow();
           await app.refreshRooms();
         },
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
+          padding: const EdgeInsets.only(top: 4, bottom: 24),
           children: [
             if (app.link == Link.offline && app.problem != null)
               _Banner(text: app.problem!, action: 'Try again', onAction: app.reconnectNow),
-            for (final request in approvals) ...[
-              ApprovalCard(request: request, roomName: app.roomName(request.roomId), onAnswer: (ok) => app.answer(request, ok)),
-              const SizedBox(height: 10),
-            ],
+            for (final request in approvals)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                child: ApprovalCard(request: request, roomName: app.roomName(request.roomId), onAnswer: (ok) => app.answer(request, ok)),
+              ),
             if (!app.roomsLoaded && app.problem == null)
               const Padding(padding: EdgeInsets.only(top: 80), child: Center(child: CircularProgressIndicator())),
             if (app.roomsLoaded && app.rooms.isEmpty)
@@ -93,10 +101,7 @@ class RoomsScreen extends StatelessWidget {
                 padding: EdgeInsets.only(top: 80),
                 child: Center(child: Text('No rooms yet. Make one on the PC.', style: TextStyle(color: muted))),
               ),
-            for (final room in app.rooms) ...[
-              _RoomTile(room: room, onTap: () => _open(context, room)),
-              const SizedBox(height: 10),
-            ],
+            for (final room in app.rooms) _RoomTile(room: room, onTap: () => _open(context, room)),
           ],
         ),
       ),
@@ -110,66 +115,61 @@ class _RoomTile extends StatelessWidget {
   final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
-    return Card(
-      clipBehavior: Clip.antiAlias,
+    final tasks = room.tasksTotal ?? 0;
+    return Material(
+      color: Colors.transparent,
+      shape: const Border(top: BorderSide(color: line)),
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          padding: const EdgeInsets.fromLTRB(22, 16, 22, 17),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              if (room.busy) ...[const Pulse(), const SizedBox(width: 8)],
               Expanded(
                 child: Text(room.name,
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 15.5)),
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: textColor, fontWeight: FontWeight.w500, fontSize: 16.5)),
               ),
-              if (room.workstream) const _Tag(text: 'Workstream'),
-              const SizedBox(width: 8),
-              Text(ago(room.updatedAt), style: const TextStyle(color: muted, fontSize: 12)),
+              // Working, but no agent has said on what yet.
+              if (room.busy && room.work.isEmpty) const Padding(padding: EdgeInsets.only(left: 10), child: Ring()),
+              const SizedBox(width: 10),
+              // With tasks, the bar below already says it is a workstream.
+              Text(room.workstream && tasks == 0 ? 'Workstream, ${ago(room.updatedAt)}' : ago(room.updatedAt),
+                  style: const TextStyle(color: muted, fontSize: 12.5)),
             ]),
-            if (room.asking > 0) ...[
-              const SizedBox(height: 6),
+            if (room.asking > 1 || room.asking == 1 && !room.work.any((w) => waiting(w.text))) ...[
+              const SizedBox(height: 7),
               Text(room.asking == 1 ? '1 command waiting for approval' : '${room.asking} commands waiting for approval',
-                  style: const TextStyle(color: warn, fontSize: 13)),
+                  style: const TextStyle(color: askColor, fontSize: 14)),
             ],
             for (final work in room.work)
               Padding(
-                padding: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.only(top: 8),
                 child: Row(children: [
-                  AgentDot(work.agent),
-                  const SizedBox(width: 7),
-                  Text(agentName(work.agent), style: const TextStyle(color: textColor, fontSize: 13)),
-                  const SizedBox(width: 6),
+                  AgentMark(work.agent),
+                  const SizedBox(width: 9),
                   Expanded(
-                    child: Text(work.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 13)),
+                    child: Text(work.text,
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: waiting(work.text) ? askColor : muted, fontSize: 14)),
                   ),
-                  if (work.since != null)
+                  if (work.since != null) ...[
+                    const SizedBox(width: 10),
                     Ticking(
                       builder: (context, now) => Text(elapsed(now.difference(work.since!).isNegative ? Duration.zero : now.difference(work.since!)),
-                          style: const TextStyle(color: muted, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()])),
+                          style: const TextStyle(color: muted, fontSize: 12.5, fontFeatures: tabular)),
                     ),
+                  ],
                 ]),
               ),
             if (room.work.isEmpty && room.preview.isNotEmpty) ...[
               const SizedBox(height: 6),
-              Text(room.preview, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 13, height: 1.35)),
+              Text(room.preview, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 14, height: 1.45)),
             ],
-            if (room.tasksTotal != null && room.tasksTotal! > 0) ...[
-              const SizedBox(height: 9),
+            if (tasks > 0) ...[
+              const SizedBox(height: 13),
               Row(children: [
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: LinearProgressIndicator(
-                      value: room.tasksDone! / room.tasksTotal!,
-                      minHeight: 4,
-                      backgroundColor: line,
-                      color: accent,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text('${room.tasksDone} of ${room.tasksTotal} tasks', style: const TextStyle(color: muted, fontSize: 12)),
+                Expanded(child: TaskBar(done: room.tasksDone!, total: tasks)),
+                const SizedBox(width: 12),
+                Text('${room.tasksDone} of $tasks tasks', style: const TextStyle(color: muted, fontSize: 12.5)),
               ]),
             ],
           ]),
@@ -179,17 +179,6 @@ class _RoomTile extends StatelessWidget {
   }
 }
 
-class _Tag extends StatelessWidget {
-  const _Tag({required this.text});
-  final String text;
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-        decoration: BoxDecoration(border: Border.all(color: line), borderRadius: BorderRadius.circular(6)),
-        child: Text(text, style: const TextStyle(color: muted, fontSize: 11)),
-      );
-}
-
 class _Banner extends StatelessWidget {
   const _Banner({required this.text, required this.action, required this.onAction});
   final String text;
@@ -197,16 +186,13 @@ class _Banner extends StatelessWidget {
   final VoidCallback onAction;
   @override
   Widget build(BuildContext context) => Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-        decoration: BoxDecoration(
-          color: danger.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: danger.withValues(alpha: 0.35)),
-        ),
+        margin: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+        decoration: BoxDecoration(color: card, borderRadius: BorderRadius.circular(16), border: Border.all(color: edge)),
         child: Row(children: [
-          Expanded(child: Text(text, style: const TextStyle(color: danger, fontSize: 13, height: 1.35))),
-          TextButton(onPressed: onAction, child: Text(action)),
+          Expanded(child: Text(text, style: const TextStyle(color: soft, fontSize: 14, height: 1.45))),
+          const SizedBox(width: 12),
+          FilledButton(style: quietButton, onPressed: onAction, child: Text(action)),
         ]),
       );
 }
@@ -240,41 +226,40 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final request = widget.request;
     return Container(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: warn.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: warn.withValues(alpha: 0.45)),
-      ),
+      decoration: BoxDecoration(color: card, borderRadius: BorderRadius.circular(16), border: Border.all(color: askColor.withValues(alpha: 0.42))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          AgentDot(request.agent),
-          const SizedBox(width: 8),
+          MarkTile(request.agent),
+          const SizedBox(width: 11),
           Expanded(
-            child: Text(
-              '${agentName(request.agent)} wants to run a command${widget.roomName != null ? ' in ${widget.roomName}' : ''}',
-              style: const TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 13.5),
+            child: Text.rich(
+              TextSpan(children: [
+                TextSpan(text: '${agentName(request.agent)} wants to run a command'),
+                if (widget.roomName != null)
+                  TextSpan(text: ' in ${widget.roomName}', style: const TextStyle(color: muted, fontWeight: FontWeight.w400)),
+              ]),
+              style: const TextStyle(color: textColor, fontWeight: FontWeight.w500, fontSize: 15, height: 1.35),
             ),
           ),
         ]),
-        const SizedBox(height: 9),
+        const SizedBox(height: 12),
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(color: rail, borderRadius: BorderRadius.circular(8), border: Border.all(color: line)),
-          child: SelectableText(request.command, style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, color: textColor)),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          decoration: BoxDecoration(color: well, borderRadius: BorderRadius.circular(10)),
+          child: SelectableText(request.command, style: const TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.4, color: Color(0xFFFFCF7A))),
         ),
-        const SizedBox(height: 6),
-        Text(request.cwd, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 11.5)),
-        const SizedBox(height: 10),
-        Row(children: [
-          Expanded(
-            child: OutlinedButton(onPressed: _busy ? null : () => _answer(false), child: const Text('Decline')),
+        const SizedBox(height: 8),
+        Text('Runs in ${request.cwd}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 12.5)),
+        const SizedBox(height: 12),
+        Choices(
+          no: FilledButton(style: quietButton, onPressed: _busy ? null : () => _answer(false), child: const Text('Decline')),
+          yes: FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: askColor),
+            onPressed: _busy ? null : () => _answer(true),
+            child: const Text('Run command'),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: FilledButton(onPressed: _busy ? null : () => _answer(true), child: const Text('Run command')),
-          ),
-        ]),
+        ),
       ]),
     );
   }

@@ -47,39 +47,23 @@ class _PairScreenState extends State<PairScreen> {
     return Scaffold(
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(22, 28, 22, 28),
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 28),
           children: [
-            Row(children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(12)),
-                child: const Icon(Icons.hub_outlined, color: Color(0xFF0C2E25)),
-              ),
-              const SizedBox(width: 12),
-              const Text('AI Agent Room', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, color: textColor)),
-            ]),
-            const SizedBox(height: 14),
-            const Text('Follow your rooms, send messages, approve commands, and stop or continue work on your PC.',
-                style: TextStyle(color: muted, fontSize: 14.5, height: 1.4)),
+            const Align(alignment: Alignment.centerLeft, child: Logo(size: 38)),
+            const SizedBox(height: 22),
+            Semantics(header: true, child: const Text('Pair with your PC', style: TextStyle(color: textColor, fontSize: 27, fontWeight: FontWeight.w500, letterSpacing: -0.5))),
+            const SizedBox(height: 10),
+            const Text('Follow your rooms, send messages, approve commands, and stop or continue work.',
+                style: TextStyle(color: muted, fontSize: 15, height: 1.45)),
             if (why != null) ...[
               const SizedBox(height: 16),
-              _Note(text: why, color: warn),
+              _Note(text: why, color: askColor),
             ],
             const SizedBox(height: 22),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
-                  Text('Before you pair', style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 15)),
-                  SizedBox(height: 10),
-                  _StepLine(n: 1, text: 'Install Tailscale on this phone and on the PC, and sign in to both with the same account.'),
-                  _StepLine(n: 2, text: 'On the PC, open AI Agent Room → Settings → General, and turn on Let phones and other PCs connect.'),
-                  _StepLine(n: 3, text: 'Choose Pair a phone or PC. Enter the address and code it shows below.'),
-                ]),
-              ),
-            ),
-            const SizedBox(height: 20),
+            const _StepLine(n: 1, text: 'Install Tailscale on this phone and on the PC, and sign in to both with the same account.'),
+            const _StepLine(n: 2, text: 'On the PC, open Settings, then General, and turn on Let phones and other PCs connect.'),
+            const _StepLine(n: 3, text: 'Choose Pair a phone or PC, then enter the address and code it shows.'),
+            const SizedBox(height: 10),
             TextField(
               controller: _address,
               keyboardType: TextInputType.url,
@@ -103,14 +87,12 @@ class _PairScreenState extends State<PairScreen> {
             const SizedBox(height: 20),
             FilledButton(
               onPressed: _busy ? null : _pair,
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-              child: _busy
-                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Pair', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+              child: _busy ? const Ring(size: 18) : const Text('Pair'),
             ),
             const SizedBox(height: 16),
             Text('The default port is $defaultPort. The connection goes only through your Tailscale network.',
-                style: const TextStyle(color: muted, fontSize: 12.5)),
+                textAlign: TextAlign.center, style: const TextStyle(color: muted, fontSize: 12.5, height: 1.4)),
           ],
         ),
       ),
@@ -124,17 +106,17 @@ class _StepLine extends StatelessWidget {
   final String text;
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.only(bottom: 12),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
-            width: 20,
-            height: 20,
+            width: 22,
+            height: 22,
             alignment: Alignment.center,
-            decoration: BoxDecoration(border: Border.all(color: line), borderRadius: BorderRadius.circular(10)),
-            child: Text('$n', style: const TextStyle(color: accent, fontSize: 11.5)),
+            decoration: BoxDecoration(border: Border.all(color: edge), shape: BoxShape.circle),
+            child: Text('$n', textScaler: TextScaler.noScaling, style: const TextStyle(color: textColor, fontSize: 12, height: 1)),
           ),
-          const SizedBox(width: 10),
-          Expanded(child: Text(text, style: const TextStyle(color: muted, height: 1.4))),
+          const SizedBox(width: 12),
+          Expanded(child: Text(text, style: const TextStyle(color: soft, height: 1.45))),
         ]),
       );
 }
@@ -145,12 +127,8 @@ class _Note extends StatelessWidget {
   final Color color;
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withValues(alpha: 0.4)),
-        ),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)),
         child: Text(text, style: TextStyle(color: color, height: 1.35)),
       );
 }

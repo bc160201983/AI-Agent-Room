@@ -99,7 +99,7 @@ In **Council**, use **Compare** to follow all responses at once. Choose **Focus*
 
 While a room works, the sidebar shows each working agent under it, with what it is doing now. That is the step it is on, such as **Reading src/cart.ts** or **Running npm test**, or **Waiting for your approval** when a command needs your answer. Without a step, it shows **Thinking** or **Writing an answer**. In **Council** and **War Room**, each agent still answering has its own line. The lines stay up to date while you work in another room, and go away when the run ends. A workstream shows each agent's task instead.
 
-In the room itself, a line under the latest message says what is happening now, with a timer that counts up from when that step started, such as **Running npm test 1m 12s**. When more than one agent is working, it says how many more. Click it to see every agent's line and timer, the run's status, and how long the run has taken. If the agent keeps a plan, the Plan card sits just above the line while it works, and goes back into its reply when the run ends. Between steps, the line names the plan step the agent is on.
+In the room itself, a line above the message box says what is happening now, with a timer that counts up from when that step started, such as **Running npm test 1m 12s**. When more than one agent is working, it says how many more. Click it to see every agent's line and timer, the run's status, and how long the run has taken. If the agent keeps a plan, the Plan card sits just above the line while it works, and goes back into its reply when the run ends. Between steps, the line names the plan step the agent is on.
 
 Choose **Stop** to end the current run. You can retry unfinished responses individually. If you stop a retry before it finishes, the app restores any previous answer and comparison.
 
@@ -142,7 +142,7 @@ When a new version is out, the bell shows **AI Agent Room … is available**. Ch
 
 ## Agent CLI updates
 
-The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions shortly after it starts and every 6 hours. Turn this off under **Manage agents → Account → Check every 6 hours**. A blue dot on **Manage agents**, a mark on the agent in the sidebar and an alert show when an update is ready. Nothing is installed or updated until you choose **Update…** and confirm the exact command shown. The command matches how the CLI was installed: npm, Bun, Homebrew, or the CLI's own `update` command for Claude Code's native install, Codex and Antigravity. If an agent is using the CLI, the update waits for it to finish, and new work waits for the update. The output stays visible, and a failure explains likely causes such as a file still in use.
+The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions shortly after it starts and every 6 hours. Turn this off under **Manage agents → Account → Check every 6 hours**. A green dot on **Manage agents**, a mark on the agent in the sidebar and an alert show when an update is ready. Nothing is installed or updated until you choose **Update…** and confirm the exact command shown. The command matches how the CLI was installed: npm, Bun, Homebrew, or the CLI's own `update` command for Claude Code's native install, Codex and Antigravity. If an agent is using the CLI, the update waits for it to finish, and new work waits for the update. The output stays visible, and a failure explains likely causes such as a file still in use.
 
 ## Alerts, forks and shortcuts
 
