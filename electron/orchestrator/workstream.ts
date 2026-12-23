@@ -1,0 +1,753 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AgentChoice, AppSettings, GitInfo, ProviderId, Room, RoomMessage, SideMessage, TaskGate, WorkStep, Workstream, WorkstreamTask } from '../../shared/types';
+import { PROVIDER_META } from '../../shared/pricing';
+import { changeLabel } from '../../shared/changes';
+import { modelName, separateCopies, streamAgents, streamParallel, taskName, templateInfo, withChoice } from '../../shared/workstream';
+import type { ChatTurnMessage, ToolDefinition } from '../providers/types';
+import type { SecretAndDataStore } from '../services/secretStore';
+import type { WorkspaceService } from '../services/workspaceService';
+import type { GitService } from '../services/gitService';
+import { buildCleanHistory, formatMemoryForPrompt } from './contextManager';
+import type { ProviderRouter } from './providerRouter';
+import type { EventEmitter } from './runManager';
+import { COLLAB_TOOLS } from './tools';
+import { commandLabel, type WorkLog } from './workLog';
+import { fileTools, inspectWorkspace, inspectionTools } from './workspaceTools';
+
+const MAX_ROUNDS = 80;
+const MAX_TASKS = 60;
+const SIDE_HISTORY = 40;
+
+const planTools: ToolDefinition[] = [
+  {
+    name: 'add_tasks',
+    description: 'Add tasks to the list the user sees. Give them in the order they should be done.',
+    parameters: { type: 'object', properties: {
+      tasks: { type: 'string', description: 'One task per line, written as: short title | what to do and how to tell it is done' },
+    }, required: ['tasks'] },
+  },
+  {
+    name: 'run_task',
+    description: 'Give one task to an agent and wait for its report. The agent sees only the goal, the task and your instructions, so include the files, details and limits it needs.',
+    parameters: { type: 'object', properties: {
+      task: { type: 'number', description: 'The task number, for example 2 for TASK-2' },
+      instructions: { type: 'string', description: 'Exactly what to do. When repeating a task, say what was wrong and what to correct.' },
+    }, required: ['task', 'instructions'] },
+  },
+  {
+    name: 'update_task',
+    description: 'Change the state of a task, for example when a check failed or it is no longer needed.',
+    parameters: { type: 'object', properties: {
+      task: { type: 'number', description: 'The task number' },
+      status: { type: 'string', description: 'The new state', enum: ['todo', 'done', 'blocked', 'removed'] },
+      note: { type: 'string', description: 'Short reason, shown to the user' },
+    }, required: ['task', 'status'] },
+  },
+];
+
+interface AgentRun {
+  message?: RoomMessage;
+  error?: string;
+}
+
+// How one run of a workstream works, worked out when it starts.
+interface Plan {
+  folder: string | null;
+  agents: AgentChoice[];
+  parallel: number;
+  // Each task works in its own copy and goes in by a merge into this branch.
+  copies: boolean;
+  target?: string;
+  check: string;
+  push: boolean;
+}
+
+export interface CheckResult { passed: boolean; output: string; exitCode: number | null }
+
+// What the engine does for a workstream, so both use the same rules for messages, edits and commands.
+export interface Desk {
+  append(roomId: string, message: RoomMessage): Room;
+  update(room: Room, message: RoomMessage): Room;
+  track(roomId: string, message: RoomMessage, signal: AbortSignal, task?: string): WorkLog;
+  images(room: Room): ReturnType<SecretAndDataStore['attachments']['imagesFor']>;
+  command(room: Room, provider: ProviderId, command: string, state: { declined: Set<string>; pausedMs: number },
+    log: WorkLog, signal: AbortSignal): Promise<{ report: string }>;
+  // folder: the task's own copy of the project, when it has one.
+  runAgent(room: Room, provider: ProviderId, settings: AppSettings, task: { id: string; label: string; brief: string },
+    signal: AbortSignal, folder?: string): Promise<RoomMessage | undefined>;
+  // Runs the check the user chose for the workstream. It was written by the user, so it runs without asking.
+  runCheck(roomId: string, command: string, cwd: string, signal: AbortSignal): Promise<CheckResult>;
+  tooLong(messages: ChatTurnMessage[], provider: ProviderId): boolean;
+  // While a run lasts, the user's messages reach the orchestrator too. takeNotes returns the ones sent since its last turn.
+  hear(roomId: string, on: boolean): void;
+  takeNotes(roomId: string): { id: string; text: string }[];
+}
+
+export function parseTasks(text: string) {
+  return text.split(/\r?\n/).map(line => line.replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+|TASK-\d+\s*[:.)-]\s*)?/i, '').trim()).filter(Boolean)
+    .map(line => {
+      const [title, ...details] = line.split('|');
+      return { title: title.trim().replace(/^\*\*(.*)\*\*$/, '$1').slice(0, 160), details: details.join('|').trim().slice(0, 2000) };
+    }).filter(task => task.title);
+}
+
+// A task an agent was working on when the run was stopped. Workstreams from before stoppedAt
+// existed show it as a task that started and never reported.
+export const stoppedPartway = (t: WorkstreamTask) =>
+  t.status === 'todo' && (t.stoppedAt !== undefined || (t.startedAt !== undefined && !t.result && !t.finishedAt));
+
+// The task's latest attempt.
+function lastAttempt(room: Room, taskId: string) {
+  return [...room.messages].reverse().find(m => m.workstream?.by === 'agent' && m.workstream.taskId === taskId);
+}
+
+// A long report keeps its start and its latest part, where the work stopped.
+const excerpt = (text: string, size: number) => text.length > size ? text.slice(0, size / 4) + '\n…\n' + text.slice(-size * 3 / 4) : text;
+
+// Messages the user sent while the work ran reach the orchestrator before its next turn.
+function tell(messages: ChatTurnMessage[], notes: { text: string }[]) {
+  const text = (notes.length > 1 ? 'While the work ran, the user sent these messages.' : 'While the work ran, the user sent this message.') +
+    ' Agents at work read it too. Take it into account from here on. If the user asks to stop or pause, give out no more tasks:' +
+    ' set any task that is not really finished back to todo with update_task, then reply without a tool, saying what was done and what is left.\n\n' +
+    notes.map(n => n.text.trim()).join('\n\n');
+  const last = messages.at(-1);
+  if (last?.role === 'user') messages[messages.length - 1] = { ...last, content: last.content + '\n\n' + text };
+  else messages.push({ role: 'user', content: text, note: true });
+}
+
+// What an orchestrator turn without a written reply did, so its history is not a row of empty turns.
+function toolsUsed(steps: WorkStep[]) {
+  const named = steps.filter(s => s.kind === 'handoff' || s.kind === 'plan')
+    .map(s => (s.kind === 'handoff' ? 'run_task ' : '') + s.target + (s.detail ? ' (' + s.detail + ')' : ''));
+  const tools = { read: 'read_file', search: 'search_in_files', list: 'list_files', command: 'run_command' } as const;
+  const counted = (Object.keys(tools) as (keyof typeof tools)[]).map(kind => [tools[kind], steps.filter(s => s.kind === kind).length] as const)
+    .filter(([, n]) => n).map(([tool, n]) => tool + ' ×' + n);
+  return [...named, ...counted].join('; ');
+}
+
+function listTasks(tasks: WorkstreamTask[]) {
+  return tasks.length ? tasks.map(t => taskName(t) + ' [' + t.status + ']' + (t.agent && t.status === 'doing' ? ' (' + PROVIDER_META[t.agent].shortLabel + ')' : '') +
+    ' ' + t.title + (t.details ? ' | ' + t.details.slice(0, 300) : '') +
+    (t.result ? '\n   Result: ' + t.result.replace(/\s+/g, ' ').slice(0, 300) : '') +
+    (stoppedPartway(t) ? '\n   Stopped partway: the run was stopped while ' + (t.agent ? PROVIDER_META[t.agent].shortLabel : 'an agent') + ' worked on it.' : '')).join('\n') : '(no tasks yet)';
+}
+
+const tail = (text: string, size: number) => text.length > size ? '…' + text.slice(-size) : text;
+
+export class WorkstreamRunner {
+  private sideRuns = new Map<string, AbortController>();
+  // Git work on one repository happens one step at a time, so two tasks never merge at once.
+  private gitTurns = new Map<string, Promise<unknown>>();
+
+  constructor(private store: SecretAndDataStore, private router: ProviderRouter, private workspace: WorkspaceService,
+    private emit: EventEmitter, private desk: Desk, private git: GitService) {}
+
+  private room(id: string) {
+    const room = this.store.getRoom(id);
+    if (!room?.workstream) throw new Error('This workstream no longer exists.');
+    return room as Room & { workstream: Workstream };
+  }
+
+  private save(roomId: string, change: (stream: Workstream) => void) {
+    const room = this.room(roomId);
+    const workstream = structuredClone(room.workstream);
+    change(workstream);
+    this.store.saveRoom({ ...room, workstream });
+    this.emit({ type: 'workstream_updated', roomId, workstream });
+    return workstream;
+  }
+
+  private setTask(roomId: string, taskId: string, fields: Partial<WorkstreamTask>) {
+    this.save(roomId, stream => {
+      const task = stream.tasks.find(t => t.id === taskId);
+      if (task) Object.assign(task, fields);
+    });
+  }
+
+  // The orchestrator's history shows which room tools it used and which task each report is for,
+  // so after a stop it can see where the work was.
+  private forOrchestrator(room: Room & { workstream: Workstream }): Room {
+    const tasks = new Map(room.workstream.tasks.map(t => [t.id, t]));
+    const latest = new Map<string, string>();
+    for (const m of room.messages) if (m.workstream?.by === 'agent' && m.workstream.taskId) latest.set(m.workstream.taskId, m.id);
+    return { ...room, messages: room.messages.map(m => {
+      if (m.workstream?.by === 'orchestrator' && !m.content.trim() && m.steps?.length) {
+        return { ...m, content: '(No written reply. Room tools used: ' + toolsUsed(m.steps) + '.)' };
+      }
+      if (m.workstream?.by !== 'agent') return m;
+      const task = m.workstream.taskId ? tasks.get(m.workstream.taskId) : undefined;
+      const stopped = m.steps?.some(s => s.state === 'stopped') || (!!task && stoppedPartway(task) && latest.get(task.id) === m.id);
+      return { ...m, content: 'Report on ' + (m.workstream.label ?? (task ? taskName(task) : 'a task')) +
+        (stopped ? ' (stopped before the task finished)' : m.stepLimit ? ' (it used all its steps before finishing)' : '') + ':\n' + (m.content.trim() || '(no report yet)') };
+    }) };
+  }
+
+  private serial<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const next = (this.gitTurns.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
+    this.gitTurns.set(key, next);
+    return next;
+  }
+
+  // Nothing is being worked on once a run ends, whether it finished, failed or was stopped.
+  release(roomId: string) {
+    if (this.store.getRoom(roomId)?.workstream?.tasks.some(t => t.status === 'doing')) {
+      const now = Date.now();
+      this.save(roomId, stream => stream.tasks.forEach(t => { if (t.status === 'doing') Object.assign(t, { status: 'todo', stoppedAt: now }); }));
+    }
+  }
+
+  private available(settings: AppSettings, choice: AgentChoice, part: string) {
+    if (!settings.providers[choice.providerId].enabled) {
+      throw new Error('The ' + part + ' uses ' + PROVIDER_META[choice.providerId].shortLabel + ', which is not connected. Connect it in Settings, or choose another model beside the message box.');
+    }
+    return withChoice(settings, choice);
+  }
+
+  private instructions(room: Room & { workstream: Workstream }, plan: Plan) {
+    const { template, goal, autonomy, tasks } = room.workstream;
+    const stopped = tasks.filter(stoppedPartway);
+    const commands = autonomy === 'low' ? 'The user approves every command.'
+      : autonomy === 'medium' ? 'Tests and builds run straight away. The user approves other commands.'
+      : autonomy === 'full' ? 'Every command runs straight away, so take care with commands that delete or publish.'
+      : 'Most commands run straight away. The user approves ones that delete, publish or reach outside the project.';
+    const names = plan.agents.map(a => PROVIDER_META[a.providerId].shortLabel + ' (' + modelName(a) + ')');
+    const team = plan.agents.length > 1
+      ? 'The agents are ' + names.join(', ') + '. Choose the one that suits each task with run_task’s agent field. Without it, the first free agent takes the task.'
+      : 'The agent is ' + names[0] + '.';
+    const together = plan.parallel > 1
+      ? 'Up to ' + plan.parallel + ' agents can work at the same time, each in its own copy of the project. To start tasks together, call run_task for each of them in the same reply. Only run tasks together when they change different files. Otherwise their work clashes, and one of them has to be done again.'
+      : 'Agents work one at a time.';
+    const landing = plan.copies
+      ? 'Each task works in its own copy on a Git branch. When it finishes, the latest work is brought into the copy' +
+        (plan.check ? ', then the check `' + plan.check + '` runs there' : '') + '. Only work that passes goes into ' + plan.target + (plan.push ? ' and GitHub' : '') +
+        '. The task report says whether it went in. If it did not, run the task again and say what to correct.'
+      : plan.check ? 'After each task, the check `' + plan.check + '` runs in the folder. The task report shows the result. Work that fails is already in the folder, so have it fixed.'
+      : 'File changes are written straight away and the user can revert each one.';
+    return [
+      'You are the ORCHESTRATOR of a workstream in AI Agent Room. You plan the work, give tasks to agents and check the results. ' + team + ' You cannot edit files yourself.',
+      'Work through the room tools: add_tasks, run_task, update_task and the file tools. They work in every reply, also after the user stopped a run or restarted the app. Agents get work only through run_task.',
+      '=== GOAL ===', goal,
+      ...(room.workstream.since ? ['This workstream started from a room. The conversation before the goal comes from that room: use it as background, and plan only for the goal.'] : []),
+      '=== HOW TO APPROACH IT ===', templateInfo(template).approach,
+      '=== TASKS SO FAR ===', listTasks(tasks),
+      ...(stopped.length ? ['=== WHERE THE LAST RUN STOPPED ===',
+        'The last run was stopped while ' + stopped.map(taskName).join(', ') + (stopped.length > 1 ? ' were' : ' was') + ' in progress. Continue where it left off: give ' +
+        (stopped.length > 1 ? 'them' : 'it') + ' again with run_task before anything else. The agent gets its earlier report, so say only what is left and anything to correct.'] : []),
+      '=== SHARED MEMORY ===', formatMemoryForPrompt(room.memory),
+      '=== WORKSPACE ===', (room.workspacePath ?? 'No folder attached.') + (room.readOnlyWorkspace ? ' [READ-ONLY: nothing can be changed]' : ''),
+      landing + ' ' + together + ' ' + commands,
+      '=== RULES ===',
+      '1. Look at the project first. Then plan with add_tasks. Each task must be small enough to finish and check on its own.',
+      '2. Give out tasks with run_task, in an order that keeps the project working.',
+      '3. Check each result yourself before moving on: read the changed files, and run the tests or build when there are any. If it is not right, run the task again and say what to correct. If it fails twice, change the plan.',
+      '4. Keep the task list true. Add tasks you discover and mark ones that cannot be done as blocked, with the reason.',
+      '5. Keep going until the goal is met. Stop early only when you need a decision or access from the user, and then ask one clear question.',
+      '6. To finish, reply without using a tool. Say what was done, how it was checked and what is not done. Never claim something works if it was not checked.',
+      '7. If the user only asks a question, answer it. Do not add tasks for it.',
+    ].join('\n');
+  }
+
+  // attempt: the task's last attempt, so the agent carries on from it instead of starting over.
+  private brief(room: Room & { workstream: Workstream }, task: WorkstreamTask, instructions: string, attempt?: RoomMessage) {
+    const earlier = room.workstream.tasks.filter(t => t.id !== task.id && t.result && t.status === 'done').slice(-6);
+    const why = stoppedPartway(task) ? ': the run was stopped while it worked' : attempt?.stepLimit ? ': it used all its steps'
+      : task.status === 'blocked' && task.result ? ': ' + task.result.replace(/\s+/g, ' ').slice(0, 300) : task.gate?.check === 'failed' ? ': its check failed' + (task.gate.outcome === 'out' ? ', so its changes were not kept' : '') : '';
+    const cut = attempt?.steps?.filter(s => s.state === 'stopped' || s.state === 'running').map(s => '- ' + (s.kind === 'command' ? 'running' : s.kind) + ' ' + (s.command ?? s.target).slice(0, 300)) ?? [];
+    return [
+      'You are working on one task in a larger piece of work.',
+      'Overall goal:\n' + room.workstream.goal,
+      'Your task (' + taskName(task) + '): ' + task.title + (task.details ? '\n' + task.details : ''),
+      'Instructions:\n' + instructions,
+      attempt ? (task.status === 'done' ? 'An earlier attempt at this task ended with the report below' : 'An earlier attempt at this task did not finish' + why) +
+        '. Continue from where it left off: check what it already made, and do not redo steps it finished.' +
+        (cut.length ? '\nIt was in the middle of:\n' + cut.join('\n') : '') + (task.status === 'done' ? '\nIts report:\n' : '\nIts report so far:\n') + (excerpt(attempt.content.trim(), 8000) || '(no report yet)') : '',
+      earlier.length ? 'Finished before this:\n' + earlier.map(t => '- ' + t.title + ': ' + t.result!.replace(/\s+/g, ' ').slice(0, 300)).join('\n') : '',
+      room.memory.filesChanged.length ? 'Files changed so far: ' + room.memory.filesChanged.slice(-30).join(', ') : '',
+    ].filter(Boolean).join('\n\n');
+  }
+
+  // Works out which agents take part, how many at once, and where the work goes. Makes the branch if one was chosen.
+  // The orchestrator's message is made only once there is a step to show on it.
+  private async prepare(roomId: string, settings: AppSettings, steps: () => WorkLog, provider: ProviderId, signal: AbortSignal): Promise<Plan> {
+    const start = this.room(roomId);
+    const stream = start.workstream;
+    const allowed = streamAgents(stream);
+    const agents = allowed.filter(a => settings.providers[a.providerId].enabled);
+    if (!agents.length) this.available(settings, allowed[0], 'agent');
+    const folder = start.workspacePath;
+    const writable = !!folder && !start.readOnlyWorkspace;
+    let git: GitInfo = writable ? await this.git.info(folder!) : { repo: false };
+    signal.throwIfAborted();
+    const branch = stream.branch;
+    if (branch && branch.mode !== 'current') {
+      if (!git.repo) throw new Error('This folder is not a Git repository, so the workstream can’t make a branch. Choose Current branch in the workstream settings, or make it a repository first.');
+      if (!git.commits) throw new Error('This repository has no commits yet. Commit once, then start the workstream again.');
+      const name = branch.name!;
+      if (branch.mode === 'github' && !git.origin) throw new Error('This repository has no origin to push to. Add your GitHub repository as origin, or choose a local branch.');
+      if (!branch.created) {
+        const made = steps().start(provider, 'command', 'git switch -c ' + name);
+        try { await this.git.startBranch(folder!, name); }
+        catch (e) { made('Could not make the branch', 'failed'); throw e; }
+        made('Made the branch from ' + (git.branch ?? 'the current commit'));
+        this.save(roomId, s => { s.branch = { ...s.branch!, created: true, base: git.branch }; });
+      } else if (git.branch !== name) {
+        const moved = steps().start(provider, 'command', 'git switch ' + name);
+        try { await this.git.switchTo(folder!, name); }
+        catch (e) { moved('Could not go back to the branch', 'failed'); throw e; }
+        moved('Back on the workstream’s branch');
+      }
+      if (branch.mode === 'github' && !this.room(roomId).workstream.branch?.pushed) {
+        const sent = steps().start(provider, 'command', 'git push -u origin ' + name);
+        try { await this.git.push(folder!, name, signal); }
+        catch (e) { sent('Could not push to GitHub', 'failed'); throw e; }
+        sent('The branch is on GitHub');
+        this.save(roomId, s => { s.branch = { ...s.branch!, pushed: true }; });
+      }
+      git = await this.git.info(folder!);
+    }
+    const usable = git.repo && !!git.commits && !!git.branch;
+    const copies = separateCopies(stream, usable);
+    if (!usable && writable && streamParallel(stream) > 1) {
+      steps().start(provider, 'plan', 'Agents at once')('One at a time. Working together needs a Git repository on a branch, with a commit', 'done');
+    }
+    if (copies) {
+      await this.clearCopies(roomId, folder!);
+      if (git.dirty) steps().start(provider, 'command', 'git status')('Changes not committed yet stay in the folder. Each task starts from the last commit', 'done');
+    }
+    return { folder, agents, parallel: copies ? streamParallel(stream) : 1, copies, target: copies ? git.branch : undefined,
+      check: writable ? stream.check?.trim() ?? '' : '', push: copies && branch?.mode === 'github' };
+  }
+
+  // Copies left behind when the app closed during a task.
+  private async clearCopies(roomId: string, folder: string) {
+    const dir = this.store.copiesDir(roomId);
+    if (!fs.existsSync(dir)) return;
+    for (const name of fs.readdirSync(dir)) {
+      await this.serial(folder, () => this.git.removeCopy(folder, path.join(dir, name), this.copyBranch(roomId, name)));
+    }
+  }
+
+  private copyBranch(roomId: string, name: string) {
+    return 'agent-room/' + roomId.slice(0, 8) + '/' + name;
+  }
+
+  async run(roomId: string, attached: string, settings: AppSettings, signal: AbortSignal): Promise<Room> {
+    this.desk.hear(roomId, true);
+    try { return await this.work(roomId, attached, settings, signal); }
+    finally { this.desk.hear(roomId, false); }
+  }
+
+  private async work(roomId: string, attached: string, settings: AppSettings, signal: AbortSignal): Promise<Room> {
+    this.release(roomId);
+    const start = this.room(roomId);
+    const { orchestrator } = start.workstream;
+    const lead = this.available(settings, orchestrator, 'orchestrator');
+
+    const messages = buildCleanHistory(this.forOrchestrator(start), settings.contextBudgetTokens, attached);
+    const seen = new Set<string>();
+    const state = { declined: new Set<string>(), pausedMs: 0 };
+    let open: { message: RoomMessage; log: WorkLog; since: number } | undefined;
+    // Reminded once about unfinished tasks. Doing a task earns another reminder.
+    let reminded = false;
+    // Whether this run has given out a task yet. Until it has, tasks stopped partway are still waiting.
+    let gaveTask = false;
+
+    const current = () => {
+      if (open) return open;
+      const cfg = lead.providers[orchestrator.providerId];
+      const message: RoomMessage = { id: crypto.randomUUID(), role: 'assistant', providerId: cfg.id, model: cfg.model, mode: cfg.mode,
+        content: '', timestamp: Date.now(), workstream: { by: 'orchestrator' }, tokens: { input: 0, output: 0 }, costUsd: 0 };
+      this.desk.append(roomId, message);
+      return open = { message, log: this.desk.track(roomId, message, signal), since: Date.now() };
+    };
+    const publish = () => {
+      if (!open) return;
+      open.message.durationMs = Date.now() - open.since;
+      this.desk.update(this.room(roomId), open.message);
+      this.emit({ type: 'message_updated', roomId, message: open.message });
+    };
+
+    let plan: Plan;
+    try { plan = await this.prepare(roomId, settings, () => current().log, orchestrator.providerId, signal); }
+    catch (e) {
+      // The reason follows as an error message.
+      if (open && !signal.aborted) { open.message.content = 'The workstream could not start.'; publish(); }
+      throw e;
+    }
+    // Instructions stay the same during a run. Changes to the tasks arrive as tool results.
+    const system = this.instructions(this.room(roomId), plan);
+    const canRun = !!start.workspacePath && !start.readOnlyWorkspace;
+    const ids = plan.agents.map(a => a.providerId);
+    const taskTool: ToolDefinition = ids.length > 1 ? { ...planTools[1], parameters: { ...planTools[1].parameters,
+      properties: { ...planTools[1].parameters.properties, agent: { type: 'string', enum: ids, description: 'Which agent does it. Leave it out to let the first free agent take it.' } } } } : planTools[1];
+    const tools = [planTools[0], taskTool, planTools[2], ...(start.workspacePath ? inspectionTools : []), ...COLLAB_TOOLS.filter(t => canRun && t.name === 'run_command')];
+    const busy = new Map<ProviderId, number>();
+
+    for (let round = 0; ; round++) {
+      signal.throwIfAborted();
+      const last = round + 1 >= MAX_ROUNDS || this.desk.tooLong(messages, orchestrator.providerId);
+      const { message, log } = current();
+      const heard = this.desk.takeNotes(roomId);
+      if (heard.length) {
+        // A message that an agent already shows isn't shown twice.
+        const shown = new Set(this.room(roomId).messages.flatMap(m => m.notes?.map(n => n.id) ?? []));
+        const fresh = heard.filter(n => !shown.has(n.id));
+        if (fresh.length) message.notes = [...(message.notes ?? []), ...fresh.map(n => ({ ...n, at: Date.now() }))];
+        tell(messages, heard);
+        // The orchestrator may stop for the user's message. It isn't told to carry on.
+        reminded = true;
+        publish();
+        this.emit({ type: 'note_read', roomId, messageId: message.id, noteIds: heard.map(n => n.id) });
+      }
+      const total = this.room(roomId).workstream.tasks;
+      this.emit({ type: 'status', roomId, text: 'Orchestrator · ' + (total.length
+        ? total.filter(t => t.status === 'done').length + ' of ' + total.length + ' tasks done' : 'planning') });
+      const result = await this.router.call(roomId, orchestrator.providerId, lead, cfg => ({
+        systemPrompt: system + (last ? '\nYou have used all the steps for this run, so tools are closed. Say what is done and what is left. The user can ask you to continue.' : ''),
+        messages, images: this.desk.images(this.room(roomId)), tools: last ? undefined : tools, closedTools: tools,
+        cwd: start.workspacePath || undefined, readOnly: true, signal,
+        onWork: (kind, target) => log.start(cfg.id, kind, target),
+      }), { messageId: message.id, phase: 'answer' });
+      signal.throwIfAborted();
+
+      const { response } = result;
+      Object.assign(message, { providerId: result.providerId, model: result.model, mode: result.mode });
+      if (result.fallbackFrom && !message.isFallback) message.isFallback = result.fallbackFrom;
+      message.tokens = { input: message.tokens!.input + response.inputTokens, output: message.tokens!.output + response.outputTokens };
+      message.costUsd = Number(((message.costUsd || 0) + result.costUsd).toFixed(6));
+      if (response.text.trim()) message.content = [message.content, response.text.trim()].filter(Boolean).join('\n\n');
+      const calls = last ? [] : response.toolCalls;
+
+      if (!calls.length) {
+        const left = this.room(roomId).workstream.tasks.filter(t => t.status === 'todo');
+        const stopped = gaveTask ? [] : left.filter(stoppedPartway);
+        // Models often announce the next task instead of starting it. A question to the user is a real stop,
+        // except right after a stopped run, before the task that was stopped has been given out again.
+        if (!last && left.length && !reminded && (!/\?\s*$/.test(response.text) || stopped.length)) {
+          reminded = true;
+          publish();
+          messages.push({ role: 'assistant', content: response.text || '(no reply)', replay: response.replay },
+            { role: 'user', content: (stopped.length ? stopped.map(taskName).join(', ') + ' stopped partway when the last run was stopped. The room tools work in this reply, so give ' +
+              (stopped.length > 1 ? 'them' : 'it') + ' again with run_task: the agent continues from its earlier report. ' : '') +
+              'These tasks are still to do: ' + left.map(taskName).join(', ') + '. Continue with run_task. If they are not needed, set them to removed. If you need something from the user, ask one question.' });
+          continue;
+        }
+        if (last) message.stepLimit = MAX_ROUNDS;
+        if (!message.content) message.content = 'The orchestrator stopped without a reply. Ask it to continue.';
+        publish();
+        return this.room(roomId);
+      }
+
+      messages.push({ role: 'assistant', content: response.text, toolCalls: calls, replay: response.replay });
+      publish();
+      // Answers keep the order of the calls. Tasks given in one reply work at the same time, up to the limit.
+      const answers: Promise<string>[] = [];
+      const working = new Set<Promise<string>>();
+      const started = new Set<string>();
+      let handedOff = false;
+      for (const call of calls) {
+        signal.throwIfAborted();
+        if (call.error) { answers.push(Promise.resolve(call.error)); continue; }
+        const { log } = current();
+        const room = this.room(roomId);
+        if (call.name === 'run_task') {
+          const task = this.findTask(room.workstream, call.arguments.task);
+          if (!task) { answers.push(Promise.resolve('There is no such task. Current tasks:\n' + listTasks(room.workstream.tasks))); continue; }
+          if (started.has(task.id) || task.status === 'doing') { answers.push(Promise.resolve(taskName(task) + ' is already being worked on.')); continue; }
+          while (working.size >= plan.parallel) await Promise.race(working).catch(() => undefined);
+          signal.throwIfAborted();
+          const choice = this.pickAgent(plan, busy, call.arguments.agent);
+          started.add(task.id);
+          gaveTask = true;
+          log.start(result.providerId, 'handoff', taskName(task) + ' · ' + task.title)('Given to ' + PROVIDER_META[choice.providerId].shortLabel);
+          publish();
+          handedOff = true;
+          busy.set(choice.providerId, (busy.get(choice.providerId) ?? 0) + 1);
+          const job: Promise<string> = this.runTask(roomId, task, String(call.arguments.instructions || ''), choice, plan, settings, signal)
+            .finally(() => { working.delete(job); busy.set(choice.providerId, (busy.get(choice.providerId) ?? 1) - 1); });
+          working.add(job);
+          answers.push(job);
+          continue;
+        }
+        if (fileTools.has(call.name)) {
+          const key = call.name + JSON.stringify(call.arguments);
+          answers.push(Promise.resolve(await inspectWorkspace(this.workspace, room, result.providerId, call, log, signal, seen.has(key))));
+          seen.add(key);
+        } else if (call.name === 'run_command') {
+          answers.push(Promise.resolve((await this.desk.command(room, result.providerId, String(call.arguments.command || ''), state, log, signal)).report));
+          // The command may have changed what a file or search shows.
+          seen.clear();
+        } else if (call.name === 'add_tasks') answers.push(Promise.resolve(this.addTasks(roomId, String(call.arguments.tasks || ''), result.providerId, log)));
+        else if (call.name === 'update_task') answers.push(Promise.resolve(this.updateTask(roomId, call.arguments, result.providerId, log)));
+        else answers.push(Promise.resolve('Unknown tool: ' + call.name));
+      }
+      // The orchestrator's next words follow the agents' reports.
+      if (handedOff) { publish(); open = undefined; }
+      const settled = await Promise.allSettled(answers);
+      signal.throwIfAborted();
+      const failed = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
+      if (failed) throw failed.reason;
+      settled.forEach((s, i) => messages.push({ role: 'tool', toolCallId: calls[i].id, toolName: calls[i].name, content: (s as PromiseFulfilledResult<string>).value }));
+      if (handedOff) { seen.clear(); reminded = false; }
+      publish();
+    }
+  }
+
+  // The agent the orchestrator asked for, or the first free one.
+  private pickAgent(plan: Plan, busy: Map<ProviderId, number>, wanted: unknown) {
+    const asked = plan.agents.find(a => a.providerId === String(wanted ?? '').toLowerCase());
+    if (asked) return asked;
+    return plan.agents.find(a => !busy.get(a.providerId)) ?? [...plan.agents].sort((a, b) => (busy.get(a.providerId) ?? 0) - (busy.get(b.providerId) ?? 0))[0];
+  }
+
+  private findTask(stream: Workstream, value: unknown) {
+    const number = Number(String(value ?? '').replace(/^\s*TASK-/i, ''));
+    return stream.tasks.find(t => t.number === number);
+  }
+
+  private addTasks(roomId: string, text: string, provider: ProviderId, log: WorkLog) {
+    const wanted = parseTasks(text);
+    const finish = log.start(provider, 'plan', wanted.length === 1 ? wanted[0].title : wanted.length + ' tasks');
+    if (!wanted.length) {
+      finish('Nothing to add', 'failed');
+      return 'No tasks were found. Write one task per line as: short title | what to do and how to tell it is done.';
+    }
+    const added: WorkstreamTask[] = [];
+    const stream = this.save(roomId, s => {
+      let number = Math.max(0, ...s.tasks.map(t => t.number));
+      for (const task of wanted.slice(0, Math.max(0, MAX_TASKS - s.tasks.length))) {
+        added.push({ id: crypto.randomUUID(), number: ++number, ...task, status: 'todo', costUsd: 0, createdAt: Date.now() });
+      }
+      s.tasks.push(...added);
+    });
+    finish(added.length ? 'Added to the list' : 'The list is full', added.length ? 'done' : 'failed');
+    return (added.length < wanted.length ? 'Only ' + added.length + ' of ' + wanted.length + ' tasks fit. The limit is ' + MAX_TASKS + '.\n' : '') + 'Current tasks:\n' + listTasks(stream.tasks);
+  }
+
+  private updateTask(roomId: string, args: Record<string, unknown>, provider: ProviderId, log: WorkLog) {
+    const task = this.findTask(this.room(roomId).workstream, args.task);
+    const status = String(args.status || '');
+    const finish = log.start(provider, 'plan', task ? taskName(task) + ' · ' + task.title : 'Task');
+    if (!task || !['todo', 'done', 'blocked', 'removed'].includes(status)) {
+      finish('Could not update', 'failed');
+      return (task ? 'Use todo, done, blocked or removed as the status.' : 'There is no such task.') + ' Current tasks:\n' + listTasks(this.room(roomId).workstream.tasks);
+    }
+    if (task.status === 'doing') {
+      finish('Still being worked on', 'failed');
+      return taskName(task) + ' is still being worked on. Wait for its report.';
+    }
+    const note = typeof args.note === 'string' ? args.note.trim().slice(0, 1000) : '';
+    const stream = this.save(roomId, s => {
+      if (status === 'removed') s.tasks = s.tasks.filter(t => t.id !== task.id);
+      else Object.assign(s.tasks.find(t => t.id === task.id)!, { status, ...(note && { result: note }),
+        finishedAt: status === 'todo' ? undefined : Date.now() });
+    });
+    finish({ todo: 'To do again', done: 'Done', blocked: 'Blocked', removed: 'Removed' }[status as 'todo']);
+    return 'Updated. Current tasks:\n' + listTasks(stream.tasks);
+  }
+
+  private async runTask(roomId: string, task: WorkstreamTask, instructions: string, choice: AgentChoice, plan: Plan,
+    settings: AppSettings, signal: AbortSignal): Promise<string> {
+    const attempt = lastAttempt(this.room(roomId), task.id);
+    const brief = this.brief(this.room(roomId), task, instructions, attempt);
+    this.setTask(roomId, task.id, { status: 'doing', agent: choice.providerId, gate: undefined, stoppedAt: undefined,
+      startedAt: task.startedAt ?? Date.now(), finishedAt: undefined });
+    const room = this.room(roomId);
+    const folder = plan.folder!;
+    const name = task.number + '-' + crypto.randomBytes(3).toString('hex');
+    const copy = plan.copies ? { dir: path.join(this.store.copiesDir(roomId), name), branch: this.copyBranch(roomId, name) } : undefined;
+    let run: AgentRun;
+    let gate: TaskGate | undefined;
+    try {
+      try {
+        if (copy) await this.serial(folder, () => this.git.addCopy(folder, copy.dir, copy.branch));
+        signal.throwIfAborted();
+        const chosen = this.available(settings, choice, 'agent');
+        run = { message: await this.desk.runAgent(room, choice.providerId, chosen,
+          { id: task.id, label: taskName(task) + ' · ' + task.title, brief }, signal, copy?.dir) };
+      } catch (error) {
+        signal.throwIfAborted();
+        run = { error: error instanceof Error ? error.message : String(error) };
+        // Show the reason where the agent was working.
+        const message = [...this.room(roomId).messages].reverse().find(m => m.workstream?.by === 'agent' && m.workstream.taskId === task.id);
+        if (message) {
+          run.message = { ...message, content: [message.content, '**The agent could not finish.** ' + run.error].filter(Boolean).join('\n\n') };
+          this.desk.update(room, run.message);
+          this.emit({ type: 'message_updated', roomId, message: run.message });
+        }
+      }
+      signal.throwIfAborted();
+      if (!run.error && !run.message?.stepLimit && run.message && (copy || plan.check)) {
+        gate = await this.land(roomId, task, run.message, choice.providerId, plan, copy, signal);
+      }
+    } finally {
+      if (copy) await this.serial(folder, () => this.git.removeCopy(folder, copy.dir, copy.branch)).catch(() => undefined);
+    }
+    signal.throwIfAborted();
+    const { message, error } = run;
+    const after = this.room(roomId);
+    const costUsd = Number(((after.workstream.tasks.find(t => t.id === task.id)?.costUsd ?? 0) + (message?.costUsd ?? 0)).toFixed(6));
+    const finished = !error && !message?.stepLimit;
+    const passed = finished && gate?.check !== 'failed' && gate?.outcome !== 'out';
+    this.setTask(roomId, task.id, { status: passed ? 'done' : error ? 'blocked' : 'todo', costUsd, gate,
+      result: error ?? (gate && !passed ? gate.detail : message?.content.slice(0, 4000)), finishedAt: passed || error ? Date.now() : undefined });
+    if (error) return taskName(task) + ' failed: ' + error + '\nTry again, change the task, or tell the user what is needed.';
+
+    const changes = after.diffProposals.filter(p => message?.diffProposalIds?.includes(p.id));
+    const commands = message?.steps?.filter(s => s.kind === 'command') ?? [];
+    return [
+      !finished ? taskName(task) + ' is not finished. The agent used all its steps. Run it again to continue from here, or split it into smaller tasks.'
+        : !passed ? taskName(task) + ' is not done. ' + gate!.detail
+        : taskName(task) + ' is marked done. Check it now. If it is not right, run it again with corrections.',
+      'Done by: ' + PROVIDER_META[choice.providerId].shortLabel,
+      gate && passed ? 'Check and merge: ' + gate.detail : '',
+      'The agent’s report:\n' + (message?.content.slice(0, 6000) || '(empty)'),
+      'Changes:\n' + (changes.map(p => '- ' + changeLabel(p) + ' (' + p.status + ')').join('\n') || '(none)'),
+      commands.length ? 'Commands:\n' + commands.map(s => '- ' + (s.command ?? s.target) + ' (' + s.detail + ')').join('\n') : '',
+    ].filter(Boolean).join('\n\n');
+  }
+
+  // Checks a finished task's work and, when it has its own copy, merges it if it passes.
+  private async land(roomId: string, task: WorkstreamTask, message: RoomMessage, provider: ProviderId, plan: Plan,
+    copy: { dir: string; branch: string } | undefined, signal: AbortSignal): Promise<TaskGate> {
+    const log = this.desk.track(roomId, message, signal, task.id);
+    const done = (gate: Omit<TaskGate, 'at'>) => {
+      this.desk.update(this.room(roomId), message);
+      this.emit({ type: 'message_updated', roomId, message });
+      return { ...gate, at: Date.now() };
+    };
+    const check = async (cwd: string) => {
+      const ran = log.start(provider, 'command', commandLabel(plan.check));
+      const result = await this.desk.runCheck(roomId, plan.check, cwd, signal);
+      ran((result.passed ? 'Passed' : 'Failed') + ' · exit ' + result.exitCode, result.passed ? 'done' : 'failed',
+        { command: plan.check.slice(0, 2000), output: tail(result.output, 1500) });
+      return result;
+    };
+    if (!copy) {
+      // Without separate copies, the work is already in the folder. The check says whether it holds up.
+      const result = await check(plan.folder!);
+      return done(result.passed ? { check: 'passed', outcome: 'in', detail: 'The check `' + plan.check + '` passed in the folder.' }
+        : { check: 'failed', outcome: 'in', detail: 'The check `' + plan.check + '` failed. The changes are already in the folder, so they need fixing.\nOutput:\n' + tail(result.output, 2500) });
+    }
+    const title = taskName(task) + ': ' + task.title.slice(0, 120);
+    const saved = log.start(provider, 'command', 'git commit');
+    if (!await this.git.commitAll(copy.dir, title)) {
+      saved('No files changed');
+      return done({ check: 'none', outcome: 'empty', detail: 'The agent changed no files, so there was nothing to merge.' });
+    }
+    saved('Saved the task’s work on its branch');
+    signal.throwIfAborted();
+    // One task at a time brings in the latest work, runs the check and merges, so what goes in is what was checked.
+    return this.serial(plan.folder!, async () => {
+      signal.throwIfAborted();
+      const caught = log.start(provider, 'command', 'git merge ' + plan.target);
+      const latest = await this.git.merge(copy.dir, plan.target!, undefined, 'Bring in ' + plan.target);
+      if (!latest.merged) {
+        caught('Clashes with work that went in first', 'failed');
+        this.holdChanges(roomId, message, 'It clashed with work that went in first, so it was not merged.');
+        return done({ check: 'none', outcome: 'out', detail: 'Its work was not merged. ' + latest.reason + ' Run it again from the latest work.' });
+      }
+      caught('Up to date with ' + plan.target);
+      let checked: TaskGate['check'] = 'none';
+      if (plan.check) {
+        const result = await check(copy.dir);
+        signal.throwIfAborted();
+        if (!result.passed) {
+          this.holdChanges(roomId, message, 'It failed its check, so it was not merged.');
+          return done({ check: 'failed', outcome: 'out', detail: 'The check `' + plan.check + '` failed, so its work was not merged.\nOutput:\n' + tail(result.output, 2500) });
+        }
+        checked = 'passed';
+      }
+      const merging = log.start(provider, 'command', 'git merge ' + taskName(task));
+      const merged = await this.git.merge(plan.folder!, copy.branch, plan.target, 'Merge ' + title);
+      if (!merged.merged) {
+        merging('Not merged', 'failed');
+        this.holdChanges(roomId, message, 'It could not be merged.');
+        return done({ check: checked, outcome: 'out', detail: 'Its work was not merged. ' + merged.reason });
+      }
+      merging('Merged into ' + plan.target);
+      this.moveChanges(roomId, message, plan.folder!);
+      let pushed = '';
+      if (plan.push) {
+        const sent = log.start(provider, 'command', 'git push');
+        try { await this.git.push(plan.folder!, plan.target!, signal); sent('On GitHub'); }
+        catch (e) { sent('Could not push', 'failed'); pushed = ' Pushing to GitHub failed: ' + (e instanceof Error ? e.message : String(e)); }
+      }
+      return done({ check: checked, outcome: 'in', detail: (checked === 'passed' ? 'The check `' + plan.check + '` passed. ' : '') + 'Merged into ' + plan.target + '.' + pushed });
+    });
+  }
+
+  // Changes made in a copy are in the project once merged, so they can be reverted there. The copy is about to go.
+  private moveChanges(roomId: string, message: RoomMessage, folder: string) {
+    const ids = new Set(message.diffProposalIds ?? []);
+    if (!ids.size) return;
+    const room = this.room(roomId);
+    const root = fs.realpathSync(folder);
+    const moved = room.diffProposals.map(p => ids.has(p.id) ? { ...p, workspaceRoot: root, sourceFolder: folder } : p);
+    this.store.saveRoom({ ...room, diffProposals: moved });
+    for (const proposal of moved.filter(p => ids.has(p.id))) this.emit({ type: 'diff_updated', roomId, proposal });
+  }
+
+  // Changes made in a copy that did not go in aren't in the project. Say so in Changes.
+  private holdChanges(roomId: string, message: RoomMessage, note: string) {
+    const ids = new Set(message.diffProposalIds ?? []);
+    if (!ids.size) return;
+    const room = this.room(roomId);
+    const held = room.diffProposals.map(p => ids.has(p.id) && p.status === 'applied' ? { ...p, status: 'withdrawn' as const, reviewNote: note } : p);
+    this.store.saveRoom({ ...room, diffProposals: held });
+    for (const proposal of held.filter(p => ids.has(p.id) && p.status === 'withdrawn')) this.emit({ type: 'diff_updated', roomId, proposal });
+  }
+
+  stopSide(roomId: string) {
+    const run = this.sideRuns.get(roomId);
+    run?.abort();
+    return Boolean(run);
+  }
+
+  // Answer a question about the work without touching it. This runs beside the main work, never inside it.
+  async ask(roomId: string, question: string, settings: AppSettings): Promise<Room> {
+    const text = question.trim();
+    if (!text) throw new Error('Write a question first.');
+    if (this.sideRuns.has(roomId)) throw new Error('Wait for the current answer first.');
+    const { orchestrator } = this.room(roomId).workstream;
+    const chosen = this.available(settings, orchestrator, 'orchestrator');
+    const owner = new AbortController();
+    const { signal } = owner;
+    this.sideRuns.set(roomId, owner);
+    const add = (role: SideMessage['role'], content: string) => this.save(roomId, stream => {
+      stream.side = [...stream.side, { id: crypto.randomUUID(), role, content, timestamp: Date.now() }].slice(-SIDE_HISTORY);
+    });
+    try {
+      const earlier = this.room(roomId).workstream.side.slice(-12).map(m => ({ role: m.role, content: m.content.slice(0, 4000) }));
+      add('user', text);
+      const room = this.room(roomId);
+      const { tasks, goal } = room.workstream;
+      const latest = room.messages.filter(m => m.content && m.role !== 'system').slice(-8)
+        .map(m => (m.role === 'user' ? 'User' : m.workstream?.by === 'agent' ? m.workstream.label : 'Orchestrator') + ': ' + m.content.slice(0, 1200)).join('\n\n');
+      const changes = room.diffProposals.slice(0, 30).map(p => '- ' + changeLabel(p) + ' (' + p.status + ')').join('\n');
+      const work = this.router.inspect(room, orchestrator.providerId, chosen, signal, () => ({
+        systemPrompt: [
+          'You are the orchestrator of a workstream in AI Agent Room. The user is asking you something in a side chat while the work continues in the main chat.',
+          'Answer from the notes below and the project files. You cannot change files, tasks or instructions here. If the user wants the work itself to change, tell them to write it in the main chat.',
+          'Be brief and plain.',
+          '=== GOAL ===', goal, '=== TASKS ===', listTasks(tasks), '=== FILE CHANGES ===', changes || '(none yet)',
+          '=== LATEST FROM THE MAIN CHAT ===', latest || '(nothing yet)',
+        ].join('\n'),
+        messages: [...earlier, { role: 'user', content: text }],
+      }), { quiet: true });
+      // Settle right away on Stop, even if the provider is slow to notice.
+      const result = await Promise.race([work, new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      })]);
+      add('assistant', result.response.text.trim());
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      if (this.store.getRoom(roomId)?.workstream) add('assistant', 'Stopped before an answer arrived.');
+    } finally {
+      if (this.sideRuns.get(roomId) === owner) this.sideRuns.delete(roomId);
+    }
+    return this.store.getRoom(roomId)!;
+  }
+}

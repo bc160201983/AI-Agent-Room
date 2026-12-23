@@ -1,0 +1,139 @@
+import { app, BrowserWindow, Notification, safeStorage, shell } from 'electron';
+import path from 'node:path';
+import { StreamEvent } from '../shared/types';
+import { registerIpcHandlers } from './registerIpc';
+import { SecretAndDataStore } from './services/secretStore';
+import { WorkspaceService } from './services/workspaceService';
+import { TerminalService } from './services/terminalService';
+import { ProviderRegistry } from './providers/providerRegistry';
+import { OrchestratorEngine } from './orchestrator/orchestratorEngine';
+import { AgentCliUpdater } from './services/agentCliUpdates';
+import { NotificationCenter } from './services/notificationCenter';
+import { AgentAccounts } from './services/agentAccounts';
+import { SessionImporter } from './services/sessionImport';
+
+let mainWindow: BrowserWindow | null = null;
+let store: SecretAndDataStore;
+let workspaceService: WorkspaceService;
+let terminalService: TerminalService;
+let providerRegistry: ProviderRegistry;
+let orchestrator: OrchestratorEngine;
+let updater: AgentCliUpdater;
+let notifications: NotificationCenter;
+let accounts: AgentAccounts;
+function send(event: StreamEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('agent-room:event', event);
+  }
+}
+function emitEvent(event: StreamEvent): void {
+  send(event);
+  notifications?.observe(event);
+}
+const away = () => !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized() || !mainWindow.isFocused();
+
+function showWindow(roomId?: string) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (roomId) send({ type: 'open_room', roomId });
+}
+
+function initServices(): void {
+  const userDataDir = app.getPath('userData');
+  store = new SecretAndDataStore(userDataDir, () => safeStorage);
+  workspaceService = new WorkspaceService();
+  terminalService = new TerminalService();
+  providerRegistry = new ProviderRegistry(store);
+  notifications = new NotificationCenter({
+    dataDir: userDataDir, settings: () => store.getSettings(), room: id => store.getRoom(id), away, emit: send,
+    toast(item, sound) {
+      if (!Notification.isSupported()) return;
+      const toast = new Notification({ title: item.title, body: item.body, silent: !sound });
+      toast.on('click', () => showWindow(item.roomId));
+      toast.show();
+    },
+    attention: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(true); },
+  });
+  updater = new AgentCliUpdater(() => store.getSettings(), send, {
+    available: cli => notifications.add({ kind: 'update', providerId: cli.providerId, title: cli.name + ' ' + cli.latest + ' is available',
+      body: 'You have ' + cli.installed + '. Open Settings → Agent CLIs to update. Nothing changes until you choose Update.' }),
+    finished: cli => notifications.add({ kind: 'update', providerId: cli.providerId,
+      title: cli.state === 'updated' ? cli.name + ' updated' : cli.name + ' was not updated', body: cli.result ?? '' }),
+  });
+  orchestrator = new OrchestratorEngine(
+    store,
+    providerRegistry,
+    workspaceService,
+    terminalService,
+    emitEvent
+  );
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1480,
+    height: 940,
+    minWidth: 850,
+    minHeight: 620,
+    autoHideMenuBar: true,
+    backgroundColor: '#101214',
+    title: 'AI Agent Room',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({url}) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url).catch(() => console.warn('Could not open the web link.'));
+    }
+    return { action:'deny' };
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+
+  mainWindow.on('focus', () => mainWindow?.flashFrame(false));
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+// Windows shows desktop alerts under this name.
+if (process.platform === 'win32') app.setAppUserModelId('AI Agent Room');
+
+app.whenReady().then(() => {
+  initServices();
+  accounts = new AgentAccounts(() => store.getSettings(), {
+    apiModels: (id, config) => providerRegistry.listProviderModels(id, config),
+    hasKey: id => store.getSecretStatus()[id]?.hasApiKey ?? false,
+  });
+  registerIpcHandlers({store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications,
+    accounts, importer: new SessionImporter()});
+  createWindow();
+  updater.start();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  updater?.stop();
+  orchestrator?.abortAll();
+  terminalService?.killAll();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

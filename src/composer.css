@@ -1,0 +1,89 @@
+/* The message box, its menus and the waiting messages above it. */
+.prompt-box {
+  padding: 15px 13px 11px; background: #1f2326; border: 1px solid #3b4144; border-radius: 20px;
+  box-shadow: 0 9px 32px #0002; transition: box-shadow .18s, border-color .18s; cursor: text; anchor-name: --prompt-box;
+}
+.prompt-box:hover { border-color: #4a5256; }
+.prompt-box:focus-within { border-color: #5f7f76; box-shadow: 0 12px 48px #0003; }
+.prompt-box textarea {
+  display: block; width: 100%; min-height: 58px; max-height: min(42vh, 380px); padding: 0 6px; field-sizing: content; resize: none; overflow-y: auto;
+  background: none; outline: none; color: #f2f4f5; font-size: 16px; line-height: 1.55;
+}
+.prompt-box textarea::placeholder { color: #969ea4; }
+.dock .prompt-box { border-radius: 18px; padding: 12px 11px 9px; }
+.dock .prompt-box textarea { min-height: 27px; font-size: 14.5px; }
+.prompt-tools { display: flex; align-items: center; gap: 5px; margin-top: 10px; cursor: default; }
+.dock .prompt-tools { margin-top: 8px; }
+.prompt-tools .spacer { min-width: 4px; }
+.add-button, .context-button { color: #c3cacd; border-radius: 9px; }
+.prompt-tools > button[aria-expanded=true] { background: #ffffff12; color: #fff; }
+.chip {
+  display: flex; align-items: center; gap: 7px; min-width: 0; height: 32px; padding: 0 9px; border-radius: 9px;
+  color: #c9d0d2; font-size: 13px; font-weight: 520;
+}
+.chip:hover:not(:disabled) { background: #ffffff0c; color: #fff; }
+.chip svg { width: 15px; height: 15px; }
+.chip .arrow { width: 13px; height: 13px; color: var(--muted); }
+.chip span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chip small { color: var(--muted); font-size: 12px; font-weight: 450; }
+.mode-button > svg:first-child { color: var(--accent); }
+.send {
+  display: flex; justify-content: center; align-items: center; flex: none; height: 34px; width: 34px; margin-left: 3px;
+  border-radius: 11px; background: var(--accent); color: #0d3026;
+}
+.send:hover:not(:disabled) { background: #98f6d8; }
+.send:disabled { opacity: 1; background: #343b3e; color: #8b9498; }
+.send.stop { background: #e9eeee; color: #14181a; }
+.send.stop:hover { background: #fff; }
+.send.queue-send { background: #29483f; color: var(--accent); }
+.send.queue-send:hover { background: #345b50; }
+.send.connect { width: auto; gap: 6px; padding: 0 13px; font-size: 12px; font-weight: 640; }
+
+.menu {
+  position: fixed; inset: auto; margin: 0; padding: 6px; width: 290px; max-height: min(470px, 100dvh - 20px); overflow: auto; cursor: default;
+  position-area: top span-right; position-try-fallbacks: flip-block;
+  color: #e2e7e8; background: #202427; border: 1px solid #3b4145; border-radius: 14px; box-shadow: 0 16px 54px #0009;
+}
+.menu:popover-open { margin-block: 8px; }
+.menu.right { position-area: top span-left; }
+.menu strong { display: block; padding: 7px 9px 5px; color: #98a1a4; font-size: 12px; font-weight: 560; }
+.menu p { padding: 0 9px 8px; color: #c5cdcf; font-size: 12.5px; line-height: 1.5; }
+.menu hr { margin: 6px 3px; border: 0; border-top: 1px solid #343a3e; }
+.menu-item, .menu-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 6px 9px; border-radius: 9px; text-align: left; font-size: 13px;
+}
+.menu-item svg { flex: none; width: 16px; height: 16px; color: #a9b2b5; }
+.menu-item > span, .menu-row > span { flex: 1; min-width: 0; }
+.menu-item b { display: block; font-weight: 530; }
+.menu-item small { display: block; margin-top: 1px; color: #98a1a4; font-size: 12px; line-height: 1.4; }
+.menu-item em, .menu-row em { color: #98a1a4; font-style: normal; font-size: 12px; }
+.menu-item:is(:hover, :focus-visible):not(:disabled) { background: #ffffff0e; outline: none; }
+.menu-item:focus-visible { box-shadow: inset 0 0 0 1px #5f7f76; }
+.menu-item .chosen, .menu-item[aria-checked=true] svg { color: var(--accent); }
+.efforts { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 2px 4px 4px; }
+.efforts .menu-item { justify-content: center; min-height: 30px; padding: 0; text-align: center; font-size: 12px; }
+.efforts .menu-item .chosen { display: none; }
+.efforts .menu-item[aria-checked=true] { background: #29483f; color: var(--accent); }
+
+.suggestions { position-anchor: --prompt-box; position-area: top center; width: anchor-size(width); max-height: min(318px, 100dvh - 20px); }
+.suggestions .menu-item { cursor: pointer; }
+.suggestions .menu-item b { flex: none; max-width: 60%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.suggestions .menu-item small { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.suggestions .menu-item[aria-selected=true] { background: #ffffff12; }
+.suggestions .menu-item[aria-disabled=true] { opacity: .55; cursor: default; }
+
+.queue { margin: 0 10px; padding: 9px 8px 8px 14px; border: 1px solid #32383b; border-bottom: 0; border-radius: 14px 14px 0 0; background: #191c1f; }
+.queue header { display: flex; align-items: center; gap: 9px; min-height: 26px; font-size: 12.5px; font-weight: 560; }
+.queue header small { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-weight: 400; font-size: 12px; }
+.queue header button { display: flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 8px; background: #29483f; color: var(--accent); font-size: 12px; }
+.queue ol { max-height: 116px; overflow: auto; }
+.queue li { display: flex; align-items: center; gap: 4px; min-height: 30px; font-size: 13px; color: #d4dbdd; }
+.queue li span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.queue li small { display: flex; align-items: center; gap: 3px; margin-right: 4px; color: var(--muted); }
+.queue li button { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 7px; color: var(--muted); }
+.queue li button:hover { color: #fff; background: #ffffff0f; }
+.queue li button:disabled { opacity: .4; cursor: default; background: none; color: var(--muted); }
+.queue li .queue-next { color: var(--accent); white-space: nowrap; }
+@container (max-width: 620px) {
+  .agent-button { max-width: 170px; }
+}

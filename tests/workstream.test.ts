@@ -1,0 +1,446 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runsWithoutAsking } from '../shared/autonomy';
+import { taskState, workstreamStats } from '../shared/workstream';
+import { OrchestratorEngine } from '../electron/orchestrator/orchestratorEngine';
+import { parseTasks, stoppedPartway } from '../electron/orchestrator/workstream';
+import type { CompletionRequest, ParsedToolCall } from '../electron/providers/types';
+import { SecretAndDataStore } from '../electron/services/secretStore';
+import { TerminalService } from '../electron/services/terminalService';
+import { WorkspaceService } from '../electron/services/workspaceService';
+import type { Autonomy, ProviderId, StreamEvent, WorkstreamSetup } from '../shared/types';
+
+const dirs: string[] = [];
+afterEach(() => { vi.restoreAllMocks(); for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+function folder() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-stream-'));
+  dirs.push(dir);
+  return dir;
+}
+
+let ids = 0;
+const call = (name: string, args: Record<string, unknown> = {}): ParsedToolCall => ({ id: 'c' + ++ids, name, arguments: args });
+const reply = (text: string, ...toolCalls: ParsedToolCall[]) => ({ text, toolCalls, inputTokens: 1, outputTokens: 1, rawModel: '' });
+type Script = (req: Omit<CompletionRequest, 'providerId' | 'mode' | 'model'>, round: number) => ReturnType<typeof reply> | Promise<ReturnType<typeof reply>>;
+
+function setup(orchestrator: Script, agent: Script, options: Partial<WorkstreamSetup> & { side?: Script } = {}) {
+  const store = new SecretAndDataStore(folder());
+  const root = folder();
+  fs.writeFileSync(path.join(root, 'a.ts'), 'one\n');
+  fs.writeFileSync(path.join(root, 'old.ts'), 'old\n');
+  const calls: { part: string; provider: ProviderId; model: string; effort: string }[] = [];
+  const counts: Record<string, number> = {};
+  const unused = async (): Promise<never> => { throw new Error('Not expected'); };
+  const events: StreamEvent[] = [];
+  const terminal = new TerminalService();
+  const command = vi.spyOn(terminal, 'runCommand').mockImplementation(async o => ({
+    runId: o.runId!, command: o.command, exitCode: 0, stdout: 'ran ' + o.command, stderr: '', durationMs: 1 }));
+  const engine = new OrchestratorEngine(store, {
+    complete: async (provider, req, cfg) => {
+      const part = req.systemPrompt.includes('in a side chat') ? 'side' : req.systemPrompt.includes('You are the ORCHESTRATOR') ? 'orchestrator' : 'agent';
+      calls.push({ part, provider, model: cfg!.model, effort: cfg!.reasoningEffort });
+      const round = counts[part] = (counts[part] ?? 0) + 1;
+      return ({ orchestrator, agent, side: options.side ?? unused } as Record<string, Script>)[part](req, round);
+    },
+    detectClis: unused, listOllamaModels: unused, listProviderModels: unused, testConnection: unused,
+  }, new WorkspaceService(), terminal, e => events.push(e));
+  const room = store.createWorkstream({
+    name: 'Digits', template: 'general', goal: 'Use digits everywhere', workspacePath: root, autonomy: 'low',
+    orchestrator: { providerId: 'gemini', model: 'gemini-x', reasoningEffort: 'high' },
+    agent: { providerId: 'chatgpt', model: 'gpt-x', reasoningEffort: 'medium' }, ...options,
+  });
+  const stream = () => store.getRoom(room.id)!.workstream!;
+  const start = (text = 'Start') => engine.sendUserMessage(room.id, text);
+  const asked = (answer: boolean) => {
+    const seen: string[] = [];
+    const push = events.push.bind(events);
+    events.push = (...items) => {
+      for (const e of items) if (e.type === 'command_requested') {
+        seen.push(e.request.command);
+        queueMicrotask(() => engine.answerCommand(e.request.id, answer));
+      }
+      return push(...items);
+    };
+    return seen;
+  };
+  return { store, root, engine, events, calls, room, stream, start, command, asked };
+}
+const last = (req: { messages: { content: string }[] }) => req.messages.at(-1)!.content;
+
+describe('Workstreams', () => {
+  it('plans tasks, gives them to the other model and checks the result', async () => {
+    const s = setup((req, round) => {
+      if (round === 1) {
+        expect(req.systemPrompt).toContain('Use digits everywhere');
+        expect(req.tools!.map(t => t.name)).toEqual(expect.arrayContaining(['add_tasks', 'run_task', 'update_task', 'read_file', 'run_command']));
+        expect(req.tools!.map(t => t.name)).not.toContain('edit_file');
+        return reply('I will do this in two steps.', call('add_tasks', { tasks: '1. Change a.ts | Replace the word\n- Remove old.ts | Nothing uses it' }));
+      }
+      if (round === 2) return reply('', call('run_task', { task: 1, instructions: 'Replace one with 1 in a.ts.' }));
+      if (round === 3) {
+        expect(last(req)).toContain('TASK-1 is marked done');
+        expect(last(req)).toContain('Changed a.ts');
+        expect(last(req)).toContain('- a.ts (applied)');
+        return reply('', call('read_file', { path: 'a.ts' }));
+      }
+      if (round === 4) {
+        expect(last(req)).toContain('1');
+        return reply('', call('run_task', { task: 'TASK-2', instructions: 'Delete it.' }));
+      }
+      return reply('Both changes are in. I read a.ts to check it.');
+    }, (req, round) => {
+      const names = req.tools?.map(t => t.name);
+      expect(names).toEqual(expect.arrayContaining(['edit_file', 'delete_file', 'rename_file', 'run_command']));
+      expect(names).not.toContain('consult_model');
+      if (round === 1) {
+        expect(req.messages).toHaveLength(1);
+        expect(last(req)).toContain('Your task (TASK-1): Change a.ts');
+        expect(last(req)).toContain('Replace one with 1 in a.ts.');
+        return reply('', call('edit_file', { path: 'a.ts', old_text: 'one', new_text: '1', explanation: 'Digits' }));
+      }
+      if (round === 3) {
+        expect(last(req)).toContain('Finished before this');
+        return reply('', call('delete_file', { path: 'old.ts', explanation: 'Unused' }));
+      }
+      return reply(round === 2 ? 'Changed a.ts.' : 'Removed old.ts.');
+    }, { autonomy: 'medium' });
+    const room = await s.start();
+    expect(fs.readdirSync(s.root)).toEqual(['a.ts']);
+    expect(fs.readFileSync(path.join(s.root, 'a.ts'), 'utf8')).toBe('1\n');
+    expect(room.workstream!.tasks.map(t => [t.number, t.title, t.status, t.result])).toEqual([
+      [1, 'Change a.ts', 'done', 'Changed a.ts.'], [2, 'Remove old.ts', 'done', 'Removed old.ts.']]);
+    expect(room.messages.filter(m => m.role === 'assistant').map(m => m.workstream?.by === 'agent' ? m.workstream.label : m.workstream?.by)).toEqual([
+      'orchestrator', 'TASK-1 · Change a.ts', 'orchestrator', 'TASK-2 · Remove old.ts', 'orchestrator']);
+    expect(room.messages.at(-1)!.content).toBe('Both changes are in. I read a.ts to check it.');
+    expect(new Set(s.calls.map(c => [c.part, c.provider, c.model, c.effort].join(' ')))).toEqual(new Set([
+      'orchestrator gemini gemini-x high', 'agent chatgpt gpt-x medium']));
+    // No separate reviewer is paid for here, because the orchestrator checks the work.
+    expect(room.diffProposals.every(p => p.status === 'applied' && !p.review)).toBe(true);
+    expect(room.memory.filesChanged.sort()).toEqual(['a.ts', 'old.ts']);
+    expect(workstreamStats(room, false)).toMatchObject({ total: 2, files: 2, counts: { todo: 0, doing: 0, blocked: 0, done: 2 },
+      byRole: [{ title: 'Orchestrator', choice: { providerId: 'gemini' } }, { title: 'Agent', choice: { providerId: 'chatgpt' } }] });
+  });
+
+  it('can use two models from the same provider', async () => {
+    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' })) : reply('Done.'),
+      () => reply('Did it.'), { orchestrator: { providerId: 'claude', model: 'opus', reasoningEffort: 'high' }, agent: { providerId: 'claude', model: 'haiku', reasoningEffort: 'low' } });
+    await s.start();
+    expect(s.calls.map(c => c.part + ' ' + c.model + ' ' + c.effort)).toEqual(['orchestrator opus high', 'agent haiku low', 'orchestrator opus high']);
+  });
+
+  it('keeps deletes for the user at Low autonomy', async () => {
+    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'Remove' }), call('run_task', { task: 1, instructions: 'Go' })) : reply('Waiting for you.'),
+      (_req, round) => round === 1 ? reply('', call('delete_file', { path: 'old.ts', explanation: 'Unused' })) : reply('Asked to delete it.'));
+    const room = await s.start();
+    expect(room.diffProposals).toMatchObject([{ status: 'pending', newContent: null, reviewNote: expect.stringContaining('Low autonomy') }]);
+    expect(fs.existsSync(path.join(s.root, 'old.ts'))).toBe(true);
+  });
+
+  it('reminds the orchestrator once about unfinished tasks, then lets it stop', async () => {
+    const prompts: string[] = [];
+    const s = setup((req, round) => {
+      prompts.push(last(req));
+      return round === 1 ? reply('', call('add_tasks', { tasks: 'One\nTwo' })) : reply('Next I will do TASK-1.');
+    }, () => reply('Not expected'));
+    const room = await s.start();
+    expect(prompts).toHaveLength(3);
+    expect(prompts[2]).toContain('still to do: TASK-1, TASK-2');
+    expect(room.workstream!.tasks.every(t => t.status === 'todo')).toBe(true);
+    // A question is a real stop.
+    const q = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' })) : reply('Which database should I use?'), () => reply(''));
+    await q.start();
+    expect(q.calls).toHaveLength(2);
+  });
+
+  it('reports a failed task to the orchestrator and marks it blocked', async () => {
+    let told = '';
+    const s = setup((req, round) => {
+      if (round === 1) return reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' }));
+      told = last(req);
+      return reply('The agent is unavailable.');
+    }, () => { throw new Error('Budget cap reached'); });
+    const room = await s.start();
+    expect(told).toContain('TASK-1 failed: Budget cap reached');
+    expect(room.workstream!.tasks[0]).toMatchObject({ status: 'blocked', result: 'Budget cap reached' });
+    expect(room.messages.find(m => m.workstream?.by === 'agent')!.content).toContain('could not finish');
+  });
+
+  it('keeps a task open when the agent runs out of steps', async () => {
+    let told = '';
+    const s = setup((req, round) => {
+      if (round === 1) return reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' }));
+      told ||= last(req);
+      return reply('Shall I continue?');
+    }, (req, round) => req.tools ? reply('', call('list_files', { offset: round })) : reply('Half done.'));
+    s.store.saveSettings({ ...s.store.getSettings(), maxToolSteps: 5 });
+    const room = await s.start();
+    expect(told).toContain('is not finished');
+    expect(room.workstream!.tasks[0]).toMatchObject({ status: 'todo', result: 'Half done.' });
+    expect(s.events.some(e => e.type === 'escalation_triggered')).toBe(false);
+  });
+
+  it('puts a stopped task back on the list and picks it up again', async () => {
+    let reached!: () => void;
+    const working = new Promise<void>(resolve => { reached = resolve; });
+    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' }))
+      : round === 2 ? reply('', call('run_task', { task: 1, instructions: 'Continue' })) : reply('Finished.'),
+    (_req, round) => { if (round > 1) return reply('Did it.'); reached(); return new Promise(() => {}); });
+    const task = s.start();
+    await working;
+    expect(s.stream().tasks[0].status).toBe('doing');
+    expect(taskState(s.stream().tasks[0], false)).toBe('todo');
+    s.engine.abortRoom(s.room.id);
+    await task;
+    expect(s.stream().tasks[0].status).toBe('todo');
+    await s.start('Continue');
+    expect(s.stream().tasks[0]).toMatchObject({ status: 'done', result: 'Did it.' });
+  });
+
+  it('continues a stopped task where it left off', async () => {
+    let reached!: () => void;
+    const working = new Promise<void>(resolve => { reached = resolve; });
+    const seen: { system: string; history: string; last: string }[] = [];
+    let brief = '';
+    const s = setup((req, round) => {
+      seen.push({ system: req.systemPrompt, history: req.messages.map(m => m.content).join('\n'), last: last(req) });
+      if (round === 1) return reply('', call('add_tasks', { tasks: 'Benchmark\nProfile' }), call('run_task', { task: 1, instructions: 'Run three pairs' }));
+      // Right after the stop, the model doubts its tools and asks instead of carrying on.
+      if (round === 2) return reply('The room tools are not listed. Can you reconnect them?');
+      if (round === 3) return reply('', call('run_task', { task: 1, instructions: 'Run the pairs that are left' }));
+      return reply('Stopping for now?');
+    }, (req, round) => {
+      if (round === 1) return reply('Pair 1 is done: 172 ms per frame.', call('list_files', {}));
+      if (round === 2) { reached(); return new Promise(() => {}); }
+      brief = req.messages.map(m => m.content).join('\n');
+      return reply('Pairs 2 and 3 are done.');
+    });
+    const task = s.start();
+    await working;
+    s.engine.abortRoom(s.room.id);
+    await task;
+    const stopped = s.stream().tasks[0];
+    expect(stopped).toMatchObject({ status: 'todo', agent: 'chatgpt' });
+    expect(stopped.stoppedAt).toEqual(expect.any(Number));
+    expect(stoppedPartway(stopped)).toBe(true);
+
+    await s.start('Continue with the remaining tasks.');
+    // The orchestrator learns where the run stopped, and its history shows what it did.
+    expect(seen[1].system).toContain('The last run was stopped while TASK-1 was in progress');
+    expect(seen[1].system).toContain('Stopped partway: the run was stopped while ChatGPT worked on it.');
+    expect(seen[1].system).toContain('They work in every reply, also after the user stopped a run');
+    expect(seen[1].history).toContain('[Gemini]: (No written reply. Room tools used: 2 tasks (Added to the list); run_task TASK-1 · Benchmark (Given to ChatGPT).)');
+    expect(seen[1].history).toContain('Report on TASK-1 · Benchmark (stopped before the task finished):\nPair 1 is done');
+    // Its question does not end the run while the stopped task waits.
+    expect(seen[2].last).toContain('TASK-1 stopped partway when the last run was stopped');
+    // The agent carries on from its earlier report.
+    expect(brief).toContain('Run the pairs that are left');
+    expect(brief).toContain('An earlier attempt at this task did not finish: the run was stopped while it worked. Continue from where it left off');
+    expect(brief).toContain('Its report so far:\nPair 1 is done: 172 ms per frame.');
+    const done = s.stream().tasks[0];
+    expect(done).toMatchObject({ status: 'done', result: 'Pairs 2 and 3 are done.' });
+    expect(done.stoppedAt).toBeUndefined();
+    // Once the stopped task is out again, a question ends the run as usual.
+    expect(seen).toHaveLength(4);
+    expect(seen[3].last).toContain('TASK-1 is marked done');
+  });
+
+  it('lets the orchestrator read messages sent while the work runs', async () => {
+    const told: string[] = [];
+    const saw: string[] = [];
+    let s!: ReturnType<typeof setup>;
+    s = setup((req, round) => {
+      told.push(last(req));
+      if (round === 1) {
+        // Only the orchestrator is at work: it reads this before its next turn, and the agent does not get it.
+        expect(s.engine.addNote(s.room.id, { id: 'n0', text: 'Keep the old benchmark files.' })).toBe(true);
+        return reply('', call('add_tasks', { tasks: 'Bench\nProfile' }), call('run_task', { task: 1, instructions: 'Run three pairs' }));
+      }
+      if (round === 2) return reply('', call('update_task', { task: 1, status: 'todo', note: 'Stopped by the user after pair 1.' }));
+      return reply('Stopped as you asked. Pair 1 is done, pairs 2 and 3 are left.');
+    }, (req, round) => {
+      saw.push(req.messages.map(m => m.content).join('\n'));
+      if (round === 1) {
+        expect(s.engine.addNote(s.room.id, { id: 'n1', text: 'Stop and save your work.' })).toBe(true);
+        return reply('Pair 1 is done.', call('list_files', {}));
+      }
+      if (round === 2) return reply('Saving.', call('list_files', { offset: 1 }));
+      return reply('Saved STATE.md and stopped. Pairs 2 and 3 are left.');
+    });
+    const room = await s.start();
+    expect(saw[0]).not.toContain('Keep the old benchmark files.');
+    expect(saw[1]).toContain('Stop and save your work.');
+    // The agent reads it once.
+    expect(saw[2].split('Stop and save your work.')).toHaveLength(2);
+    expect(told[1]).toContain('While the work ran, the user sent these messages.');
+    expect(told[1]).toContain('Keep the old benchmark files.\n\nStop and save your work.');
+    expect(told[1]).toContain('If the user asks to stop or pause, give out no more tasks');
+    // It stops for the user, without being told to carry on with the tasks left.
+    expect(told).toHaveLength(3);
+    expect(room.workstream!.tasks.map(t => t.status)).toEqual(['todo', 'todo']);
+    expect(room.workstream!.tasks[0].result).toBe('Stopped by the user after pair 1.');
+    // Each message shows once: where an agent read it, or else on the orchestrator's reply.
+    const shown = room.messages.filter(m => m.notes?.length).map(m => [m.workstream?.by, m.notes!.map(n => n.id).join()]);
+    expect(shown).toEqual([['agent', 'n1'], ['orchestrator', 'n0']]);
+    const read = s.events.filter(e => e.type === 'note_read').map(e => e.type === 'note_read' && e.noteIds.join());
+    expect(read).toEqual(['n1', 'n0,n1']);
+    // Nobody reads messages once the run is over.
+    expect(s.engine.addNote(s.room.id, { id: 'n2', text: 'Late' })).toBe(false);
+  });
+
+  it('gives an agent its earlier report when a finished task runs again', async () => {
+    let brief = '';
+    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'Bench' }), call('run_task', { task: 1, instructions: 'Go' }))
+      : round === 2 ? reply('', call('run_task', { task: 1, instructions: 'Run the two pairs that are left' })) : reply('Finished.'),
+    (req, round) => {
+      if (round === 2) brief = req.messages.map(m => m.content).join('\n');
+      return reply(round === 1 ? 'Stopped as asked. Pair 1 is done, pairs 2 and 3 are left.' : 'Pairs 2 and 3 are done.');
+    });
+    await s.start();
+    expect(brief).toContain('An earlier attempt at this task ended with the report below. Continue from where it left off');
+    expect(brief).toContain('Its report:\nStopped as asked. Pair 1 is done');
+  });
+
+  it('knows a task from an older workstream was stopped partway', () => {
+    const task = { id: 't', number: 1, title: 'One', details: '', costUsd: 0, createdAt: 1 };
+    expect(stoppedPartway({ ...task, status: 'todo', startedAt: 2 })).toBe(true);
+    expect(stoppedPartway({ ...task, status: 'todo' })).toBe(false);
+    expect(stoppedPartway({ ...task, status: 'todo', startedAt: 2, result: 'Half done.' })).toBe(false);
+    expect(stoppedPartway({ ...task, status: 'done', startedAt: 2, finishedAt: 3 })).toBe(false);
+  });
+
+  it('answers clearly when a chosen model is not connected', async () => {
+    const s = setup(() => reply(''), () => reply(''));
+    const settings = s.store.getSettings();
+    settings.providers.chatgpt.enabled = false;
+    s.store.saveSettings(settings);
+    const room = await s.start();
+    expect(room.messages.at(-1)!.content).toContain('The agent uses ChatGPT, which is not connected');
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('checks the setup and only lets known fields change later', () => {
+    const s = setup(() => reply(''), () => reply(''));
+    const base = { name: '', template: 'general' as const, autonomy: 'low' as const, orchestrator: s.stream().orchestrator, agent: s.stream().agent };
+    expect(() => s.store.createWorkstream({ ...base, goal: ' ', workspacePath: s.root })).toThrow('Describe the goal');
+    expect(() => s.store.createWorkstream({ ...base, goal: 'Go', workspacePath: '' })).toThrow('Choose the folder');
+    expect(s.store.createWorkstream({ ...base, goal: 'First line\nSecond', workspacePath: s.root }).name).toBe('First line');
+    s.store.patchRoom(s.room.id, { workstream: { autonomy: 'high', tasks: 'nope' } as never });
+    expect(s.stream()).toMatchObject({ autonomy: 'high', tasks: [], goal: 'Use digits everywhere' });
+    // The goal is also in shared memory, which every agent reads.
+    expect(s.store.patchRoom(s.room.id, { workstream: { goal: 'New goal' } })).toMatchObject({ memory: { goal: 'New goal' }, workstream: { goal: 'New goal' } });
+    // Ordinary rooms don't become workstreams.
+    const plain = s.store.createRoom('Plain', s.root);
+    expect(s.store.patchRoom(plain.id, { workstream: { autonomy: 'high' } }).workstream).toBeUndefined();
+  });
+
+  it('reads tasks however a model lists them', () => {
+    expect(parseTasks('- One | do it | well\n2) **Two**\nTASK-3: Three\n\n3D view | render')).toEqual([
+      { title: 'One', details: 'do it | well' }, { title: 'Two', details: '' }, { title: 'Three', details: '' }, { title: '3D view', details: 'render' }]);
+  });
+});
+
+describe('Autonomy', () => {
+  const go = (level: Autonomy, commands: string[], part: 'agent' | 'orchestrator' = 'agent') => {
+    const runs = commands.map(command => call('run_command', { command }));
+    return setup((_req, round) => round === 1 ? part === 'orchestrator' ? reply('', ...runs)
+      : reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' })) : reply('Done.'),
+    (_req, round) => round === 1 ? reply('', ...runs) : reply('Ran them.'), { autonomy: level });
+  };
+  it.each([
+    ['low', ['npm test', 'echo hi', 'rm -rf src']],
+    ['medium', ['echo hi', 'rm -rf src']],
+    ['high', ['rm -rf src']],
+  ] as const)('at %s asks only for what it says', async (level, expected) => {
+    for (const part of ['agent', 'orchestrator'] as const) {
+      const s = go(level, ['npm test', 'echo hi', 'rm -rf src'], part);
+      const seen = s.asked(false);
+      const room = await s.start();
+      expect(seen).toEqual(expected);
+      const ran = ['npm test', 'echo hi', 'rm -rf src'].filter(c => !(expected as readonly string[]).includes(c));
+      expect(s.command.mock.calls.map(c => c[0].command)).toEqual(ran);
+      // Every command stays visible afterwards, whether or not it was asked about.
+      const steps = room.messages.flatMap(m => m.steps ?? []).filter(x => x.kind === 'command');
+      expect(steps.map(x => x.command)).toEqual(['npm test', 'echo hi', 'rm -rf src']);
+      expect(steps.filter(x => x.output).map(x => x.output)).toEqual(ran.map(c => 'ran ' + c));
+    }
+  });
+  it('follows a change made while the agents are working', async () => {
+    const s = setup((_req, round) => round === 1 ? reply('', call('run_command', { command: 'npm test' }))
+      : round === 2 ? (s.store.patchRoom(s.room.id, { workstream: { autonomy: 'low' } }), reply('', call('run_command', { command: 'npm run build' }))) : reply('Done.'),
+    () => reply(''), { autonomy: 'high' });
+    const seen = s.asked(true);
+    await s.start();
+    expect(seen).toEqual(['npm run build']);
+    expect(s.command).toHaveBeenCalledTimes(2);
+  });
+  it('never applies to ordinary rooms', () => {
+    expect(runsWithoutAsking(undefined, 'npm test')).toBe(false);
+  });
+  it.each(['npm test', 'npm run build', 'npm test -- --run src/a.test.ts', 'cargo test --all', 'pytest -q', 'git status', 'git diff --stat', 'node --version'])
+  ('treats "%s" as routine', command => {
+    expect(runsWithoutAsking('low', command)).toBe(false);
+    expect(runsWithoutAsking('medium', command)).toBe(true);
+  });
+  it.each(['npm install left-pad', 'npx tsc --noEmit', 'npm run dev', 'npm test && echo done', 'git add .', 'eslint src', 'node scripts/check.js', 'python manage.py test', 'python -m http.server', 'cargo run', 'go run ./cmd', 'npm ci', 'npm run format', 'mkdir src/x', 'cat src/a.ts', 'npm run start', 'npx vitest run', 'echo "hello"', 'npm test 2>&1'])
+  ('lets only High run "%s"', command => {
+    expect([runsWithoutAsking('medium', command), runsWithoutAsking('high', command)]).toEqual([false, true]);
+  });
+  it.each([
+    'rm -rf .', 'npm test && rm -rf src', 'npm test; del a.ts', 'npm test | sh', 'npm test\nrm a', 'git push', 'git push --force origin main', 'git reset --hard', 'git clean -fd',
+    'git -c core.pager=evil log', 'git diff --output=a.ts', 'npm publish', 'npm run deploy', 'npm run db:reset', 'npm install -g x', 'pip install --system x', 'curl https://example.com', 'node -e "x"', 'python -c "x"',
+    'cat ../secret', 'type C:\\Users\\me\\x', 'cat ~/.ssh/id_rsa', 'cat /etc/passwd', 'npm test --prefix ../other', 'echo $HOME', 'echo %PATH%', 'echo `rm a`', 'echo x > a.ts', 'npm test ^& del a', '"r"m a', 'r""m a',
+    'C:\\Windows\\System32\\format.com D:', './tools/rm.exe a', 'cmd /c del a', 'powershell Remove-Item a', 'FOO=1 npm test', 'find . -name a -delete', 'npm test \u202e', 'gh pr merge', 'docker system prune', 'npx rimraf dist',
+    'npx -y rimraf dist', 'pnpm dlx rimraf dist', 'npm exec -- rimraf dist', 'npx -c "del a"', 'del/f a', 'del,a', '@del a', 'if exist a del a', 'time rm a',
+    'python -c"import os"', 'python3.12 -cprint(1)', 'py -c x', 'node -e"x"', 'node --eval=x', 'node -pe x', 'node -r ./evil a.js', 'ruby -ex', 'php -rx', 'perl -pi -e x a', 'sed -i s/a/b/ a',
+    'npx --call=node', 'npx -ccalc', 'npx del-cli dist', 'npx trash-cli a', 'dotnet nuget push a.nupkg', 'gem push a.gem', 'pip install requests', 'python -m pip install x', 'cargo install x', 'go install ./cmd',
+    'npm config set registry x', 'git rm a', 'git mv a b', 'git apply x', 'git pull', 'git init', 'git stash', 'svn commit', 'git --git-dir=x status', '{rm,-rf,a}', '\\rm -rf a', 'rd/s/q src', 'type nul > a.ts',
+    '(rm a)', 'cp a b', 'mv a b', ' ', 'sudo npm test',
+  ])('always asks about %j', command => {
+    expect(runsWithoutAsking('medium', command)).toBe(false);
+    expect(runsWithoutAsking('high', command)).toBe(false);
+  });
+});
+
+describe('Side chat', () => {
+  it('answers while the work continues, without touching it', async () => {
+    let finish!: () => void;
+    let reached!: () => void;
+    const working = new Promise<void>(resolve => { reached = resolve; });
+    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' })) : reply('Finished.'),
+      () => { reached(); return new Promise(resolve => { finish = () => resolve(reply('Did it.')); }); },
+      { side: (req, round) => {
+        expect(req.systemPrompt).toContain('TASK-1 [doing] (ChatGPT) One');
+        expect(req.tools!.map(t => t.name).sort()).toEqual(['list_files', 'read_file', 'read_project', 'search_in_files']);
+        if (round === 2) expect(req.messages.map(m => m.content)).toEqual(['How far?', 'One task is running.', 'And now?']);
+        return reply(round === 1 ? 'One task is running.' : 'Still running.');
+      } });
+    const task = s.start();
+    await working;
+    const before = s.events.length;
+    await s.engine.askSide(s.room.id, 'How far?');
+    await s.engine.askSide(s.room.id, 'And now?');
+    // The main view gets no progress or end-of-run events from the side chat.
+    expect(new Set(s.events.slice(before).map(e => e.type))).toEqual(new Set(['workstream_updated', 'cost_updated']));
+    expect(s.stream().side.map(m => m.content)).toEqual(['How far?', 'One task is running.', 'And now?', 'Still running.']);
+    finish();
+    const room = await task;
+    expect(room.messages.at(-1)!.content).toBe('Finished.');
+    expect(room.workstream).toMatchObject({ tasks: [{ status: 'done' }] });
+    expect(room.workstream!.side).toHaveLength(4);
+    expect(room.messages.some(m => m.content.includes('How far?'))).toBe(false);
+  });
+  it('can be stopped, and refuses a second question until then', async () => {
+    let reached!: () => void;
+    const thinking = new Promise<void>(resolve => { reached = resolve; });
+    const s = setup(() => reply(''), () => reply(''), { side: () => { reached(); return new Promise(() => {}); } });
+    const first = s.engine.askSide(s.room.id, 'Why?');
+    await thinking;
+    await expect(s.engine.askSide(s.room.id, 'Hello?')).rejects.toThrow('Wait for the current answer');
+    expect(s.engine.stopSide(s.room.id)).toBe(true);
+    await first;
+    expect(s.stream().side.map(m => m.content)).toEqual(['Why?', 'Stopped before an answer arrived.']);
+    expect(s.engine.stopSide(s.room.id)).toBe(false);
+  });
+});
