@@ -129,6 +129,15 @@ When Gemini uses Antigravity (`agy`), a read-only project review uses the CLI’
 - **Health** sums up the connection, sign-in, updates, model list and limits. A limit at 80% or more is a warning. **Test connection** sends one short message, which counts toward usage.
 - **Abilities & import** compares what the app does with the agent in API and CLI mode, such as images, reasoning effort, edits, read-only rooms and live plans. The table is checked against the real requests in the tests. MCP servers, plugins and skills set up in a CLI still work when it runs, but are not listed. For Claude Code and Codex, **Find sessions** reads that CLI's own session folder (`~/.claude/projects` or `~/.codex/sessions`, or the folder set by `CLAUDE_CONFIG_DIR` or `CODEX_HOME`). It runs only when you choose it. **Import** copies one session's messages into a new room. Tool calls, tool output and the agent's own instructions are left out. If the session's project folder still exists, the room opens it with project files locked. The original session is not changed. Antigravity and Gemini CLI sessions can't be imported.
 
+## App updates
+
+**Settings → General → About** shows the version you have. The installed app looks for a newer release on [GitHub](https://github.com/bc160201983/AI-Agent-Room/releases) about 30 seconds after it starts and every 6 hours. Turn this off with **Check every 6 hours**, or choose **Check for updates** at any time. A copy run from source doesn't update itself.
+
+When a new version is out, the bell shows **AI Agent Room … is available**. Choosing it opens the About card. Nothing changes until you choose **Update**:
+
+- **Windows, Linux AppImage and .deb**: the update downloads in the background while you keep working. When it's ready, save your work and choose **Restart to update**. The app closes, installs the new version and opens again. The `.deb` asks for your password to install it. If a download fails, try again or choose **Open the download page**.
+- **macOS**: **Update** opens the release page to download the new version. A Mac app can replace itself only when it is signed with an Apple Developer ID, which this app isn't yet.
+
 ## Agent CLI updates
 
 The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions shortly after it starts and every 6 hours. Turn this off under **Manage agents → Account → Check every 6 hours**. A blue dot on **Manage agents**, a mark on the agent in the sidebar and an alert show when an update is ready. Nothing is installed or updated until you choose **Update…** and confirm the exact command shown. The command matches how the CLI was installed: npm, Bun, Homebrew, or the CLI's own `update` command for Claude Code's native install, Codex and Antigravity. If an agent is using the CLI, the update waits for it to finish, and new work waits for the update. The output stays visible, and a failure explains likely causes such as a file still in use.

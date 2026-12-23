@@ -49,6 +49,18 @@ jobs:
         run: |
           codesign --verify --deep --strict --verbose=2 "release/mac-arm64/AI Agent Room.app"
           codesign --verify --deep --strict --verbose=2 "release/mac/AI Agent Room.app"
+      - name: Check the update files
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) test -f release/latest.yml && test -f release/win-unpacked/resources/app-update.yml && cat release/latest.yml ;;
+            Linux)
+              test -f release/latest-linux.yml && test -f release/linux-unpacked/resources/app-update.yml && cat release/latest-linux.yml
+              # The .deb tells the updater how it was installed.
+              dpkg-deb -c release/AI-Agent-Room-*.deb | grep 'resources/package-type'
+              grep -q '\.deb' release/latest-linux.yml || echo "::warning::latest-linux.yml lists no .deb, so the .deb will offer the download page instead of installing updates" ;;
+            macOS) test -f "release/mac/AI Agent Room.app/Contents/Resources/app-update.yml" ;;
+          esac
       - name: Start the packaged app
         if: runner.os != 'Linux'
         run: node .github/scripts/smoke-test.mjs
@@ -63,6 +75,8 @@ jobs:
             release/AI-Agent-Room-*.exe
             release/AI-Agent-Room-*.AppImage
             release/AI-Agent-Room-*.deb
+            release/AI-Agent-Room-*.blockmap
+            release/latest*.yml
           if-no-files-found: error
 
   publish:
@@ -84,7 +98,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          (cd installers && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd installers && sha256sum AI-Agent-Room-*.dmg AI-Agent-Room-*.exe AI-Agent-Room-*.AppImage AI-Agent-Room-*.deb > SHA256SUMS.txt && cat SHA256SUMS.txt)
           version="${TAG#v}"
           # The notes are this version's section of CHANGELOG.md.
           awk -v head="## ${version} " 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md

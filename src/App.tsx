@@ -233,6 +233,8 @@ function App() {
     if(event.type==='room_updated')return replace(event.room);
     if(event.type==='cost_updated')return setCosts(event.costs);
     if(event.type==='cli_updates')return setUpdates(event.updates);
+    // Settings → General follows the app's own updates.
+    if(event.type==='app_update')return;
     if(event.type==='notifications')return setAlerts(event.items);
     if(event.type==='open_room'){select(event.roomId);setModal(null);return;}
     const key = event.roomId;
@@ -516,6 +518,8 @@ function App() {
   const reveal=()=>void api.editors.reveal(id).catch(notify);
   const find=()=>{ if(room.messages.length) setFinding(Date.now()); };
   function openAlert(item:AppNotification) {
+    // The app's own update notice has no agent. It opens Settings → General, where Update is.
+    if(item.kind==='update' && !item.providerId){setSection('general');setModal('settings');return;}
     if(item.kind==='update') return openClis(item.providerId);
     if(!item.roomId) return;
     if(rooms.some(r=>r.id===item.roomId)) {select(item.roomId);setModal(null);}

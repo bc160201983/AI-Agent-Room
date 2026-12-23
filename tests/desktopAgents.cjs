@@ -45,7 +45,7 @@ const CODEX = [
   } } },
 ];
 
-function services({ AgentAccounts, SessionImporter, db, dir }) {
+function services({ AgentAccounts, SessionImporter, AppUpdates, db, dir, emitEvent }) {
   const runs = [];
   const accounts = new AgentAccounts(() => db.getSettings(), {
     resolve: async id => CLI[id]?.path,
@@ -104,7 +104,18 @@ function services({ AgentAccounts, SessionImporter, db, dir }) {
   const reads = [];
   const list = importer.list.bind(importer);
   importer.list = (source, limit) => { reads.push(source); return list(source, limit); };
-  return { accounts, importer, updater, runs, reads, shop };
+  // The app's own updates, with a made-up newer release. Nothing is downloaded or installed.
+  const installer = {
+    autoDownload: true, autoInstallOnAppQuit: true, installs: [], progress: undefined, finish: undefined,
+    on(event, listener) { if (event === 'download-progress') installer.progress = listener; return installer; },
+    checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.1.0' } }),
+    downloadUpdate: () => new Promise(resolve => { installer.progress({ percent: 40 }); installer.finish = resolve; }),
+    quitAndInstall: (silent, runAfter) => installer.installs.push([silent, runAfter]),
+  };
+  const appNotices = [];
+  const appUpdates = new AppUpdates({ version: '1.0.0', packaged: true, installer: () => installer, latestRelease: async () => undefined,
+    settings: () => db.getSettings(), emit: event => emitEvent(event), notify: title => appNotices.push(title), openExternal: () => undefined });
+  return { accounts, importer, updater, runs, reads, shop, installer, appNotices, appUpdates };
 }
 
 async function run({ db, evaluate, click, until, wait, snap, providerRegistry, agents }) {
@@ -237,12 +248,27 @@ async function run({ db, evaluate, click, until, wait, snap, providerRegistry, a
   assert.ok((await text()).includes('Update available · 0.179.0'));
   await press('Cancel');
 
-  // Settings → General shows the app's own version.
+  // Settings → General shows the app's version and its own updates, which wait for you at every step.
+  const about = () => evaluate("document.querySelector('[data-app-version]').closest('div.rounded-xl').innerText");
   await click('.rail-foot button');
   await press('General');
-  await until("!!document.querySelector('[data-app-version]')?.innerText.startsWith('Version ')");
-  assert.match(await evaluate("document.querySelector('[data-app-version]').innerText"), /^Version \d+\.\d+\.\d+/);
-  await snap('Settings-About');
+  await until("document.querySelector('[data-app-version]')?.innerText === 'Version 1.0.0'");
+  assert.match(await about(), /Not checked yet\.[\s\S]*Check every 6 hours/);
+  await press('Check for updates');
+  await until("document.querySelector('[data-app-version]').closest('div.rounded-xl').innerText.includes('Version 1.1.0 is available. Nothing changes until you choose Update.')");
+  assert.deepEqual(agents.appNotices, ['AI Agent Room 1.1.0 is available']);
+  assert.equal(agents.installer.installs.length, 0);
+  await snap('Settings-Update-Available');
+  await press('Update');
+  await until("document.querySelector('[data-app-version]').closest('div.rounded-xl').innerText.includes('Downloading version 1.1.0… 40%')");
+  agents.installer.finish();
+  await until("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Restart to update')");
+  assert.match(await about(), /Version 1\.1\.0 is ready\. Save your work, then restart to install it\./);
+  assert.equal(agents.installer.installs.length, 0, 'Nothing installs until you choose Restart to update');
+  await snap('Settings-Update-Ready');
+  await press('Restart to update');
+  for (let i = 0; i < 40 && !agents.installer.installs.length; i++) await wait(50);
+  assert.deepEqual(agents.installer.installs, [[false, true]]);
   await press('Cancel');
 
   providerRegistry.detectClis = detect;

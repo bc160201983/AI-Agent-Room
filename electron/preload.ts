@@ -23,6 +23,7 @@ import {
   GitInfo,
 } from '../shared/types';
 import type { CliUpdate } from '../shared/agentCli';
+import type { AppUpdate } from '../shared/appUpdates';
 import type { AgentAccount, AgentModels } from '../shared/agents';
 import type { SessionSummary } from './services/sessionImport';
 
@@ -71,8 +72,13 @@ export interface AgentRoomApi {
   git: {
     info: (folder: string) => Promise<GitInfo>;
   };
-  app: {
-    version: () => Promise<string>;
+  // The app's own updates from GitHub. Nothing downloads or installs until you choose to.
+  appUpdates: {
+    get: () => Promise<AppUpdate>;
+    check: () => Promise<AppUpdate>;
+    download: () => Promise<AppUpdate>;
+    openRelease: () => Promise<void>;
+    install: () => Promise<boolean>;
   };
   editors: {
     list: () => Promise<{ id: string; name: string }[]>;
@@ -200,8 +206,12 @@ const api: AgentRoomApi = {
   git: {
     info: folder => ipcRenderer.invoke('git:info', folder),
   },
-  app: {
-    version: () => ipcRenderer.invoke('app:version'),
+  appUpdates: {
+    get: () => ipcRenderer.invoke('appUpdates:get'),
+    check: () => ipcRenderer.invoke('appUpdates:check'),
+    download: () => ipcRenderer.invoke('appUpdates:download'),
+    openRelease: () => ipcRenderer.invoke('appUpdates:openRelease'),
+    install: () => ipcRenderer.invoke('appUpdates:install'),
   },
   editors: {
     list: () => ipcRenderer.invoke('editors:list'),

@@ -17,13 +17,14 @@ require('esbuild').buildSync({
     'export * from "./electron/orchestrator/orchestratorEngine"',
     'export * from "./electron/services/agentAccounts"',
     'export * from "./electron/services/sessionImport"',
+    'export * from "./electron/services/appUpdates"',
   ].join('\n')},
   bundle: true, platform: 'node', external: ['electron'], outfile: fixture,
 });
 for (const script of ['history.cjs','search.cjs']) {
   fs.copyFileSync(path.resolve('dist-electron', script), path.join(dir, script));
 }
-const {SecretAndDataStore, WorkspaceService, TerminalService, OrchestratorEngine, registerIpcHandlers, AgentAccounts, SessionImporter} = require(fixture);
+const {SecretAndDataStore, WorkspaceService, TerminalService, OrchestratorEngine, registerIpcHandlers, AgentAccounts, SessionImporter, AppUpdates} = require(fixture);
 const db = new SecretAndDataStore(dir);
 const clients = ['claude','chatgpt','gemini'];
 const events = [];
@@ -149,9 +150,9 @@ async function test(){
     }
   };
   const orchestrator = new OrchestratorEngine(db,providerRegistry,workspaceService,terminalService,emitEvent);
-  const agents = require('./desktopAgents.cjs').services({AgentAccounts, SessionImporter, db, dir});
+  const agents = require('./desktopAgents.cjs').services({AgentAccounts, SessionImporter, AppUpdates, db, dir, emitEvent});
   registerIpcHandlers({store:db,workspaceService,terminalService,providerRegistry,orchestrator,emitEvent,
-    accounts:agents.accounts,importer:agents.importer,updater:agents.updater});
+    accounts:agents.accounts,importer:agents.importer,updater:agents.updater,appUpdates:agents.appUpdates});
   win=new BrowserWindow({show:false,width:1440,height:900,useContentSize:true,frame:false,
     webPreferences:{offscreen:true,preload:path.resolve('dist-electron/preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:false}});
   const errors=[];

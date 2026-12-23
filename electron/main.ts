@@ -1,4 +1,6 @@
 import { app, BrowserWindow, Notification, safeStorage, shell } from 'electron';
+import { autoUpdater } from 'electron-updater';
+import fs from 'node:fs';
 import path from 'node:path';
 import { StreamEvent } from '../shared/types';
 import { registerIpcHandlers } from './registerIpc';
@@ -12,6 +14,7 @@ import { NotificationCenter } from './services/notificationCenter';
 import { AgentAccounts } from './services/agentAccounts';
 import { SessionImporter } from './services/sessionImport';
 import { useShellPath } from './services/packagedApp';
+import { AppUpdates, fetchLatestRelease } from './services/appUpdates';
 
 let mainWindow: BrowserWindow | null = null;
 let store: SecretAndDataStore;
@@ -22,6 +25,7 @@ let orchestrator: OrchestratorEngine;
 let updater: AgentCliUpdater;
 let notifications: NotificationCenter;
 let accounts: AgentAccounts;
+let appUpdates: AppUpdates;
 function send(event: StreamEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('agent-room:event', event);
@@ -62,6 +66,23 @@ function initServices(): void {
       body: 'You have ' + cli.installed + '. Open Settings → Agent CLIs to update. Nothing changes until you choose Update.' }),
     finished: cli => notifications.add({ kind: 'update', providerId: cli.providerId,
       title: cli.state === 'updated' ? cli.name + ' updated' : cli.name + ' was not updated', body: cli.result ?? '' }),
+  });
+  appUpdates = new AppUpdates({
+    version: app.getVersion(),
+    packaged: app.isPackaged,
+    installer: () => {
+      // A Mac app replaces itself only when it is signed with an Apple Developer ID.
+      if (process.platform === 'darwin') return undefined;
+      // On Linux the AppImage and the .deb update themselves. Any other copy gets the release page.
+      if (process.platform === 'linux' && !process.env.APPIMAGE && !fs.existsSync(path.join(process.resourcesPath, 'package-type'))) return undefined;
+      return autoUpdater;
+    },
+    latestRelease: () => fetchLatestRelease(app.getVersion()),
+    settings: () => store.getSettings(),
+    emit: send,
+    notify: (title, body) => { notifications.add({ kind: 'update', title, body }); },
+    openExternal: url => { void shell.openExternal(url).catch(() => console.warn('Could not open the web link.')); },
+    silentInstall: process.platform === 'win32',
   });
   orchestrator = new OrchestratorEngine(
     store,
@@ -122,9 +143,10 @@ app.whenReady().then(async () => {
     hasKey: id => store.getSecretStatus()[id]?.hasApiKey ?? false,
   });
   registerIpcHandlers({store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications,
-    accounts, importer: new SessionImporter()});
+    accounts, importer: new SessionImporter(), appUpdates});
   createWindow();
   updater.start();
+  appUpdates.start();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -135,6 +157,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   updater?.stop();
+  appUpdates?.stop();
   orchestrator?.abortAll();
   terminalService?.killAll();
   if (process.platform !== 'darwin') {

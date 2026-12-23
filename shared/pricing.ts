@@ -449,6 +449,7 @@ export function createDefaultSettings(): AppSettings {
     defaultLead: 'claude',
     defaultJudge: 'gemini',
     cliUpdateChecks: true,
+    appUpdateChecks: true,
     notifications: { enabled: true, desktop: true, sound: false,
       kinds: { approval: true, finished: true, failed: true, update: true } },
     editor: 'auto',
