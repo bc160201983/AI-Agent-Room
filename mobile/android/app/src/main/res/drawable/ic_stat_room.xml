@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Three agents around a room, in one color for the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6,3h12a3,3 0,0 1,3 3v12a3,3 0,0 1,-3 3h-12a3,3 0,0 1,-3 -3v-12a3,3 0,0 1,3 -3zM6,5a1,1 0,0 0,-1 1v12a1,1 0,0 0,1 1h12a1,1 0,0 0,1 -1v-12a1,1 0,0 0,-1 -1z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M8.5,9.5m-1.8,0a1.8,1.8 0,1 1,3.6 0a1.8,1.8 0,1 1,-3.6 0" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M15.5,9.5m-1.8,0a1.8,1.8 0,1 1,3.6 0a1.8,1.8 0,1 1,-3.6 0" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M12,15.5m-1.8,0a1.8,1.8 0,1 1,3.6 0a1.8,1.8 0,1 1,-3.6 0" />
+</vector>

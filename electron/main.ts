@@ -12,6 +12,9 @@ import { NotificationCenter } from './services/notificationCenter';
 import { AgentAccounts } from './services/agentAccounts';
 import { SessionImporter } from './services/sessionImport';
 import { useShellPath } from './services/packagedApp';
+import { PhoneRemote } from './services/phoneRemote';
+import { PcLinks } from './services/pcLinks';
+import type { Room } from '../shared/types';
 
 let mainWindow: BrowserWindow | null = null;
 let store: SecretAndDataStore;
@@ -22,6 +25,8 @@ let orchestrator: OrchestratorEngine;
 let updater: AgentCliUpdater;
 let notifications: NotificationCenter;
 let accounts: AgentAccounts;
+let phone: PhoneRemote | undefined;
+let pcs: PcLinks | undefined;
 function send(event: StreamEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('agent-room:event', event);
@@ -30,6 +35,7 @@ function send(event: StreamEvent): void {
 function emitEvent(event: StreamEvent): void {
   send(event);
   notifications?.observe(event);
+  phone?.observe(event);
 }
 const away = () => !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized() || !mainWindow.isFocused();
 
@@ -70,6 +76,20 @@ function initServices(): void {
     terminalService,
     emitEvent
   );
+  phone = new PhoneRemote(userDataDir, {
+    rooms: async () => await store.loadHistory() as Room[],
+    room: id => store.getRoom(id),
+    busy: id => orchestrator.isRunning(id),
+    commands: () => orchestrator.commandRequests(),
+    send: (roomId, text) => orchestrator.sendUserMessage(roomId, text),
+    note: (roomId, note) => orchestrator.addNote(roomId, note),
+    stop: roomId => orchestrator.abortRoom(roomId),
+    answer: (id, approved) => orchestrator.answerCommand(id, approved),
+  });
+  // The user's other PCs, shown in the sidebar.
+  pcs = new PcLinks(userDataDir, () => safeStorage, event => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pcs:event', event);
+  });
 }
 
 function createWindow(): void {
@@ -122,7 +142,9 @@ app.whenReady().then(async () => {
     hasKey: id => store.getSecretStatus()[id]?.hasApiKey ?? false,
   });
   registerIpcHandlers({store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications,
-    accounts, importer: new SessionImporter()});
+    accounts, importer: new SessionImporter(), phone, pcs});
+  phone?.start();
+  pcs?.start();
   createWindow();
   updater.start();
 
@@ -135,6 +157,8 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   updater?.stop();
+  phone?.stopAll();
+  pcs?.stopAll();
   orchestrator?.abortAll();
   terminalService?.killAll();
   if (process.platform !== 'darwin') {

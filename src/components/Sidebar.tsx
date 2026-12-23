@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Archive, Check, CircleAlert, CircleArrowUp, CircleHelp, FileCode2, Folder, FolderOpen, FolderPlus, MessageSquare, Pencil, Plus, RefreshCw, Search, Settings2, ChevronDown, ChevronRight, Loader2, X, Sparkles, Workflow } from 'lucide-react';
+import { Archive, Check, CircleAlert, CircleArrowUp, CircleHelp, FileCode2, Folder, FolderOpen, FolderPlus, MessageSquare, Monitor, Pencil, Plus, RefreshCw, Search, Settings2, ChevronDown, ChevronRight, Loader2, X, Sparkles, Workflow } from 'lucide-react';
 import { AppSettings, FileTreeNode, Playbook, ProviderId, Room, SearchResult } from '../../shared/types';
 import { BUILTIN_PLAYBOOKS, PROVIDER_IDS, PROVIDER_META } from '../../shared/pricing';
 import { Tooltip } from './Tooltip';
@@ -8,6 +8,8 @@ import { AgentMark, Logo } from './Brand';
 import { CliUpdate, updateReady } from '../../shared/agentCli';
 import { taskName } from '../../shared/workstream';
 import { LiveRun, roomWork } from '../activity';
+import type { LinkedPc } from '../../shared/pcs';
+import type { PhoneRoomSummary } from '../../shared/phone';
 
 function dragFile(event: React.DragEvent, path: string) {
   event.dataTransfer.effectAllowed = 'copy';
@@ -24,9 +26,11 @@ interface Props {
   onPlaybook:(book:Playbook)=>void; onError:(error:unknown)=>void;
   // Newer agent CLIs. A row with one opens the Agent CLIs settings.
   updates?:CliUpdate[]; onUpdates?:(id:ProviderId)=>void;
+  // The user's other PCs and their rooms, and the one of their rooms that is open here.
+  pcs?:LinkedPc[]; remote?:{pc:string;room:string}|null; onRemote?:(pc:string,room:string)=>void;
 }
 export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={},files,showFiles,onFiles,onPick,onRefresh,onRoom,onNew,onNewStream,onArchived,onRename,
-  onSettings,onHelp,onPreview,onAttach,onPlaybook,onError,updates=[],onUpdates}:Props) {
+  onSettings,onHelp,onPreview,onAttach,onPlaybook,onError,updates=[],onUpdates,pcs=[],remote=null,onRemote}:Props) {
   const [query,setQuery] = useState('');
   const [found,setFound] = useState<SearchResult|null>(null);
   const searchId = useRef(0);
@@ -82,10 +86,10 @@ export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={
   const row = (r:Room) => {
     const tasks = r.workstream?.tasks ?? [];
     const kind = r.workstream ? 'workstream' : 'room';
-    return <React.Fragment key={r.id}><div className={'room-link '+(room.id===r.id?'current':'')}>
+    return <React.Fragment key={r.id}><div className={'room-link '+(room.id===r.id&&!remote?'current':'')}>
       {r.id===room.id && name!==null ?
         <form onSubmit={e=>{e.preventDefault();rename();}}><input autoFocus aria-label={kind==='room'?'Room name':'Workstream name'} value={name} onKeyDown={e=>{if(e.key==='Escape')setName(null);}} onChange={e=>setName(e.target.value)}/><button><Check size={15}/></button></form>
-      : <><button aria-current={r.id===room.id} title={r.name + (waiting.has(r.id) ? ' · Waiting for your approval' : '')} onClick={()=>onRoom(r.id)}>
+      : <><button aria-current={r.id===room.id&&!remote} title={r.name + (waiting.has(r.id) ? ' · Waiting for your approval' : '')} onClick={()=>onRoom(r.id)}>
           {waiting.has(r.id)?<CircleAlert size={16} className="needs-answer" aria-label="Waiting for your approval"/>:busy[r.id]?<Loader2 size={16} className="animate-spin"/>:r.workstream?<Workflow size={16}/>:<MessageSquare size={16}/>}<span>{r.name}</span>
           {!!tasks.length && <small title={'Tasks done: '+tasks.filter(t=>t.status==='done').length+' of '+tasks.length}>{tasks.filter(t=>t.status==='done').length}/{tasks.length}</small>}
         </button>
@@ -93,6 +97,22 @@ export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={
     </div>{work(r)}</React.Fragment>;
   };
   const streams = rooms.filter(r=>r.workstream);
+  // A room on another PC: the same row as a room here, and what each agent there is doing.
+  const remoteRow = (pc:LinkedPc, r:PhoneRoomSummary) => {
+    const current = remote?.pc===pc.id && remote.room===r.id;
+    return <React.Fragment key={r.id}><div className={'room-link '+(current?'current':'')}>
+      <button aria-current={current} title={r.name+' on '+pc.name+(r.asking?' · Waiting for your approval':'')} onClick={()=>onRemote?.(pc.id,r.id)}>
+        {r.asking?<CircleAlert size={16} className="needs-answer" aria-label="Waiting for your approval"/>:r.busy?<Loader2 size={16} className="animate-spin"/>:r.workstream?<Workflow size={16}/>:<MessageSquare size={16}/>}<span>{r.name}</span>
+        {r.tasks && r.tasks.total>0 && <small title={'Tasks done: '+r.tasks.done+' of '+r.tasks.total}>{r.tasks.done}/{r.tasks.total}</small>}
+      </button>
+    </div>
+    {r.busy && r.work.length>0 && <ul className="agent-work" aria-label={'Now working in '+r.name+' on '+pc.name}>
+      {r.work.map(line=>{
+        const name = PROVIDER_META[line.agent]?.shortLabel ?? line.agent;
+        return <li key={line.agent} title={name+' · '+line.text}><AgentMark id={line.agent} size={13}/><b>{name}</b><span>{line.text}</span></li>;
+      })}
+    </ul>}</React.Fragment>;
+  };
   return <aside className="rail">
     <div className="brand"><Logo/>AI Agent Room</div>
     <button className="new-room" onClick={onNew}><Plus size={18} strokeWidth={2.3}/>New room<kbd>Ctrl N</kbd></button>
@@ -104,6 +124,16 @@ export function Sidebar({room, rooms,settings,team,busy,waiting,live={},asking={
       <div className="section-title">Workstreams<button aria-label="New workstream" title="New workstream" onClick={onNewStream}><Plus size={17}/></button></div>
       {streams.length ? <div className="rooms streams">{streams.map(row)}</div>
         : <button className="rail-link" onClick={onNewStream} title="Give agents a goal and let an orchestrator plan and check the work"><Workflow size={16}/><span>Start a workstream</span></button>}
+      {pcs.length>0 && <>
+        <div className="section-title">Other PCs</div>
+        {pcs.map(pc=><div key={pc.id} className="pc-group" aria-label={'Rooms on '+pc.name}>
+          <div className="pc-name" title={pc.name+' · '+pc.address}><Monitor size={15}/><span>{pc.name}</span>
+            <i className={pc.state==='online'?'ready':''} aria-label={pc.state==='online'?'Connected':pc.state==='connecting'?'Connecting':'Not connected'}/></div>
+          {pc.state!=='online' ? <p className={'pc-note '+pc.state}>{pc.state==='connecting' ? 'Connecting…'
+            : pc.state==='offline' ? 'Can\'t reach it. It may be off or asleep. Trying again.' : 'No longer paired. Remove it in Settings and pair again.'}</p>
+            : pc.rooms.length ? <div className="rooms">{pc.rooms.map(r=>remoteRow(pc,r))}</div> : <p className="pc-note">No rooms yet.</p>}
+        </div>)}
+      </>}
       <div className="section-title">Workspace{workspace && <button onClick={()=>{setFound(null);onRefresh();}} aria-label="Refresh project"><RefreshCw size={14}/></button>}</div>
       {workspace ? <>
         <button onClick={onFiles} className="rail-link" title={workspace}><FolderOpen size={16}/><span>{workspace.split(/[\\/]/).at(-1)}</span>{showFiles?<ChevronDown size={15}/>:<ChevronRight size={15}/>}</button>

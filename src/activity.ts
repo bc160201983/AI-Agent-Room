@@ -1,19 +1,9 @@
-import type { ProviderId, Room, RoomMessage, StreamEvent, WorkStep, Workstream } from '../shared/types';
+import type { ProviderId, Room, RoomMessage, WorkStep, Workstream } from '../shared/types';
 import { awaitingApproval } from '../shared/workSteps';
+import { liveWork, verbs, type LiveRun } from '../shared/liveWork';
 
-export interface LiveRun {
-  id: string;
-  start: number;
-  status: string;
-  agent: ProviderId;
-  text: string;
-  messageId?: string;
-  phase?: 'answer' | 'judge';
-  phaseStartedAt?: number;
-  streams: Partial<Record<ProviderId, string>>;
-  // The latest text of each reply, for workstream agents writing at the same time.
-  texts?: Record<string, string>;
-}
+export type { LiveRun } from '../shared/liveWork';
+export { nextProgress, verbs } from '../shared/liveWork';
 
 // The replies being written now. In a workstream, every agent with a task in progress is working, not only the latest.
 export function workingReplies(run: LiveRun | undefined, messages: RoomMessage[], stream?: Workstream) {
@@ -34,32 +24,7 @@ export function liveFor(run: LiveRun | undefined, message: RoomMessage, working:
   return { ...run, messageId: message.id, agent: message.providerId ?? run.agent, text: run.texts?.[message.id] ?? '', streams: {} };
 }
 
-export function nextProgress(run: LiveRun, event: Extract<StreamEvent, {type: 'progress' | 'status'}>): LiveRun {
-  if (event.type === 'status') return { ...run, status: event.text, text: '' };
-  const samePhase = event.messageId === run.messageId && event.phase === run.phase;
-  const streams = samePhase ? run.streams : {};
-  return {
-    ...run, messageId: event.messageId, phase: event.phase,
-    phaseStartedAt: (samePhase && run.phaseStartedAt !== undefined) ? run.phaseStartedAt : event.at ?? run.start,
-    agent: event.providerId, text: event.text, streams: { ...streams, [event.providerId]: event.text },
-    texts: event.messageId ? { ...run.texts, [event.messageId]: event.text } : run.texts,
-  };
-}
-
 export { mergeStep } from '../shared/workSteps';
-
-export const verbs: Record<WorkStep['kind'], [string,string]> = {
-  search: ['Searching for', 'Searched for'],
-  read: ['Reading', 'Read'],
-  list: ['Listing', 'Listed'],
-  edit: ['Preparing edit', 'Proposed edit'],
-  review: ['Reviewing', 'Reviewed'],
-  command: ['Running', 'Ran'],
-  consult: ['Asking', 'Asked'],
-  handoff: ['Handing off to', 'Handed off to'],
-  memory: ['Updating', 'Updated'],
-  plan: ['Planning', 'Planned'],
-};
 
 // A command that is waiting for an answer, or was declined, has not run.
 export function stepVerb(step: WorkStep, state: WorkStep['state']) {
@@ -93,19 +58,5 @@ export interface RoomWork { agent: ProviderId; text: string }
 
 // What each agent in a running room is doing, for the sidebar. asking: agents waiting for the user to approve a command.
 export function roomWork(room: Room, run: LiveRun | undefined, asking: ProviderId[] = []): RoomWork[] {
-  if (!run) return [];
-  const lines = new Map<ProviderId, string>();
-  for (const agent of asking) lines.set(agent, awaitingApproval);
-  // Only a reply from this run says what is happening now.
-  const message = room.messages.find(m => m.id === run.messageId)
-    ?? [...room.messages].reverse().find(m => m.role === 'assistant' && m.timestamp >= run.start);
-  const steps = (message?.steps ?? []).filter(step => step.state === 'running').sort((a, b) => b.startedAt - a.startedAt);
-  for (const step of steps) if (!lines.has(step.providerId)) lines.set(step.providerId, verbs[step.kind][0] + ' ' + step.target);
-  // In Council and War Room every agent answers at once.
-  for (const entry of (message?.council ?? message?.warRoom)?.entries ?? []) {
-    if (entry.status === 'pending' && !lines.has(entry.providerId)) lines.set(entry.providerId, run.streams[entry.providerId] ? 'Writing an answer' : 'Thinking');
-  }
-  if (!lines.size) lines.set(run.agent, run.phase === 'judge' ? 'Combining the answers'
-    : run.status.startsWith('Compacting') ? 'Compacting history' : run.text ? 'Writing an answer' : 'Thinking');
-  return [...lines].map(([agent, text]) => ({ agent, text }));
+  return liveWork(room, run, asking.map(providerId => ({ providerId, requestedAt: run?.start ?? 0 }))).map(({ agent, text }) => ({ agent, text }));
 }

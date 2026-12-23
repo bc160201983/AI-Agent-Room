@@ -62,6 +62,10 @@ module.exports = async function plan({win, db, root, evaluate, click, chooseMode
     ['status-pending', 'Sum the item prices', 'To do'], ['status-pending', 'Check an empty cart', 'To do']]);
   assert.ok(await evaluate("!!document.querySelector('.plan-card .working svg.animate-spin')"));
   assert.equal(await evaluate("document.querySelector('.plan-card .plan-agent')"), null, 'The reply’s own agent is not named again');
+  // While Claude works, its plan sits just above the live line, like a task list, and not in the reply too.
+  await until("!!document.querySelector('.live-dock > .plan-card + .live-line')");
+  assert.equal(await evaluate("document.querySelectorAll('.plan-card').length"), 1);
+  assert.equal(await evaluate("!!document.querySelector('.single-turn .plan-card')"), false);
   await snap('Plan-Live');
   release.shift()();
   await until("document.querySelector('.plan-card .work-count')?.innerText==='1/3' && document.querySelector('.work-events')?.innerText.includes('src/cart.ts')");
@@ -72,6 +76,8 @@ module.exports = async function plan({win, db, root, evaluate, click, chooseMode
   await until(idle + " && document.querySelector('.plan-card .work-count')?.innerText==='3/3'");
   assert.equal(await text('.plan-card .work-summary'), 'All steps done');
   assert.equal(await evaluate("document.querySelectorAll('.plan-card .working, .plan-card .animate-spin').length"), 0);
+  // When the run ends, the plan goes back into the reply.
+  assert.equal(await evaluate("!!document.querySelector('.live-dock')"), false);
   const placed = await evaluate(`(() => {
     const card = document.querySelector('.plan-card');
     const turn = card.closest('.single-turn');

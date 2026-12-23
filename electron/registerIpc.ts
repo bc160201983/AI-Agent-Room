@@ -22,6 +22,8 @@ import { TerminalService } from './services/terminalService';
 import { ProviderRegistry } from './providers/providerRegistry';
 import { OrchestratorEngine } from './orchestrator/orchestratorEngine';
 import { GitService } from './services/gitService';
+import { PhoneRemote } from './services/phoneRemote';
+import { PcLinks } from './services/pcLinks';
 
 interface Services {
   store: SecretAndDataStore;
@@ -34,10 +36,12 @@ interface Services {
   notifications?: NotificationCenter;
   accounts?: AgentAccounts;
   importer?: SessionImporter;
+  phone?: PhoneRemote;
+  pcs?: PcLinks;
 }
 
 export function registerIpcHandlers(services: Services) {
-  const { store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications, accounts, importer } = services;
+  const { store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications, accounts, importer, phone, pcs } = services;
   const terminals = new Map<string, string>();
   function stopRoom(id: string) {
     orchestrator.abortRoom(id);
@@ -85,6 +89,20 @@ export function registerIpcHandlers(services: Services) {
 
   // Settings & Secrets
   ipcMain.handle('settings:get', () => store.getSettings());
+  // Phone access. Each change takes effect at once, not with Save.
+  ipcMain.handle('phone:status', () => phone?.status());
+  ipcMain.handle('phone:enable', (_e, on: boolean) => phone?.setEnabled(Boolean(on)));
+  ipcMain.handle('phone:pair', () => phone?.pairCode());
+  ipcMain.handle('phone:cancelPair', () => phone?.cancelCode());
+  ipcMain.handle('phone:remove', (_e, id: string) => phone?.removePhone(String(id)));
+  ipcMain.handle('pcs:list', () => pcs?.list() ?? []);
+  ipcMain.handle('pcs:add', (_e, address: string, code: string) => pcs?.add(String(address), String(code)));
+  ipcMain.handle('pcs:remove', (_e, id: string) => pcs?.remove(String(id)));
+  ipcMain.handle('pcs:room', (_e, pcId: string, roomId: string) => pcs?.room(String(pcId), String(roomId)));
+  ipcMain.handle('pcs:send', (_e, pcId: string, roomId: string, text: string, now: boolean) => pcs?.send(String(pcId), String(roomId), String(text), Boolean(now)));
+  ipcMain.handle('pcs:stop', (_e, pcId: string, roomId: string) => pcs?.stop(String(pcId), String(roomId)));
+  ipcMain.handle('pcs:continue', (_e, pcId: string, roomId: string) => pcs?.carryOn(String(pcId), String(roomId)));
+  ipcMain.handle('pcs:answer', (_e, pcId: string, requestId: string, approved: boolean) => pcs?.answer(String(pcId), String(requestId), Boolean(approved)));
   ipcMain.handle('settings:save', (_e, settings: AppSettings) => store.saveSettings(settings));
   ipcMain.handle('secrets:status', () => store.getSecretStatus());
   ipcMain.handle('secrets:setKey', (_e, providerId: ProviderId, key: string) => {

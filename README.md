@@ -105,6 +105,14 @@ Describe a goal, and the orchestrator plans tasks, gives each one to an agent an
 - **History you can trust.** Checkpoints, archive and restore, forks, and automatic backups that recover a damaged room.
 - **Agent management.** See each CLI's sign-in, plan limits, models and health. Get told about CLI updates, and import Claude Code or Codex sessions into a room.
 
+### Your phone
+
+The Android app in `mobile/` follows and steers the app on your PC from anywhere, through [Tailscale](https://tailscale.com/). See each room and what every agent is doing, read the conversation and a workstream's tasks, send messages (or **Send now** while agents work), approve or decline commands, and **Stop** or **Continue**. It can alert you when a command needs approval or work finishes. Turn it on in **Settings → General → Phone and other PCs**. See [Phone](docs/GUIDE.md#phone) in the guide.
+
+### Your other PCs
+
+Run AI Agent Room on more than one PC and see them all from any of them. Each PC's rooms show in the sidebar under its name, with what every agent there is doing, and open with the conversation, plan, live line and approvals. Send messages, approve commands, and **Stop** or **Continue**, while the work runs on that PC. Pair them in **Settings → General → Other PCs**, through Tailscale. Each PC keeps its own rooms. See [Other PCs](docs/GUIDE.md#other-pcs) in the guide.
+
 <img src="docs/screenshots/manage-agents.png" alt="Settings, Manage agents, Health tab for Codex: signed in, version found, an update available, limits under 80 percent, models listed." width="900">
 
 ## Getting started
@@ -130,6 +138,7 @@ The [user guide](docs/GUIDE.md) explains every feature in detail.
 - The app runs on your computer and has no account or server of its own. Your requests go only to the providers you connect.
 - API keys are stored encrypted with your system's secure storage when it is available.
 - Your messages, attachments, the files agents read and relevant command output go to the providers taking part in the task. **Activity** shows which files each agent read.
+- Phone and PC access is off until you turn it on. It then listens only on the PC's Tailscale address, port 47821, and lets in only phones and PCs paired with a code shown on the PC. The PC keeps only a hash of each device's key, and Tailscale encrypts the connection. A PC that shows another PC's rooms keeps that PC's key encrypted with the system's secure storage.
 - Commands run with your user account. Autonomy settings judge a command by its text, so they are a safety net, not a sandbox. Use version control, and keep full access for projects you can restore.
 
 ## Build from source
@@ -168,6 +177,7 @@ The desktop checks drive the real app with simulated providers and a temporary p
 | `src/` | The interface, built with React, Vite and Tailwind CSS |
 | `shared/` | Types and logic used by both |
 | `tests/` | Unit tests (Vitest) and desktop checks (Electron) |
+| `mobile/` | The Android phone app, built with Flutter |
 
 ## Releases
 

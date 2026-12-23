@@ -25,6 +25,8 @@ import {
 import type { CliUpdate } from '../shared/agentCli';
 import type { AgentAccount, AgentModels } from '../shared/agents';
 import type { SessionSummary } from './services/sessionImport';
+import type { FullRoom, PhoneStatus } from '../shared/phone';
+import type { LinkedPc, PcEvent } from '../shared/pcs';
 
 export interface AgentRoomApi {
   rooms: {
@@ -70,6 +72,26 @@ export interface AgentRoomApi {
   // Reads a folder's Git state for a new workstream's branch choice. Changes nothing.
   git: {
     info: (folder: string) => Promise<GitInfo>;
+  };
+  // Lets the phone app reach this PC through Tailscale.
+  phone: {
+    status: () => Promise<PhoneStatus>;
+    enable: (on: boolean) => Promise<PhoneStatus>;
+    pair: () => Promise<PhoneStatus>;
+    cancelPair: () => Promise<PhoneStatus>;
+    remove: (id: string) => Promise<PhoneStatus>;
+  };
+  // The user's other PCs: their rooms, and what the user does in them.
+  pcs: {
+    list: () => Promise<LinkedPc[]>;
+    add: (address: string, code: string) => Promise<LinkedPc[]>;
+    remove: (id: string) => Promise<LinkedPc[]>;
+    room: (pcId: string, roomId: string) => Promise<FullRoom>;
+    send: (pcId: string, roomId: string, text: string, now: boolean) => Promise<void>;
+    stop: (pcId: string, roomId: string) => Promise<void>;
+    carryOn: (pcId: string, roomId: string) => Promise<void>;
+    answer: (pcId: string, requestId: string, approved: boolean) => Promise<void>;
+    onEvent: (callback: (event: PcEvent) => void) => () => void;
   };
   editors: {
     list: () => Promise<{ id: string; name: string }[]>;
@@ -196,6 +218,28 @@ const api: AgentRoomApi = {
   },
   git: {
     info: folder => ipcRenderer.invoke('git:info', folder),
+  },
+  phone: {
+    status: () => ipcRenderer.invoke('phone:status'),
+    enable: on => ipcRenderer.invoke('phone:enable', on),
+    pair: () => ipcRenderer.invoke('phone:pair'),
+    cancelPair: () => ipcRenderer.invoke('phone:cancelPair'),
+    remove: id => ipcRenderer.invoke('phone:remove', id),
+  },
+  pcs: {
+    list: () => ipcRenderer.invoke('pcs:list'),
+    add: (address, code) => ipcRenderer.invoke('pcs:add', address, code),
+    remove: id => ipcRenderer.invoke('pcs:remove', id),
+    room: (pcId, roomId) => ipcRenderer.invoke('pcs:room', pcId, roomId),
+    send: (pcId, roomId, text, now) => ipcRenderer.invoke('pcs:send', pcId, roomId, text, now),
+    stop: (pcId, roomId) => ipcRenderer.invoke('pcs:stop', pcId, roomId),
+    carryOn: (pcId, roomId) => ipcRenderer.invoke('pcs:continue', pcId, roomId),
+    answer: (pcId, requestId, approved) => ipcRenderer.invoke('pcs:answer', pcId, requestId, approved),
+    onEvent: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, data: PcEvent) => callback(data);
+      ipcRenderer.on('pcs:event', listener);
+      return () => { ipcRenderer.removeListener('pcs:event', listener); };
+    },
   },
   editors: {
     list: () => ipcRenderer.invoke('editors:list'),

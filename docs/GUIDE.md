@@ -97,6 +97,8 @@ In **Council**, use **Compare** to follow all responses at once. Choose **Focus*
 
 While a room works, the sidebar shows each working agent under it, with what it is doing now. That is the step it is on, such as **Reading src/cart.ts** or **Running npm test**, or **Waiting for your approval** when a command needs your answer. Without a step, it shows **Thinking** or **Writing an answer**. In **Council** and **War Room**, each agent still answering has its own line. The lines stay up to date while you work in another room, and go away when the run ends. A workstream shows each agent's task instead.
 
+In the room itself, a line under the latest message says what is happening now, with a timer that counts up from when that step started, such as **Running npm test 1m 12s**. When more than one agent is working, it says how many more. Click it to see every agent's line and timer, the run's status, and how long the run has taken. If the agent keeps a plan, the Plan card sits just above the line while it works, and goes back into its reply when the run ends. Between steps, the line names the plan step the agent is on.
+
 Choose **Stop** to end the current run. You can retry unfinished responses individually. If you stop a retry before it finishes, the app restores any previous answer and comparison.
 
 Live and saved replies display headings, code and tables. In narrow views, each table row shows its column labels. Hover over a file citation to see the path, or click to preview a file in the open project with the cited lines highlighted. Web links open in your default browser. Copying a response preserves the original Markdown.
@@ -140,6 +142,49 @@ The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions short
 - **Room actions → Open in** opens the project in an installed editor such as VS Code, Cursor, Windsurf or Zed. Choose the editor in **Settings → General**.
 - In the archive, the bin icon deletes an archived room for good after you confirm. Project files and attached images are not touched.
 
+## Phone
+
+The Android app in `mobile/` controls this app from your phone, wherever you are. The agents keep running on the PC. On the phone you can:
+
+- See every room, whether agents are working and what each one is doing, with the same plan, live line and timers as the PC.
+- Read the conversation and a workstream's goal and tasks.
+- Send a message. While agents work, it goes to them as **Send now**, and they read it at their next step.
+- Approve or decline a command an agent wants to run.
+- **Stop** the work, or **Continue** a workstream.
+
+The phone reaches the PC through [Tailscale](https://tailscale.com/). Install it on the PC and the phone, and sign in to both with the same account. Then:
+
+1. On the PC, open **Settings → General**. Under **Phone and other PCs**, turn on **Let phones and other PCs connect**. The card shows the PC's Tailscale address and port, 47821 by default. If Tailscale isn't connected, the card says so and checks again every 30 seconds. Windows may ask whether to let the app through its firewall the first time. Allow it on private networks.
+2. Choose **Pair a phone or PC**. An 8-letter code appears. It works once, for 10 minutes, and 5 wrong tries end it.
+3. In the phone app, enter the address and the code, and name the phone.
+
+The phone appears under **Paired phones and PCs**, with when it last connected. **Remove** shuts it out at once. Turning off **Let phones and other PCs connect** stops listening. These changes take effect at once, without **Save Settings**.
+
+The app listens only on the Tailscale address, never on your local network or the internet. Every request but pairing needs a paired phone's key, and the PC keeps only a hash of it.
+
+The phone shows the last 60 messages of a room, and cuts very long replies, with a note that the full text is on the PC. Files and new rooms stay on the PC.
+
+The phone app alerts you when a command needs approval or work finishes or stops. By default that works while the app is open. Turn on **Stay connected in the background** in its menu to keep the connection while it is in the background, with a quiet notification. Android may still delay alerts while the phone is idle, and closing the app from Recents disconnects it.
+
+## Other PCs
+
+If you run AI Agent Room on more than one PC, any of them can show the others' rooms and steer their work. Each PC's rooms appear in the sidebar under **Other PCs**, under that PC's name, with a spinner while agents work, a mark when a command waits for approval, the tasks done, and what each agent is doing. Open one to see its conversation, plan and live line, with the same timers as on that PC. From there you can:
+
+- Send a message. While agents work, it goes to them as **Send now**, and they read it at their next step.
+- Approve or decline a command an agent wants to run. **Always allow** stays on the PC that runs the command.
+- **Stop** the work, or **Continue** a workstream.
+
+The work runs on the PC that owns the room, with its own folders, agents and accounts. Proposed changes show there as view-only: apply or reject them on that PC. A room shows its last 200 messages. Each PC keeps its own rooms, and nothing is copied between them.
+
+The PCs reach each other through [Tailscale](https://tailscale.com/), signed in with the same account. To see PC B's rooms on PC A:
+
+1. On PC B, open **Settings → General**, turn on **Let phones and other PCs connect**, and choose **Pair a phone or PC**.
+2. On PC A, open **Settings → General → Other PCs**, enter the address and code that PC B shows, and choose **Add PC**.
+
+To see PC A's rooms on PC B as well, pair the other way round. With three PCs, pair each one with the other two.
+
+**Other PCs** lists each PC with **Connected**, **Connecting…** or why it can't be reached. A PC that is off, asleep or off Tailscale shows as unreachable in the sidebar and in its open room, and the app keeps trying to connect again. If the other PC removes this one, it shows as no longer paired: remove it and pair again. **Remove** also unpairs this PC on the other one when it can be reached. The key for each PC is kept encrypted with the system's secure storage.
+
 ## Connecting Claude by API
 
 With an API key, **default** and **sonnet** use Claude Sonnet 5.5, **opus** uses Claude Opus 5.5, **haiku** uses Claude Haiku 5.5 and **fable** uses Claude Fable 5.2. You can also type a full model ID. Saved settings that name a retired model suggested by an earlier version move to the current model in the same family. The local CLI keeps its own meaning for these names.
@@ -171,7 +216,7 @@ On first launch, valid legacy `rooms.json` data is imported into `rooms-v2` unde
 
 ## Verification
 
-Run `npm run check` to run both TypeScript checks, Vitest, the production build and the desktop checks. For a quick development pass run `npm test`. To test just the interface, build first and run `npm run test:desktop`. Add part names to run only those, as in `npx electron tests/desktop.cjs composer`. The parts are `core`, `approval`, `composer`, `changes`, `workstream`, `team`, `convert`, `attachments`, `agents` and `plan`. The `team` part runs real Git on a temporary repository and never pushes. The `agents` part runs the app's account reader and session importer against fixed CLI output and synthetic sessions in a temporary folder. The `plan` part sends scripted plan updates through a real run and checks the Plan card live, after a reload, after **Stop** and in Council.
+Run `npm run check` to run both TypeScript checks, Vitest, the production build and the desktop checks. For a quick development pass run `npm test`. To test just the interface, build first and run `npm run test:desktop`. Add part names to run only those, as in `npx electron tests/desktop.cjs composer`. The parts are `core`, `approval`, `composer`, `changes`, `workstream`, `team`, `convert`, `attachments`, `agents`, `plan` and `phone`. The `team` part runs real Git on a temporary repository and never pushes. The `agents` part runs the app's account reader and session importer against fixed CLI output and synthetic sessions in a temporary folder. The `plan` part sends scripted plan updates through a real run and checks the Plan card live, after a reload, after **Stop** and in Council. The `phone` part turns on phone access in **Settings → General**, pairs a phone over local HTTP with the code shown, removes it and turns access off again.
 
 The desktop checks use a temporary Electron profile, simulated providers, the real preload and IPC handlers, a disposable project and a local echo command. They do not require provider accounts. Set `ROOM_SNAPSHOTS` to an existing output directory to save PNG previews during that run.
 

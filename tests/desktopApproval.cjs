@@ -49,6 +49,25 @@ module.exports = async function approval({win, db, root, evaluate, click, until,
   assert.match(await evaluate("document.querySelector('.work-events').innerText"), /Wants to run/);
   // The sidebar says which agent is waiting, under the room.
   assert.match(await evaluate("document.querySelector('.room-link:first-of-type + .agent-work')?.innerText ?? ''"), /Claude\s*Waiting for your approval/);
+  // Under the latest message: what is happening now, and a timer that counts up from when Claude asked.
+  assert.equal(await evaluate("document.querySelector('.live-line .live-text').textContent"), 'Waiting for your approval');
+  const seconds = async () => {
+    const text = await evaluate("document.querySelector('.live-line .live-time').textContent");
+    assert.match(text, /^(<1s|\d+s)$/);
+    return text === '<1s' ? 0 : parseInt(text, 10);
+  };
+  const first = await seconds();
+  // A hidden test window runs timers slowly, so wait for the count rather than a fixed time.
+  await until("(t => t !== '<1s' && parseInt(t, 10) >= "+(first + 2)+")(document.querySelector('.live-line .live-time').textContent)");
+  await click('.live-line .live-head');
+  await until("!!document.querySelector('.live-details')");
+  assert.match(await evaluate("document.querySelector('.live-details').innerText"), /Claude\s*Waiting for your approval[\s\S]*Working for \d+s/);
+  assert.equal(await evaluate("document.querySelector('.live-head').getAttribute('aria-expanded')"), 'true');
+  // The status says the same as Claude's line, so it is not repeated.
+  assert.equal(await evaluate("document.querySelector('.live-total span').textContent"), '');
+  await snap('Live-Line');
+  await click('.live-line .live-head');
+  await until("!document.querySelector('.live-details')");
   await until("!document.querySelector('.command-approval .approve').disabled");
   await snap('Command-Approval');
   // Other rooms stay usable and the waiting room is marked.

@@ -45,9 +45,17 @@ import { changeKind, changeLabel, changeSize, proposalFolderIssue, readableDiff 
 import { ChangeSize } from './InspectorPanel';
 import { Tooltip } from './Tooltip';
 import { FindBar } from './FindBar';
+import { LiveLine } from './LiveLine';
+import { currentPlans, type LiveWork } from '../../shared/liveWork';
 
 interface RoomTimelineProps {
   run?: LiveRun;
+  // What each agent is doing now, for the line under the latest message.
+  live?: LiveWork[];
+  // The name of the PC the room is on, when it is another PC's room. It is shown, but changes are applied there.
+  remote?: string;
+  // How far that PC's clock is ahead of this one's, for the live timers.
+  clockSkew?: number;
   room: Room;
   settings: AppSettings;
   isRunning: boolean;
@@ -71,6 +79,9 @@ interface RoomTimelineProps {
 
 export const RoomTimeline: React.FC<RoomTimelineProps> = ({
   run,
+  live,
+  remote,
+  clockSkew,
   room,
   settings,
   isRunning,
@@ -132,6 +143,12 @@ export const RoomTimeline: React.FC<RoomTimelineProps> = ({
   useLayoutEffect(latest, [sent]);
 
   const working = workingReplies(run, room.messages, room.workstream);
+  // While agents work, the plans in the replies being written sit just above the live line, like a task list.
+  // They go back into their replies when the run ends. Council and War Room keep each agent's plan in its column.
+  const showLive = isRunning && !!run && !!live?.length;
+  const docked = showLive ? room.messages.filter(m => working.has(m.id) && !m.council && !m.warRoom && m.plans?.some(p => p.steps.length)) : [];
+  const dockedIds = new Set(docked.map(m => m.id));
+  const dockPlans = currentPlans(docked);
   // Where a room became a workstream. Only marked when there was a conversation before it.
   const since = room.workstream?.since;
   const began = since ? room.messages.findIndex(m => m.timestamp >= since) : -1;
@@ -170,8 +187,14 @@ export const RoomTimeline: React.FC<RoomTimelineProps> = ({
           onApplyAll={onApplyAll}
           onContinue={onContinue}
           onFork={onFork}
+          planDocked={dockedIds.has(msg.id)}
+          remote={remote}
         />
       </React.Fragment>))}
+      {showLive && <div className="live-dock">
+        <PlanCards live plans={dockPlans} agent={docked.length === 1 ? docked[0].providerId : undefined}/>
+        <LiveLine lines={live!} start={run!.start} status={run!.status} skew={clockSkew}/>
+      </div>}
         </div>
       </div>
       {jump && <button className="jump-latest" onClick={latest}><ArrowDown size={14}/>Latest</button>}
@@ -184,6 +207,8 @@ export const RoomTimeline: React.FC<RoomTimelineProps> = ({
 interface MessageCardProps extends RoomTimelineProps {
   msg: RoomMessage;
   onNavigate: (panel: HTMLElement) => void;
+  // The plan shows above the live line instead, while the agents work.
+  planDocked?: boolean;
 }
 
 const MessageCard: React.FC<MessageCardProps> = ({
@@ -205,6 +230,8 @@ const MessageCard: React.FC<MessageCardProps> = ({
   onApplyAll,
   onContinue,
   onFork,
+  planDocked,
+  remote,
 }) => {
   const [showOpinionPicker, setShowOpinionPicker] = useState(false);
   const [showHandoffPicker, setShowHandoffPicker] = useState(false);
@@ -326,9 +353,9 @@ const MessageCard: React.FC<MessageCardProps> = ({
         </div>
       )}
 
-      {group ? <CouncilPanel message={msg} settings={settings} proposals={linkedProposals} busy={isRunning}
+      {group ? <CouncilPanel message={msg} settings={settings} proposals={linkedProposals} busy={isRunning || !!remote}
         run={run} onNavigate={onNavigate} onRetry={onRetryCouncilEntry} onSynthesize={onSynthesizeCouncil}/> : <>
-        <PlanCards live={!!run} plans={msg.plans} agent={msg.providerId}/>
+        {!planDocked && <PlanCards live={!!run} plans={msg.plans} agent={msg.providerId}/>}
         <WorkHistory live={!!run} steps={msg.steps} proposals={linkedProposals}/>
         {/* Messages you sent while the agent worked. It read each one before its next step. */}
         {!!msg.notes?.length && <div className="space-y-2" aria-label="Messages you sent while it worked">
@@ -357,7 +384,7 @@ const MessageCard: React.FC<MessageCardProps> = ({
       {/* Linked Diff Proposals */}
       {linkedProposals.length > 0 && (
         <div className="space-y-2 pt-1">
-          {!group && waiting.length > 1 && <div className="apply-all">
+          {!group && !remote && waiting.length > 1 && <div className="apply-all">
             <span>{waiting.length} changes are waiting for you.{flagged > 0 && ' The reviewer asked for changes to ' + flagged + '.'}</span>
             <button disabled={room.readOnlyWorkspace} onClick={() => onApplyAll(waiting.map(p => p.id))}><Check size={13}/>Apply all {waiting.length}</button>
           </div>}
@@ -366,8 +393,9 @@ const MessageCard: React.FC<MessageCardProps> = ({
               key={proposal.id}
               proposal={proposal}
               compact={!!group || (!!room.workstream && proposal.status !== 'pending') || proposal.status === 'withdrawn'}
-              folderIssue={proposalFolderIssue(room.workspacePath, proposal)}
+              folderIssue={remote ? 'Apply or reject it on ' + remote + '.' : proposalFolderIssue(room.workspacePath, proposal)}
               readOnly={room.readOnlyWorkspace}
+              viewOnly={!!remote}
               onApply={() => onApplyDiff(proposal.id)}
               onReject={() => onRejectDiff(proposal.id)}
               onRefresh={() => onRefreshDiff(proposal.id)}
@@ -378,7 +406,7 @@ const MessageCard: React.FC<MessageCardProps> = ({
       )}
 
       {/* Message Actions */}
-      {!group && !room.workstream && msg.content && (
+      {!group && !remote && !room.workstream && msg.content && (
         <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-800/70 relative">
           <div className="relative">
             <Tooltip
@@ -537,11 +565,13 @@ const InlineDiffCard: React.FC<{
   compact: boolean;
   folderIssue: string | null;
   readOnly: boolean;
+  // Another PC's change: shown, but applied, rejected or refreshed there.
+  viewOnly?: boolean;
   onApply: () => void;
   onReject: () => void;
   onRefresh: () => void;
   onRevert: () => void;
-}> = ({ proposal, compact, folderIssue, readOnly, onApply, onReject, onRefresh, onRevert }) => {
+}> = ({ proposal, compact, folderIssue, readOnly, viewOnly, onApply, onReject, onRefresh, onRevert }) => {
   const [showDiff, setShowDiff] = useState(!compact);
   const kind = changeKind(proposal);
   const Icon = { create: FilePlus2, edit: FilePenLine, delete: FileX2, rename: FolderInput }[kind];
@@ -597,7 +627,7 @@ const InlineDiffCard: React.FC<{
                   <span>{kind === 'delete' ? 'Approve & Delete' : 'Approve & Apply'}</span>
                 </button>
               </Tooltip>
-              <Tooltip
+              {!viewOnly && <Tooltip
                 title="Reject Diff"
                 description="Discards this edit without touching disk and logs it in Dead-Ends so models don't propose the same broken change again."
                 placement="top"
@@ -609,7 +639,7 @@ const InlineDiffCard: React.FC<{
                   <X className="w-3 h-3" />
                   <span>Reject</span>
                 </button>
-              </Tooltip>
+              </Tooltip>}
             </>
           )}
           {proposal.status === 'applied' && <button onClick={onRevert} disabled={readOnly || !!folderIssue}
@@ -621,7 +651,7 @@ const InlineDiffCard: React.FC<{
 
       {proposal.status === 'pending' && <div className="px-3 py-2 flex items-center justify-between text-amber-200">
         {folderIssue ||
-          <>{proposal.reviewNote || 'Pending approval'}<button className="underline shrink-0" onClick={onRefresh}>Refresh diff</button></>}
+          <>{proposal.reviewNote || 'Pending approval'}{!viewOnly && <button className="underline shrink-0" onClick={onRefresh}>Refresh diff</button>}</>}
       </div>}
       {proposal.status==='withdrawn' && <p className="px-3 py-2 text-slate-400">The agent undid this change before you answered.</p>}
       {proposal.status==='applied' && <p className="px-3 py-2">Verification · {proposal.verification?.status || 'untested'}</p>}

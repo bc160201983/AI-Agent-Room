@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app icon: a mint tile with three agents, on the PC app's dark canvas. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FF78E7C4" android:pathData="M38,32h32a8,8 0,0 1,8 8v28a8,8 0,0 1,-8 8h-32a8,8 0,0 1,-8 -8v-28a8,8 0,0 1,8 -8z" />
+    <path android:fillColor="#FF0C2E25" android:pathData="M45,47m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <path android:fillColor="#FF0C2E25" android:pathData="M63,47m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <path android:fillColor="#FF0C2E25" android:pathData="M54,62m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+</vector>

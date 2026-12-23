@@ -10,6 +10,8 @@ import { analyzeContextHealth } from '../electron/orchestrator/contextManager';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { RoomTimeline } from './components/RoomTimeline';
+import { RemoteRoom } from './components/RemoteRoom';
+import type { LinkedPc } from '../shared/pcs';
 import { ProjectPreview } from './components/MarkdownView';
 import type { LineRange } from './references';
 import { useAttachments } from './useAttachments';
@@ -25,6 +27,7 @@ import { HelpModal } from './components/HelpModal';
 import { WorkstreamDialog } from './components/WorkstreamDialog';
 import { WorkstreamBar } from './components/WorkstreamBar';
 import { LiveRun, nextProgress, mergeStep, duration } from './activity';
+import { liveWork } from '../shared/liveWork';
 import { mergePlan, newerPlans } from '../shared/plans';
 import { AgentMark, Logo } from './components/Brand';
 import { SettingsSection } from './components/SettingsModal';
@@ -59,7 +62,12 @@ function focusEnd(selector:string) {
 
 function App() {
   const [rooms,setRooms] = useState<Room[]>([]);
-  const [selected,select] = useState('');
+  const [selected,setSelected] = useState('');
+  // The user's other PCs, and the room of one of them that is open instead of a room here.
+  const [pcs,setPcs] = useState<LinkedPc[]>([]);
+  const [remote,setRemote] = useState<{pc:string;room:string}|null>(null);
+  // Opening a room here closes the other PC's room.
+  const select = useCallback((next:string)=>{setRemote(null);setSelected(next);},[]);
   const [error,setError] = useState('');
   const [settings,setSettings] = useState(createDefaultSettings);
   const [costs,setCosts] = useState(createEmptyCostSummary);
@@ -229,6 +237,12 @@ function App() {
     return ()=>window.clearInterval(timer);
   },[run?.id]);
 
+  useEffect(()=>{
+    void api.pcs.list().then(setPcs).catch(()=>undefined);
+    return api.pcs.onEvent(event=>{if(event.type==='pcs')setPcs(event.pcs);});
+  },[]);
+  const remotePc = remote ? pcs.find(pc=>pc.id===remote.pc) : undefined;
+
   useEffect(()=>api.onEvent(event=>{
     if(event.type==='room_updated')return replace(event.room);
     if(event.type==='cost_updated')return setCosts(event.costs);
@@ -309,7 +323,8 @@ function App() {
         // Escape closes an open menu first, not the window behind it.
         if(target.closest('[popover]')) return;
         const free=target===document.body || (target.closest('.prompt-box') && !target.closest('[popover]'));
-        if(busy && free && !modal && !preview) void api.orchestrator.abort(id).catch(notify);
+        // In another PC's room, Escape stops the work there, not here.
+        if(busy && free && !modal && !preview && !remotePc) void api.orchestrator.abort(id).catch(notify);
         setModal(null);closePreview();
       }
       if(!modal && !preview && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase()==='n'){e.preventDefault();void create();}
@@ -317,7 +332,7 @@ function App() {
     };
     window.addEventListener('keydown',keys);
     return ()=>window.removeEventListener('keydown',keys);
-  },[rooms,modal,preview,id,busy]);
+  },[rooms,modal,preview,id,busy,remotePc]);
 
   // Alerts are kept only for rooms you are not looking at.
   useEffect(()=>{ if(id) void api.notifications.visible(id).catch(()=>undefined); },[id]);
@@ -605,8 +620,11 @@ function App() {
       onArchived={()=>void openArchive()}
       onPreview={previewProjectFile}
       onAttach={attach} onPlaybook={book=>playbook(book,draft.text)}
-      onSettings={openSettings} onHelp={help} onError={notify} updates={updates} onUpdates={openClis}/>}
+      onSettings={openSettings} onHelp={help} onError={notify} updates={updates} onUpdates={openClis}
+      pcs={pcs} remote={remotePc ? remote : null} onRemote={(pc,roomId)=>setRemote({pc,room:roomId})}/>}
     <main className="stage">
+      {remotePc ? <RemoteRoom key={remotePc.id+'/'+remote!.room} pc={remotePc} roomId={remote!.room} team={team}
+        showSidebar={left} toggleLeft={()=>setLeft(!left)}/> : <>
       <TopBar key={"top-"+id} room={room} health={health} costs={costs} running={!!run} showSidebar={left}
         tab={panel} onPanel={setPanel} toggleLeft={()=>setLeft(!left)} canCollaborate={orderedTeam(team).length>1}
         onToggleLock={toggleLock}
@@ -630,6 +648,7 @@ function App() {
       </div>}
       {!empty && <ProjectPreview.Provider value={previewProjectFile}>
         <RoomTimeline key={"timeline-"+id} room={room} settings={team} isRunning={!!run} run={run}
+        live={liveWork(room, run, commands.filter(c=>c.roomId===id))}
         onSecondOpinion={(m,p)=>execute(api.orchestrator.secondOpinion(id,m,p))}
         onHandOff={p=>execute(api.orchestrator.handOff(id,p))} onTriggerWarRoom={rescue}
         onSynthesizeCouncil={m=>execute(api.orchestrator.synthesizeCouncil(id,m))}
@@ -652,9 +671,10 @@ function App() {
         <div><Paperclip size={28}/><strong>Drop files to attach</strong>
           <span>Add them to your message in {room.name}</span></div>
       </div>}
+      </>}
     </main>
 
-    {panel && <ProjectPreview.Provider value={previewProjectFile}><InspectorPanel key={id} tab={panel} setTab={setPanel} onClose={()=>setPanel(null)}
+    {panel && !remotePc && <ProjectPreview.Provider value={previewProjectFile}><InspectorPanel key={id} tab={panel} setTab={setPanel} onClose={()=>setPanel(null)}
       room={room} settings={settings} costs={costs} terminalLog={job.log} terminalRunning={!!job.runId}
       onUpdateMemory={memory} busy={!!run || !!job.runId}
       onVerifyDiff={proposalId=>execute(api.workspace.verifyDiff(id,proposalId))}

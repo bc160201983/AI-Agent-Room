@@ -222,3 +222,21 @@
 .task-gate span { display: inline-flex; align-items: center; gap: 5px; }
 .task-gate em { font-style: normal; color: #8aebcb; }
 .task-gate em.failed { color: #f3b08f; }
+
+/* The user's other PCs in the sidebar. */
+.pc-group { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+.pc-name { display: flex; align-items: center; gap: 9px; min-height: 30px; padding: 0 10px 0 12px; color: #d3dadc; font-size: 13px; font-weight: 560; }
+.pc-name span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pc-name svg { flex: none; color: #949d9f; }
+.pc-name i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #596164; }
+.pc-name i.ready { background: var(--accent); box-shadow: 0 0 7px #62ddb053; }
+.pc-note { margin: 0 10px 4px 36px; color: #949d9f; font-size: 12px; line-height: 1.4; }
+.pc-note.offline, .pc-note.unpaired { color: #dfb577; }
+/* A room on another PC. */
+.remote-tasks { margin-left: 12px; color: #949d9f; font-size: 12.5px; white-space: nowrap; }
+.header-folder.remote-pc { cursor: default; }
+.remote-state { padding-right: 6px; color: #949d9f; font-size: 12.5px; white-space: nowrap; }
+.remote-state.online { color: var(--accent); }
+.remote-state.offline, .remote-state.unpaired { color: #dfb577; }
+.remote-loading { align-items: center; justify-content: center; color: #949d9f; }
+.remote-loading span { display: inline-flex; align-items: center; gap: 8px; }

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AppSettings, NotificationKind } from '../../shared/types';
+import type { PhoneStatus } from '../../shared/phone';
+import type { LinkedPc } from '../../shared/pcs';
 
 const kinds: Array<[NotificationKind, string, string]> = [
   ['approval', 'Approvals', 'An agent wants to run a command.'],
@@ -50,5 +52,116 @@ export function GeneralSettings({ draft, onDraft }: { draft: AppSettings; onDraf
           : 'No editor command was found on PATH. VS Code, Cursor, Windsurf and Zed work once their command is installed. Until then, projects open in the file manager.'}
       </p>
     </div>
+    <PhoneSettings/>
+    <OtherPcs/>
+  </div>;
+}
+
+const when = (time: number) => new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+// Phone access works at once, without Save, because it starts or stops listening.
+function PhoneSettings() {
+  const [status, setStatus] = useState<PhoneStatus | null>(null);
+  const [problem, setProblem] = useState('');
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const load = () => void window.agentRoom.phone.status().then(next => { if (live) setStatus(next); }, () => {});
+    load();
+    const timer = setInterval(load, 2000);
+    return () => { live = false; clearInterval(timer); };
+  }, []);
+  const act = (work: Promise<PhoneStatus>) => void work.then(next => { setStatus(next); setProblem(''); },
+    (err: unknown) => setProblem(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err)));
+  if (!status) return null;
+  const address = status.address ? status.address + ':' + status.port : '';
+  const code = status.code && status.code.value.slice(0, 4) + '-' + status.code.value.slice(4);
+  const minutes = status.code ? Math.max(1, Math.ceil((status.code.expiresAt - Date.now()) / 60000)) : 0;
+  return <div className="p-4 rounded-xl border border-slate-800 bg-[#080c14] space-y-3 md:col-span-2">
+    <h3 className="text-sm font-semibold text-white">Phone and other PCs</h3>
+    <p className="text-slate-400">Follow rooms, send messages, approve commands and stop or continue work from the AI Agent Room phone app, from anywhere.
+      Your other PCs running AI Agent Room can connect the same way and show this PC's rooms.
+      They reach this PC through Tailscale: install it on each device, and sign in to all of them with the same account. Changes here take effect at once.</p>
+    <Toggle checked={status.enabled} title="Let phones and other PCs connect" text={'Listens only on this PC\'s Tailscale address, port ' + status.port + '. Only paired phones and PCs get in, and Tailscale encrypts the connection.'}
+      onChange={on => act(window.agentRoom.phone.enable(on))}/>
+    {status.enabled && <div className="pl-6 space-y-3">
+      {status.state === 'listening' && <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-slate-400">This PC's address</span>
+        <code className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100">{address}</code>
+        <button className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+          onClick={() => void navigator.clipboard.writeText(address).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); })}>{copied ? 'Copied' : 'Copy'}</button>
+      </div>}
+      {status.state === 'waiting' && <p className="text-amber-300">Tailscale is not connected on this PC. Start Tailscale and sign in. The app looks for it again every 30 seconds.</p>}
+      {status.state === 'error' && <p className="text-red-300">{status.error}</p>}
+      {status.state === 'listening' && (code
+        ? <div className="rounded-lg border border-slate-700 bg-slate-900/60 p-3 space-y-2">
+            <div className="text-slate-400">Enter this address and code in the phone app, or under Other PCs on another PC.</div>
+            <div className="font-mono text-2xl tracking-[0.2em] text-white" aria-label="Pairing code">{code}</div>
+            <div className="text-slate-400">The code works for {minutes} more minute{minutes === 1 ? '' : 's'}, {status.code!.triesLeft} tr{status.code!.triesLeft === 1 ? 'y' : 'ies'} left.</div>
+            <button className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200" onClick={() => act(window.agentRoom.phone.cancelPair())}>Cancel</button>
+          </div>
+        : <button className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200" onClick={() => act(window.agentRoom.phone.pair())}>Pair a phone or PC</button>)}
+      {problem && <p className="text-red-300">{problem}</p>}
+    </div>}
+    {status.phones.length > 0 && <div className="space-y-2">
+      <div className="text-slate-400">Paired phones and PCs</div>
+      {status.phones.map(phone => <div key={phone.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2">
+        <div><div className="text-slate-200 font-medium">{phone.name}{phone.kind === 'pc' && <span className="ml-2 text-xs text-slate-500">PC</span>}</div>
+          <div className="text-slate-500">Paired {when(phone.pairedAt)}{phone.lastSeen ? ' · last connected ' + when(phone.lastSeen) : ''}</div></div>
+        <button className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200" onClick={() => act(window.agentRoom.phone.remove(phone.id))}>Remove</button>
+      </div>)}
+    </div>}
+  </div>;
+}
+
+const clean = (err: unknown) => err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err);
+
+// This PC shows the rooms of the user's other PCs in the sidebar, and passes on what the user does there.
+function OtherPcs() {
+  const [pcs, setPcs] = useState<LinkedPc[] | null>(null);
+  const [address, setAddress] = useState('');
+  const [code, setCode] = useState('');
+  const [pairing, setPairing] = useState(false);
+  const [problem, setProblem] = useState('');
+  useEffect(() => {
+    let live = true;
+    void window.agentRoom.pcs.list().then(next => { if (live) setPcs(next); }, () => {});
+    const off = window.agentRoom.pcs.onEvent(event => { if (event.type === 'pcs') setPcs(event.pcs); });
+    return () => { live = false; off(); };
+  }, []);
+  if (!pcs) return null;
+  const add = () => {
+    setPairing(true);
+    void window.agentRoom.pcs.add(address, code).then(next => { setPcs(next); setAddress(''); setCode(''); setProblem(''); },
+      err => setProblem(clean(err))).finally(() => setPairing(false));
+  };
+  const field = 'rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-200';
+  return <div className="p-4 rounded-xl border border-slate-800 bg-[#080c14] space-y-3 md:col-span-2">
+    <h3 className="text-sm font-semibold text-white">Other PCs</h3>
+    <p className="text-slate-400">See and steer the rooms on your other PCs that run AI Agent Room. Their rooms show in the sidebar under each PC's name,
+      with what each agent is doing. Each PC keeps its own rooms and does its own work; nothing is copied between them.</p>
+    <p className="text-slate-400">On the other PC, open Settings → General, turn on Let phones and other PCs connect, and choose Pair a phone or PC.
+      Enter the address and code it shows here. To see this PC's rooms there too, pair the other way round as well.</p>
+    <form className="flex items-end gap-2 flex-wrap" onSubmit={e => { e.preventDefault(); add(); }}>
+      <label className="space-y-1"><span className="block text-slate-400">Address</span>
+        <input className={field + ' w-56'} value={address} onChange={e => setAddress(e.target.value)} placeholder="100.101.102.103:47821" aria-label="Other PC's address"/></label>
+      <label className="space-y-1"><span className="block text-slate-400">Code</span>
+        <input className={field + ' w-32 font-mono uppercase'} value={code} onChange={e => setCode(e.target.value)} placeholder="ABCD-EFGH" aria-label="Pairing code from the other PC"/></label>
+      <button className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40" disabled={pairing || !address.trim() || !code.trim()}>
+        {pairing ? 'Pairing…' : 'Add PC'}</button>
+    </form>
+    {problem && <p className="text-red-300" role="alert">{problem}</p>}
+    {pcs.length > 0 && <div className="space-y-2" aria-label="Your other PCs">
+      {pcs.map(pc => <div key={pc.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2">
+        <div className="min-w-0"><div className="text-slate-200 font-medium">{pc.name} <span className="text-xs text-slate-500">{pc.address}</span></div>
+          <div className={pc.state === 'unpaired' ? 'text-red-300' : pc.state === 'offline' ? 'text-amber-300' : 'text-slate-500'}>
+            {pc.state === 'online' ? 'Connected · ' + pc.rooms.length + (pc.rooms.length === 1 ? ' room' : ' rooms')
+              : pc.state === 'connecting' ? 'Connecting…'
+              : (pc.error ?? 'Can\'t reach it.') + (pc.state === 'offline' ? ' Trying again.' : '')}
+          </div></div>
+        <button className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+          onClick={() => void window.agentRoom.pcs.remove(pc.id).then(setPcs, err => setProblem(clean(err)))}>Remove</button>
+      </div>)}
+    </div>}
   </div>;
 }

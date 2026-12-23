@@ -7,10 +7,11 @@ import { WorkspaceService } from '../electron/services/workspaceService';
 import { TerminalService } from '../electron/services/terminalService';
 import type { CompletionRequest, ParsedToolCall } from '../electron/providers/types';
 import type { ProviderRunner } from '../electron/providers/providerRegistry';
-import type { ProviderId, StreamEvent, WorkStep } from '../shared/types';
+import type { AgentPlan, ProviderId, StreamEvent, WorkStep } from '../shared/types';
 import { WorkLog } from '../electron/orchestrator/workLog';
 import { mergeStep, visibleSteps } from '../shared/workSteps';
 import { nextProgress, LiveRun, roomWork } from '../src/activity';
+import { currentPlans, liveWork } from '../shared/liveWork';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -348,5 +349,40 @@ describe('Sidebar status for rooms', () => {
     expect(roomWork(room([old]), run())).toEqual([{ agent: 'claude', text: 'Thinking' }]);
     expect(roomWork(room([old]), run({ text: 'So far' }))).toEqual([{ agent: 'claude', text: 'Writing an answer' }]);
     expect(roomWork(room([old]), run({ status: 'Compacting 12 older messages via Claude…' }))).toEqual([{ agent: 'claude', text: 'Compacting history' }]);
+  });
+
+  it('says since when each agent has been on its step, for the live line', () => {
+    const message = { id: 'm', role: 'assistant', content: '', timestamp: 120, steps: [
+      step('claude', 'read', 'src/cart.ts', 130, 'done'), step('claude', 'command', 'npm test', 160), step('chatgpt', 'list', 'src', 150, 'done')] };
+    message.steps[0].finishedAt = 140;
+    expect(liveWork(room([message]), run({ messageId: 'm' }), [{ providerId: 'gemini', requestedAt: 170 }])).toEqual([
+      { agent: 'gemini', text: 'Waiting for your approval', since: 170 }, { agent: 'claude', text: 'Running npm test', since: 160 }]);
+    // Between steps the agent thinks, from when its last step ended or its status last changed.
+    const done = { ...message, steps: [message.steps[0]] };
+    expect(liveWork(room([done]), run({ messageId: 'm' }))).toEqual([{ agent: 'claude', text: 'Thinking', since: 140 }]);
+    expect(liveWork(room([done]), run({ messageId: 'm', statusAt: 155 }))).toEqual([{ agent: 'claude', text: 'Thinking', since: 155 }]);
+    expect(liveWork(room([]), run())).toEqual([{ agent: 'claude', text: 'Thinking', since: 100 }]);
+    expect(liveWork(room([]), undefined)).toEqual([]);
+  });
+
+  it('between steps, says which step of its plan the agent is on', () => {
+    const plan = (providerId: ProviderId, statuses: string[], updatedAt = 1) => ({ providerId, source: 'claude', updatedAt,
+      steps: statuses.map((status, i) => ({ text: 'Step ' + i, status, ...(i === 1 ? { activeText: 'Summing the prices' } : {}) })) });
+    const message = { id: 'm', role: 'assistant', content: '', timestamp: 120, steps: [], plans: [plan('claude', ['completed', 'in_progress', 'pending'])] };
+    expect(liveWork(room([message]), run({ messageId: 'm' }))).toEqual([{ agent: 'claude', text: 'Summing the prices', since: 100 }]);
+    const unnamed = { ...message, plans: [plan('claude', ['in_progress', 'pending'])] };
+    expect(liveWork(room([unnamed]), run({ messageId: 'm' }))[0].text).toBe('Step 0');
+    // A running step still says what it is doing.
+    const reading = { ...message, steps: [step('claude', 'read', 'src/cart.ts', 130)] };
+    expect(liveWork(room([reading]), run({ messageId: 'm' }))[0].text).toBe('Reading src/cart.ts');
+    // Each agent's newest plan counts; Council plans stay in their columns.
+    const later = { ...message, id: 'n', timestamp: 130, plans: [plan('claude', ['completed', 'completed', 'in_progress'], 2)] };
+    expect(currentPlans([message, later] as never).map((p: AgentPlan) => p.steps.map(s => s.status))).toEqual([['completed', 'completed', 'in_progress']]);
+    expect(currentPlans([{ ...message, council: { entries: [] } } as never])).toEqual([]);
+  });
+
+  it('notes when the status changes', () => {
+    const next = nextProgress(run(), { type: 'status', roomId: 'x', text: 'Claude (Builder) · step 2/30' }, 500);
+    expect(next).toMatchObject({ status: 'Claude (Builder) · step 2/30', statusAt: 500 });
   });
 });

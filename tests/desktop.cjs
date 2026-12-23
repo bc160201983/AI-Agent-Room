@@ -17,20 +17,22 @@ require('esbuild').buildSync({
     'export * from "./electron/orchestrator/orchestratorEngine"',
     'export * from "./electron/services/agentAccounts"',
     'export * from "./electron/services/sessionImport"',
+    'export * from "./electron/services/phoneRemote"',
+    'export * from "./electron/services/pcLinks"',
   ].join('\n')},
   bundle: true, platform: 'node', external: ['electron'], outfile: fixture,
 });
 for (const script of ['history.cjs','search.cjs']) {
   fs.copyFileSync(path.resolve('dist-electron', script), path.join(dir, script));
 }
-const {SecretAndDataStore, WorkspaceService, TerminalService, OrchestratorEngine, registerIpcHandlers, AgentAccounts, SessionImporter} = require(fixture);
+const {SecretAndDataStore, WorkspaceService, TerminalService, OrchestratorEngine, registerIpcHandlers, AgentAccounts, SessionImporter, PhoneRemote, PcLinks} = require(fixture);
 const db = new SecretAndDataStore(dir);
 const clients = ['claude','chatgpt','gemini'];
 const events = [];
 const wait = n => new Promise(resolve=>setTimeout(resolve,n));
 const folder = process.env.ROOM_SNAPSHOTS;
 // Runs everything by default. Name parts to run only those, as in: electron tests/desktop.cjs composer approval
-const allParts = ['core','approval','composer','changes','workstream','team','convert','attachments','agents','plan'];
+const allParts = ['core','approval','composer','changes','workstream','team','convert','attachments','agents','plan','phone','pcs'];
 const chosen = process.argv.filter(name=>allParts.includes(name));
 const runs = name => !chosen.length || chosen.includes(name);
 let win;
@@ -150,8 +152,19 @@ async function test(){
   };
   const orchestrator = new OrchestratorEngine(db,providerRegistry,workspaceService,terminalService,emitEvent);
   const agents = require('./desktopAgents.cjs').services({AgentAccounts, SessionImporter, db, dir});
+  // Phone access listens on this computer only, on a free port, in place of the Tailscale address.
+  const phonePort = 41000 + Math.floor(Math.random() * 9000);
+  fs.writeFileSync(path.join(dir, 'phone.json'), JSON.stringify({enabled: false, port: phonePort, phones: []}));
+  const phone = new PhoneRemote(dir, {
+    rooms: async () => await db.loadHistory(), room: id => db.getRoom(id), busy: id => orchestrator.isRunning(id),
+    commands: () => orchestrator.commandRequests(), send: (roomId, text) => orchestrator.sendUserMessage(roomId, text),
+    note: (roomId, note) => orchestrator.addNote(roomId, note), stop: roomId => orchestrator.abortRoom(roomId),
+    answer: (id, approved) => orchestrator.answerCommand(id, approved),
+  }, () => '127.0.0.1');
+  // This PC's links to the user's other PCs.
+  const pcs = new PcLinks(dir, () => undefined, event => { if (!win.isDestroyed()) win.webContents.send('pcs:event', event); }, 'Desk');
   registerIpcHandlers({store:db,workspaceService,terminalService,providerRegistry,orchestrator,emitEvent,
-    accounts:agents.accounts,importer:agents.importer,updater:agents.updater});
+    accounts:agents.accounts,importer:agents.importer,updater:agents.updater,phone,pcs});
   win=new BrowserWindow({show:false,width:1440,height:900,useContentSize:true,frame:false,
     webPreferences:{offscreen:true,preload:path.resolve('dist-electron/preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:false}});
   const errors=[];
@@ -176,6 +189,10 @@ async function test(){
   }
   if (runs('agents')) await require('./desktopAgents.cjs').run({...shared,providerRegistry,agents});
   if (runs('plan')) await require('./desktopPlan.cjs')({...shared,root:dir,respond});
+  if (runs('phone')) await require('./desktopPhone.cjs')({...shared,phone,port:phonePort});
+  if (runs('pcs')) await require('./desktopPcs.cjs')({...shared,PhoneRemote});
+  phone.stopAll();
+  pcs.stopAll();
   assert.deepEqual(errors,[]);
 
   async function core() {
