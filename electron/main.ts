@@ -152,39 +152,56 @@ function createWindow(): void {
 
 // Windows shows desktop alerts under this name. The installer's shortcut carries the app ID, and the two must match.
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'com.aiagentroom.app' : 'AI Agent Room');
-// A copy run from source already has the terminal's PATH.
-const shellPath = app.isPackaged ? useShellPath() : Promise.resolve();
 
-app.whenReady().then(async () => {
-  await shellPath;
-  initServices();
-  accounts = new AgentAccounts(() => store.getSettings(), {
-    apiModels: (id, config) => providerRegistry.listProviderModels(id, config),
-    hasKey: id => store.getSecretStatus()[id]?.hasApiKey ?? false,
+// One copy per data folder. A second copy would load the same rooms, carry on the same work at the same time,
+// and each would save over what the other saved. Opening it again brings the open window forward instead.
+if (!app.requestSingleInstanceLock()) app.quit();
+else start();
+
+function start() {
+  let started = false;
+  app.on('second-instance', () => {
+    // While the first copy is still starting, its window is about to open.
+    if (!started) return;
+    if (mainWindow && !mainWindow.isDestroyed()) showWindow();
+    else createWindow();
   });
-  registerIpcHandlers({store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications,
-    accounts, importer: new SessionImporter(), appUpdates, phone, pcs});
-  phone?.start();
-  pcs?.start();
-  createWindow();
-  updater.start();
-  appUpdates.start();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+  // A copy run from source already has the terminal's PATH.
+  const shellPath = app.isPackaged ? useShellPath() : Promise.resolve();
+
+  app.whenReady().then(async () => {
+    await shellPath;
+    initServices();
+    accounts = new AgentAccounts(() => store.getSettings(), {
+      apiModels: (id, config) => providerRegistry.listProviderModels(id, config),
+      hasKey: id => store.getSecretStatus()[id]?.hasApiKey ?? false,
+    });
+    registerIpcHandlers({store, workspaceService, terminalService, providerRegistry, orchestrator, emitEvent, updater, notifications,
+      accounts, importer: new SessionImporter(), appUpdates, phone, pcs});
+    phone?.start();
+    pcs?.start();
+    createWindow();
+    started = true;
+    updater.start();
+    appUpdates.start();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    updater?.stop();
+    appUpdates?.stop();
+    phone?.stopAll();
+    pcs?.stopAll();
+    orchestrator?.abortAll();
+    terminalService?.killAll();
+    if (process.platform !== 'darwin') {
+      app.quit();
     }
   });
-});
-
-app.on('window-all-closed', () => {
-  updater?.stop();
-  appUpdates?.stop();
-  phone?.stopAll();
-  pcs?.stopAll();
-  orchestrator?.abortAll();
-  terminalService?.killAll();
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+}
