@@ -1,0 +1,843 @@
+//! The window: what it knows, and how its parts fit together. It has the current app's look and layout.
+
+use crate::archive::Archive;
+use crate::browse::Browse;
+use crate::composer::{Draft, Writing};
+use crate::console::Fields;
+use crate::editor::OpenFile;
+use crate::find::Find;
+use crate::glyphs as glyph;
+use crate::icons::{Glyph, icon, logo};
+use crate::inspector::Panel;
+use crate::live::Live;
+use crate::settings::{Page, Prefs};
+use crate::menu::{Menu, button, small};
+use crate::opening::{Opened, keychain_key, open};
+use crate::palette::Palette;
+use crate::remote::Remote;
+use crate::pictures::OpenPicture;
+use crate::setup::Setup;
+use crate::tasks::View;
+use crate::theme::*;
+use crate::{ClosePicture, FindInChat, NewRoom, NewStream, NextRoom, OpenPalette, OpenRoom, OpenSettings, OpenShortcuts, PreviousRoom, QuoteSelection, SaveFile, ToggleInspector, ToggleSidebar};
+use agent_room_core::model::{AppSettings, CostSummary, PlanSource, ProviderId, Room};
+use agent_room_agents::CliStatus;
+use agent_room_agents::release::{AppUpdate, AppUpdates};
+use agent_room_agents::updates::{CliUpdate, Updater};
+use agent_room_core::store::Claim;
+use agent_room_core::work::LiveWork;
+use agent_room_engine::editors::find_editors;
+use agent_room_engine::notify::Alerts;
+use agent_room_engine::pcs::{Pc, Pcs};
+use agent_room_engine::phones::{Phones, Status};
+use agent_room_engine::{Brain, Engine};
+use gpui_kit::base::FocusTrapElement;
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::message_scroller::MessageScrollerState;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// How long the agents get to end when the window closes. What they did is saved before that.
+const ENDING: Duration = Duration::from_secs(4);
+
+/// What is open over the window, besides the settings and the workstream setup.
+pub enum Dialog {
+    Palette(Palette),
+    Shortcuts,
+    Guide,
+    Archive(Archive),
+    File(OpenFile),
+    /// Asks before a room is archived while its agents work.
+    PutAway,
+}
+
+/// Where the keys go while something covers the window. Tab stays inside each of them.
+pub struct Layers {
+    pub setup: FocusHandle,
+    pub prefs: FocusHandle,
+    pub dialog: FocusHandle,
+    pub leaving: FocusHandle,
+}
+
+pub struct RoomWindow {
+    folder: PathBuf,
+    brain: Arc<dyn Brain>,
+    /// Runs the rooms. Missing until the folder is open.
+    pub engine: Option<Arc<Engine>>,
+    pub claim: Option<Claim>,
+    /// Rooms can be tens of megabytes, so they are shared and only copied when they change.
+    pub rooms: Vec<Arc<Room>>,
+    pub settings: Rc<AppSettings>,
+    /// The settings without agents that can't work now. Missing while the app looks for them.
+    pub team: Option<Rc<AppSettings>>,
+    pub costs: Rc<CostSummary>,
+    /// Why no room can be shown.
+    problem: Option<String>,
+    pub notice: Option<String>,
+    /// Some rooms could not be read, so their backups are offered beside the notice.
+    pub damaged: bool,
+    /// Said for a moment, and which one it was.
+    toast: Option<(u64, String)>,
+    toasts: u64,
+    pub open: usize,
+    pub sidebar: bool,
+    pub panel: Option<Panel>,
+    pub menu: Option<Menu>,
+    pub setup: Option<Setup>,
+    pub prefs: Option<Prefs>,
+    pub dialog: Option<Dialog>,
+    /// The agents' programs on this computer, and their versions.
+    pub clis: Vec<CliStatus>,
+    pub updater: Option<Arc<Updater>>,
+    pub updates: Vec<CliUpdate>,
+    pub app_updates: Option<Arc<AppUpdates>>,
+    pub update: AppUpdate,
+    /// Lets the user's phone and other PCs follow this one, and how that stands.
+    pub phones: Option<Arc<Phones>>,
+    pub access: Option<Status>,
+    /// The user's other PCs, and the room of one that is open instead of a room here.
+    pub pcs: Option<Arc<Pcs>>,
+    pub others: Vec<Pc>,
+    pub remote: Option<Remote>,
+    pub alerts: Alerts,
+    pub alert_saves: Arc<Mutex<()>>,
+    /// Asks before closing while agents work.
+    leaving: bool,
+    pub live: Live,
+    /// Replies being written now, and those whose plan shows under the conversation instead.
+    pub working: BTreeSet<String>,
+    pub docked: BTreeSet<String>,
+    pub threads: Vec<JoinHandle<()>>,
+    pub queue_saves: u64,
+    pub latest_save: Arc<Mutex<u64>>,
+    /// The turn of the working rings.
+    pub beat: usize,
+    pub ticking: bool,
+    /// The command being asked about, and since when. A click meant for something else must not approve it.
+    pub asked: Option<(String, Instant)>,
+    pub drafts: HashMap<String, Draft>,
+    pub writing: Writing,
+    /// Parts that were opened or closed by hand, by a name that is unique to each.
+    flipped: HashSet<String>,
+    /// The one answer shown large, for each message with several.
+    pub focused: HashMap<String, ProviderId>,
+    /// Answers too long for their card.
+    pub tall: HashSet<String>,
+    /// What was copied last, and whether that worked.
+    pub copied: Option<String>,
+    pub view: View,
+    pub task: Option<String>,
+    pub picture: Option<OpenPicture>,
+    /// The project's files in the side bar, and the fields of the side panel.
+    pub browse: Browse,
+    pub fields: Fields,
+    /// Looking for words in the conversation.
+    pub find: Option<Find>,
+    /// Text that was just selected in the conversation, and where the pointer was.
+    pub selection: Option<(Point<Pixels>, String)>,
+    pub editors: Vec<agent_room_engine::editors::Editor>,
+    pub search: Entity<InputState>,
+    pub scroller: Entity<MessageScrollerState>,
+    /// The messages the list knows, in order.
+    pub listed: Vec<String>,
+    pub diffs: HashMap<String, Rc<Vec<SharedString>>>,
+    answers: HashMap<String, (String, SharedString)>,
+    pub focus: FocusHandle,
+    pub layers: Layers,
+    /// The keys went to something that isn't there any more, and it is being put right.
+    lost: bool,
+}
+
+impl RoomWindow {
+    pub fn new(folder: PathBuf, brain: Arc<dyn Brain>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks"));
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify() }).detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| view.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+        let mut this = Self {
+            folder,
+            brain,
+            engine: None,
+            claim: None,
+            rooms: vec![],
+            settings: Rc::default(),
+            team: None,
+            costs: Rc::default(),
+            problem: None,
+            notice: None,
+            damaged: false,
+            toast: None,
+            toasts: 0,
+            open: 0,
+            sidebar: true,
+            panel: None,
+            menu: None,
+            setup: None,
+            prefs: None,
+            dialog: None,
+            clis: vec![],
+            updater: None,
+            updates: vec![],
+            app_updates: None,
+            update: AppUpdate::default(),
+            phones: None,
+            access: None,
+            pcs: None,
+            others: vec![],
+            remote: None,
+            alerts: Alerts::default(),
+            alert_saves: Arc::default(),
+            leaving: false,
+            live: Live::default(),
+            working: BTreeSet::new(),
+            docked: BTreeSet::new(),
+            threads: vec![],
+            queue_saves: 0,
+            latest_save: Arc::default(),
+            beat: 0,
+            ticking: false,
+            asked: None,
+            drafts: HashMap::new(),
+            writing: Writing::new(window, cx),
+            flipped: HashSet::new(),
+            focused: HashMap::new(),
+            tall: HashSet::new(),
+            copied: None,
+            view: View::List,
+            task: None,
+            picture: None,
+            browse: Browse::new(window, cx),
+            fields: Fields::new(window, cx),
+            find: None,
+            selection: None,
+            editors: vec![],
+            search,
+            scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            listed: vec![],
+            diffs: HashMap::new(),
+            answers: HashMap::new(),
+            focus,
+            layers: Layers { setup: cx.focus_handle(), prefs: cx.focus_handle(), dialog: cx.focus_handle(), leaving: cx.focus_handle() },
+            lost: false,
+        };
+        this.load(window, cx);
+        this
+    }
+
+    /// Opens the folder beside the window, and follows what happens in it from then on.
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.problem = None;
+        let (folder, brain) = (self.folder.clone(), self.brain.clone());
+        let key = keychain_key(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let key = key.await;
+            let events = match cx.background_executor().spawn(async move { open(&folder, brain, key) }).await {
+                Ok(opened) => {
+                    let events = opened.events.clone();
+                    if this.update_in(cx, |this, window, cx| this.opened(opened, window, cx)).is_err() {
+                        return;
+                    }
+                    events
+                }
+                Err(problem) => {
+                    this.update(cx, |this, cx| {
+                        this.problem = Some(problem);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            while let Ok(first) = events.recv().await {
+                let mut heard = vec![first];
+                while let Ok(next) = events.try_recv() {
+                    heard.push(next);
+                }
+                if this.update_in(cx, |this, window, cx| this.hear(heard, window, cx)).is_err() {
+                    return;
+                }
+                // An agent can write faster than anyone reads. What comes meanwhile shows at the next look.
+                cx.background_executor().timer(Duration::from_millis(33)).await;
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn opened(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        // Work from before ended when the app closed, so its waiting messages wait until the user goes on.
+        self.live = Live { paused: opened.queues.keys().cloned().collect(), queues: opened.queues, ..Default::default() };
+        (self.engine, self.claim, self.rooms) = (Some(opened.engine), Some(opened.claim), opened.rooms);
+        (self.settings, self.costs, self.notice) = (opened.settings.into(), opened.costs.into(), opened.notice);
+        self.damaged = opened.damaged;
+        self.show(0, window, cx);
+        self.look_for_agents(window, cx);
+        self.follow_news(opened.heard, window, cx);
+    }
+
+    /// Finds out which agents can work now. The first look takes a moment, because it asks each program.
+    pub fn look_for_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.work(window, cx, |engine| Ok((engine.brain().detect(&engine.store.settings()), engine.settings(), find_editors())), |this, (found, team, editors), window, cx| {
+            this.editors = editors;
+            this.team = Some(team.into());
+            this.clis = found;
+            this.send_waiting(window, cx);
+            cx.notify();
+        });
+    }
+
+    /// Whether the window can close now. Agents at work are stopped first, after asking.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(engine) = self.engine.clone() else { return true };
+        if !self.leaving && !engine.running().is_empty() {
+            self.leaving = true;
+            // What is typed now must not reach the message box behind the question.
+            self.layers.leaving.focus(window, cx);
+            cx.notify();
+            return false;
+        }
+        if let Some(app) = &self.app_updates {
+            app.stop();
+        }
+        if let Some(phones) = &self.phones {
+            phones.close();
+        }
+        if let Some(pcs) = &self.pcs {
+            pcs.close();
+        }
+        engine.stop_all();
+        let until = Instant::now() + ENDING;
+        // A phone may have started a run too.
+        while (self.threads.iter().any(|run| !run.is_finished()) || !engine.running().is_empty()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
+    /// Closes the question about closing, and gives the keys back to what is under it.
+    fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leaving = false;
+        if self.free() { self.focus_prompt(window, cx) } else { self.top().clone().focus(window, cx) }
+        cx.notify();
+    }
+
+    /// What has the keys when nothing in it does: the layer on top, or the window itself.
+    fn top(&self) -> &FocusHandle {
+        if self.leaving {
+            &self.layers.leaving
+        } else if self.dialog.is_some() {
+            &self.layers.dialog
+        } else if self.prefs.is_some() {
+            &self.layers.prefs
+        } else if self.setup.is_some() {
+            &self.layers.setup
+        } else {
+            &self.focus
+        }
+    }
+
+    /// No dialog is open, so the keys for rooms work.
+    pub fn free(&self) -> bool {
+        self.setup.is_none() && self.prefs.is_none() && self.dialog.is_none() && !self.leaving
+    }
+
+    /// Opens a room at its latest message.
+    pub fn show(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.rooms.get(at).cloned() else { return };
+        self.keep_fields(window, cx);
+        self.put_away_draft(cx);
+        self.put_away_remote(cx);
+        self.close_remote();
+        self.open = at;
+        self.find = None;
+        self.selection = None;
+        self.browse.renaming = None;
+        self.task = None;
+        self.picture = None;
+        self.menu = None;
+        self.forget_drawn();
+        self.look_at_files(window, cx);
+        // Only workstreams have a list of tasks.
+        if self.panel == Some(Panel::Tasks) && room.board().is_none() {
+            self.panel = None;
+        }
+        self.scroller = cx.new(|cx| MessageScrollerState::new(room.messages.len(), cx));
+        self.listed = room.messages.iter().map(|m| m.id.clone()).collect();
+        cx.observe(&self.scroller, |_, _, cx| cx.notify()).detach();
+        self.take_out_draft(window, cx);
+        self.focus_prompt(window, cx);
+        cx.notify();
+    }
+
+    /// Another conversation shows from now on.
+    pub fn forget_drawn(&mut self) {
+        self.diffs.clear();
+        self.answers.clear();
+    }
+
+    /// Phones and other PCs list the rooms too, and no event says that one was made, turned into a workstream or put away.
+    pub fn rooms_changed(&self, room: &str) {
+        if let Some(phones) = &self.phones {
+            phones.rooms_changed(room);
+        }
+    }
+
+    /// Adds a room that was just made and opens it.
+    pub fn add_room(&mut self, room: Arc<Room>, window: &mut Window, cx: &mut Context<Self>) {
+        self.rooms_changed(&room.id);
+        self.rooms.insert(0, room);
+        // The room that is open now is one place further.
+        self.open += 1;
+        self.show(0, window, cx);
+    }
+
+    pub fn new_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let room = self.room();
+        let (folder, locked) = (room.workspace_path.clone(), room.read_only_workspace);
+        let name = format!("Room {}", self.rooms.len() + 1);
+        self.dialog = None;
+        self.work(window, cx, move |engine| Ok(engine.store.create_room(&name, folder, locked)?), Self::add_room);
+    }
+
+    pub fn room(&self) -> Arc<Room> {
+        self.rooms[self.open].clone()
+    }
+
+    pub fn flipped(&self, key: &str) -> bool {
+        self.flipped.contains(key)
+    }
+
+    /// Opens or closes a part when it is clicked.
+    pub fn flip(&self, key: String, cx: &Context<Self>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _, _, cx| {
+            if !this.flipped.remove(&key) {
+                this.flipped.insert(key.clone());
+            }
+            cx.notify();
+        })
+    }
+
+    /// Tells something in the bar over the conversation, where it stays.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice = Some(text);
+        cx.notify();
+    }
+
+    /// Tells something in the corner for a moment.
+    pub fn tell(&mut self, text: String, cx: &mut Context<Self>) {
+        self.toasts += 1;
+        let this_one = self.toasts;
+        // Longer words stay longer.
+        let time = Duration::from_millis(5200 + 45 * text.chars().count().min(200) as u64);
+        self.toast = Some((this_one, text));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(time).await;
+            this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|(id, _)| *id == this_one) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn set_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
+        self.panel = panel;
+        cx.notify();
+    }
+
+    /// An answer's text, ready to draw. It is prepared once for each version of it, because a conversation is drawn
+    /// many times.
+    pub fn answer_text(&mut self, id: &str, text: &str) -> SharedString {
+        if let Some((source, prepared)) = self.answers.get(id)
+            && source == text
+        {
+            return prepared.clone();
+        }
+        let prepared: SharedString = crate::text::prepared(text).into();
+        self.answers.insert(id.to_owned(), (text.to_owned(), prepared.clone()));
+        prepared
+    }
+
+    /// A small button that copies a text and shows for a moment that it did.
+    pub fn copy_button(&self, id: String, label: &str, text: &str, cx: &Context<Self>) -> Stateful<Div> {
+        let copied = self.copied.as_ref() == Some(&id);
+        let (key, text) = (id.clone(), text.to_owned());
+        small_button(id, if copied { glyph::CHECK } else { glyph::COPY }, 14.0, if copied { "Copied" } else { label }).on_click(cx.listener(move |this, _, _, cx| this.copy(key.clone(), &text, cx)))
+    }
+
+    /// Copies a text. The button with this key shows for a moment that it did.
+    pub fn copy(&mut self, key: String, text: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        self.copied = Some(key);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1800)).await;
+            this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Escape closes what is on top. With nothing open it stops the work, like the button beside the message box.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let room = self.shown().id.clone();
+        if self.leaving {
+            self.stay(window, cx);
+        } else if self.menu.is_some() {
+            self.show_menu(None, cx);
+        } else if self.picture.is_some() {
+            self.picture = None;
+        } else if self.dialog.is_some() {
+            self.close_dialog(window, cx);
+        } else if self.setup.is_some() {
+            self.setup = None;
+            self.focus_prompt(window, cx);
+        } else if self.prefs.is_some() {
+            self.close_settings(window, cx);
+        } else if self.browse.renaming.is_some() {
+            self.renamed(false, window, cx);
+        } else if self.find.as_ref().is_some_and(|find| find.is_focused(window, cx) || !self.live.busy(&room)) {
+            self.close_find(window, cx);
+        } else if self.live.busy(&room) && self.focus.is_focused(window) {
+            self.stop(&room, window, cx);
+        } else {
+            return cx.propagate();
+        }
+        cx.notify();
+    }
+
+    fn startup(&self, cx: &Context<Self>) -> AnyElement {
+        let words = self.problem.clone().unwrap_or_else(|| "Opening your rooms…".into());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(16.))
+            .p(px(32.))
+            .text_color(c(SOFT))
+            .child(logo(25.0))
+            .child(div().text_size(px(16.)).child("AI Agent Room"))
+            .child(div().max_w(px(560.)).text_center().line_height(px(21.)).child(words))
+            .when(self.problem.is_some(), |this| this.child(button("try-again", "Try again", true).child("Try again").on_click(cx.listener(|this, _, window, cx| this.load(window, cx)))))
+            .into_any_element()
+    }
+
+    fn notice(&self, text: String, cx: &Context<Self>) -> Div {
+        notice_bar(glyph::CIRCLE_ALERT, ASK)
+            .child(div().flex_1().min_w_0().child(text))
+            .when(self.damaged, |this| this.child(small("restore-backup", "Restore backup", false).child("Restore backup").on_click(cx.listener(|this, _, window, cx| this.recover(window, cx)))))
+            .child(icon_button("dismiss", glyph::X, "Dismiss").on_click(cx.listener(|this, _, _, cx| {
+                (this.notice, this.damaged) = (None, false);
+                cx.notify();
+            })))
+    }
+
+    /// Says where a room came from, until something is said in it.
+    fn origin(&self, room: &Room, cx: &Context<Self>) -> Option<Div> {
+        let key = format!("origin:{}", room.id);
+        let new = |count: f64| room.messages.len() as f64 == count && !self.flipped(&key);
+        let (glyph, text) = if let Some(from) = room.forked_from.as_ref().filter(|from| new(*from.message_count)) {
+            (glyph::GIT_FORK, format!("Forked from {}. {}", from.name, if room.workspace_path.is_some() { "Both rooms work in the same project folder, so applied changes show up in both." } else { "The original room is unchanged." }))
+        } else {
+            let from = room.imported_from.as_ref().filter(|from| new(*from.message_count))?;
+            let left_out = if *from.skipped > 0.0 { " Tool calls, tool output and agent instructions were left out." } else { "" };
+            let project = if room.workspace_path.is_some() { " Project files are locked. Allow changes when you want agents to edit them." } else if from.folder.is_some() { " Its project folder was not found, so no project is open." } else { "" };
+            (glyph::IMPORT, format!("Imported from {}.{left_out}{project}", if from.source == PlanSource::Claude { "Claude Code" } else { "Codex" }))
+        };
+        Some(notice_bar(glyph, MUTED).child(div().flex_1().min_w_0().child(text)).child(icon_button("dismiss-origin", glyph::X, "Dismiss").on_click(self.flip(key, cx))))
+    }
+
+    /// The rooms in the order of the side bar: rooms first, then workstreams.
+    pub fn order(&self) -> Vec<usize> {
+        let (streams, rooms): (Vec<usize>, Vec<usize>) = (0..self.rooms.len()).partition(|at| self.rooms[*at].is_workstream());
+        [rooms, streams].concat()
+    }
+
+    /// Opens the room before or after this one in the side bar.
+    fn step(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.order();
+        let at = order.iter().position(|at| *at == self.open).unwrap_or(0);
+        self.show(order[(at + if on { 1 } else { order.len() - 1 }) % order.len()], window, cx);
+    }
+
+    pub fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        (self.menu, self.picture) = (None, None);
+        self.dialog = Some(dialog);
+        self.layers.dialog.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the dialog. A file with changes that aren't saved asks first.
+    pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::File(file)) = &mut self.dialog
+            && file.asks_first(cx)
+        {
+            return cx.notify();
+        }
+        self.dialog = None;
+        self.focus_prompt(window, cx);
+        cx.notify();
+    }
+
+    fn render_dialog(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let dialog = self.dialog.as_ref()?;
+        let card = match dialog {
+            Dialog::Palette(palette) => self.render_palette(palette, window, cx),
+            Dialog::Shortcuts => self.render_shortcuts(cx),
+            Dialog::Guide => self.render_guide(window, cx),
+            Dialog::Archive(archive) => self.render_archive(archive, window, cx),
+            Dialog::File(file) => self.render_file(file, window, cx),
+            Dialog::PutAway => self.put_away_question(cx),
+        };
+        let top = matches!(dialog, Dialog::Palette(_));
+        // A click beside the card closes it. A file with changes asks first.
+        Some(
+            backdrop("dialog", &self.layers.dialog)
+                .when(top, |this| this.items_start().pt(relative(0.07)))
+                .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
+                .child(div().id("dialog-card").flex().justify_center().max_w_full().occlude().on_click(|_, _, cx| cx.stop_propagation()).child(card))
+                .into_any_element(),
+        )
+    }
+
+    pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        let first = if self.room().board().is_some() { Panel::Tasks } else { Panel::Memory };
+        self.set_panel(if self.panel.is_some() { None } else { Some(first) }, cx);
+    }
+
+    fn toast(&self, text: String, cx: &Context<Self>) -> Stateful<Div> {
+        pressable("toast", text.clone())
+            .role(Role::Status)
+            .absolute()
+            .right(px(20.))
+            .bottom(px(22.))
+            .max_w(px(420.))
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .px(px(14.))
+            .py(px(12.))
+            .border_1()
+            .border_color(c(EDGE_STRONG))
+            .rounded(px(10.))
+            .bg(c(RAISED))
+            .shadow_lg()
+            .text_size(px(13.5))
+            .line_height(px(20.))
+            .child(icon(glyph::CIRCLE_ALERT, 17.0, MUTED))
+            .child(div().flex_1().min_w_0().child(text))
+            .child(icon(glyph::X, 15.0, MUTED))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toast = None;
+                cx.notify();
+            }))
+    }
+
+    /// Asks before closing the window while agents work.
+    fn leaving(&self, cx: &Context<Self>) -> impl IntoElement {
+        let at_work: Vec<_> = self.rooms.iter().filter(|r| self.live.busy(&r.id)).map(|r| r.name.as_str()).collect();
+        let card = question("Agents are still working", format!("Closing stops the work in {}. What they did so far is saved, and you can continue later.", at_work.join(", ")))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .mt(px(20.))
+                    .child(button("keep-working", "Keep working", false).child("Keep working").on_click(cx.listener(|this, _, window, cx| this.stay(window, cx))))
+                    .child(button("stop-and-close", "Stop and close", true).child("Stop and close").on_click(cx.listener(|this, _, window, cx| {
+                        if this.may_close(window, cx) {
+                            window.remove_window();
+                        }
+                    }))),
+            );
+        backdrop("leaving", &self.layers.leaving).child(card)
+    }
+}
+
+impl RoomWindow {
+    /// A button that goes away when it is clicked takes the keys with it. The window gets them back, or Escape and the
+    /// other shortcuts would do nothing.
+    fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lost || self.top().contains_focused(window, cx) {
+            return;
+        }
+        self.lost = true;
+        // Something that was just opened has the keys but wasn't drawn yet, so this looks again after that.
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |this, window, cx| {
+                this.lost = false;
+                if !this.top().contains_focused(window, cx) {
+                    this.top().clone().focus(window, cx);
+                }
+            });
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// The replies at work whose plan shows under the conversation instead.
+    pub fn with_plan(room: &Room, working: &BTreeSet<String>, lines: &[LiveWork]) -> BTreeSet<String> {
+        let has_plan = |id: &String| room.messages.iter().rev().find(|m| m.id == *id).is_some_and(|m| !m.is_group() && m.plans().iter().any(|p| !p.steps.is_empty()));
+        if lines.is_empty() { BTreeSet::new() } else { working.iter().filter(|id| has_plan(id)).cloned().collect() }
+    }
+
+    fn render_room(&mut self, room: &Arc<Room>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let empty = room.messages.is_empty();
+        self.working = self.live.writing(room);
+        let lines = self.live.work(room);
+        self.docked = Self::with_plan(room, &self.working, &lines);
+        let above = self.render_above(room, &lines, cx);
+        let docked = above.is_some();
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.render_header(room, cx))
+            .when(room.workstream.as_ref().is_some_and(|s| !s.goal.is_empty()) && self.panel.is_none(), |this| this.child(self.render_goal(room, window, cx)))
+            .children(self.origin(room, cx))
+            .when_some(self.notice.clone(), |this, text| this.child(self.notice(text, cx)))
+            .when(!empty, |this| this.child(self.render_timeline(room, window, cx)))
+            .children(above)
+            .child(self.render_composer(room, empty, docked, window, cx))
+    }
+}
+
+impl Render for RoomWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_keys(window, cx);
+        let font = cx.theme().font_family.clone();
+        let shell = div()
+            .id("shell")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .overflow_hidden()
+            .bg(c(CANVAS))
+            .text_color(c(TEXT))
+            .text_size(px(14.))
+            .font_family(font);
+        if self.rooms.is_empty() || self.problem.is_some() {
+            return shell.child(self.startup(cx));
+        }
+        let shell = shell
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.sidebar = !this.sidebar;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NewRoom, window, cx| if this.free() { this.new_room(window, cx) }))
+            .on_action(cx.listener(|this, room: &OpenRoom, window, cx| if this.free() && let Some(at) = this.order().get(room.0) { this.show(*at, window, cx) }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| if this.setup.is_none() && this.dialog.is_none() && !this.leaving { this.open_settings(Page::Agents, window, cx) }))
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| if matches!(this.dialog, Some(Dialog::Palette(_))) { this.close_dialog(window, cx) } else if this.free() { this.open_palette(window, cx) }))
+            .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| if this.free() { this.open_dialog(Dialog::Shortcuts, window, cx) }))
+            .on_action(cx.listener(|this, _: &NewStream, window, cx| if this.free() { this.new_stream(window, cx) }))
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| if this.free() { this.open_find(window, cx) }))
+            .on_action(cx.listener(|this, _: &QuoteSelection, window, cx| if this.free() && this.remote.is_none() { this.quote_selection(window, cx) }))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| if this.free() && this.remote.is_none() { this.toggle_inspector(cx) }))
+            .on_action(cx.listener(|this, _: &PreviousRoom, window, cx| if this.free() { this.step(false, window, cx) }))
+            .on_action(cx.listener(|this, _: &NextRoom, window, cx| if this.free() { this.step(true, window, cx) }))
+            .on_action(cx.listener(|this, _: &SaveFile, window, cx| this.save_open_file(window, cx)))
+            .on_action(cx.listener(|this, _: &ClosePicture, window, cx| this.escape(window, cx)));
+        let room = self.room();
+        let away = self.remote.is_some();
+        let main = if away { self.render_remote(window, cx) } else { self.render_room(&room, window, cx) };
+        shell
+            .when(self.sidebar, |this| this.child(self.render_sidebar(&room, cx)))
+            .child(main)
+            .when_some(self.panel.filter(|_| !away), |this, panel| this.child(self.render_panel(panel, &room, window, cx)))
+            .when(self.setup.is_some(), |this| this.child(self.render_setup(window, cx)))
+            .when(self.prefs.is_some(), |this| this.child(self.render_settings(window, cx)))
+            .children(self.selection.as_ref().filter(|_| self.free()).map(|(at, _)| self.render_selection(*at, window, cx)))
+            .children(self.render_dialog(window, cx))
+            .children(self.picture.as_ref().map(|picture| self.render_picture(picture, window, cx)))
+            .when(self.leaving, |this| this.child(self.leaving(cx)))
+            .when_some(self.toast.clone(), |this, (_, text)| this.child(self.toast(text, cx)))
+    }
+}
+
+/// A line over the conversation.
+pub fn notice_bar(glyph: Glyph, color: u32) -> Div {
+    div().flex().items_center().gap(px(11.)).flex_none().min_h(px(44.)).py(px(6.)).pl(px(24.)).pr(px(14.)).border_b_1().border_color(c(LINE)).bg(c(CARD)).text_color(c(SOFT)).text_size(px(13.5)).child(icon(glyph, 17.0, color))
+}
+
+/// Covers the window behind a dialog.
+pub fn backdrop(id: &'static str, keys: &FocusHandle) -> impl IntoElement + ParentElement + Styled + StatefulInteractiveElement + FluentBuilder + use<> {
+    div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x08080ac2)).focus_trap(id, keys)
+}
+
+/// A card that asks something. Its buttons are added below the words.
+pub fn question(title: &'static str, words: String) -> Div {
+    div()
+        .w(px(440.))
+        .p(px(22.))
+        .border_1()
+        .border_color(c(EDGE_STRONG))
+        .rounded(px(14.))
+        .bg(c(CARD))
+        .shadow_lg()
+        .child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title))
+        .child(div().mt(px(8.)).text_size(px(14.)).line_height(px(21.)).text_color(c(MUTED)).child(words))
+}
+
+/// Something that can be clicked, or reached with Tab and pressed.
+pub fn pressable(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    named(div().id(id).role(Role::Button).aria_label(label.clone()).tab_index(0).cursor_pointer(), &label)
+}
+
+/// Lets a test find this by its name.
+#[cfg(feature = "driver")]
+pub fn named(this: Stateful<Div>, label: &SharedString) -> Stateful<Div> {
+    use gpui_kit::TestSupportExt;
+    this.relative().child(div().id("named").absolute().inset_0().role(Role::Button).aria_label(label.clone()).test_support())
+}
+
+#[cfg(not(feature = "driver"))]
+pub fn named(this: Stateful<Div>, _: &SharedString) -> Stateful<Div> {
+    this
+}
+
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+}
+
+pub fn icon_button(id: impl Into<ElementId>, glyph: Glyph, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    pressable(id, label.clone()).group("icon-button").size(px(32.)).flex_none().flex().items_center().justify_center().rounded(px(7.)).hover(|s| s.bg(c(HOVER))).tooltip(tip(label)).child(icon(glyph, 17.0, MUTED).group_hover("icon-button", |s| s.text_color(c(TEXT))))
+}
+
+pub fn small_button(id: impl Into<ElementId>, glyph: Glyph, size: f32, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    pressable(id, label.clone()).size(px(27.)).flex_none().flex().items_center().justify_center().rounded(px(6.)).hover(|s| s.bg(c(HOVER))).tooltip(tip(label)).child(icon(glyph, size, MUTED))
+}
+
+/// A heading, small and grey, over a part of a panel.
+pub fn heading(text: impl Into<SharedString>) -> Div {
+    div().flex().items_baseline().gap(px(9.)).mb(px(4.)).text_size(px(13.5)).text_color(c(MUTED)).child(text.into())
+}
+
+pub fn mono(cx: &App) -> SharedString {
+    cx.theme().mono_font_family.clone()
+}

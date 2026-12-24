@@ -1,0 +1,151 @@
+name: Rust app
+
+# Builds the installers of the native Rust app for Windows, macOS and Linux, starts each one once, and keeps the files with
+# this run. Start it by hand. Give a tag to also add the files to that release; a release that doesn't exist yet is made as a
+# draft, which only shows to others when you publish it.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release to add the installers to, such as v2.0.0. Leave it empty to only build and check.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-app-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: '12.0'
+
+defaults:
+  run:
+    shell: bash
+    working-directory: rust
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # The app compares its own version with the release's, so they have to be the same.
+          if [ -n "$TAG" ] && [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG, but rust/Cargo.toml says $version."
+            exit 1
+          fi
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Get what the window needs
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config cmake clang libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
+      - run: cargo test --locked --workspace
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          # An Intel Mac builds both the Apple silicon and the Intel app. Apple silicon runners are often busy.
+          - { name: macOS, os: macos-15-intel }
+          - { name: Linux, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && mkdir -p release
+
+      - name: Build and package
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked --release -p agent-room-desktop
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$iscc" ] || choco install innosetup --yes --no-progress
+          MSYS_NO_PATHCONV=1 "$iscc" "/DVersion=$VERSION" package/windows.iss
+          cp target/release/agent-room-desktop.exe "release/AI-Agent-Room-Rust-$VERSION-windows-x64.exe"
+      - name: Install it and start it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Resolve-Path "release/AI-Agent-Room-Rust-$env:VERSION-windows-x64-setup.exe"
+          $done = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -Wait -PassThru
+          if ($done.ExitCode -ne 0) { throw "The installer ended with $($done.ExitCode)" }
+          node ../.github/scripts/rust-smoke-test.mjs "$env:LOCALAPPDATA\Programs\AI Agent Room Rust\AI Agent Room.exe"
+
+      - name: Build and package
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --locked --release -p agent-room-desktop --target "$target"; done
+          bash package/macos.sh "$VERSION" arm64
+          bash package/macos.sh "$VERSION" x64
+      - name: Start it
+        if: runner.os == 'macOS'
+        run: node ../.github/scripts/rust-smoke-test.mjs "release/macos-x64/AI Agent Room Rust.app/Contents/MacOS/ai-agent-room"
+
+      - name: Build and package
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y pkg-config cmake clang dpkg-dev libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
+          cargo build --locked --release -p agent-room-desktop
+          bash package/linux.sh "$VERSION"
+      - name: Install it and start it
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb mesa-vulkan-drivers "./release/AI-Agent-Room-Rust-$VERSION-linux-x64.deb"
+          xvfb-run -a node ../.github/scripts/rust-smoke-test.mjs /usr/bin/ai-agent-room-rust
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-app-${{ matrix.name }}
+          path: rust/release/AI-Agent-Room-Rust-*
+          if-no-files-found: error
+
+  publish:
+    name: Add to the release
+    needs: [version, test, build]
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: rust/installers
+          pattern: rust-app-*
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          (cd installers && sha256sum AI-Agent-Room-Rust-* > SHA256SUMS-rust.txt && cat SHA256SUMS-rust.txt)
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AI Agent Room ${TAG#v}" --notes "The native Rust app."
+          gh release upload "$TAG" installers/* --clobber

@@ -1,0 +1,204 @@
+//! Stand-ins for the agents. They play their part without asking a real one, so the window can be tried and
+//! photographed. Only built with the `driver` feature, never into a release.
+
+use agent_room_agents::accounts::{Account, AgentModel, Limit, ModelList, SignIn, Usage};
+use agent_room_agents::sessions::Source;
+use agent_room_agents::updates::{Updater, World};
+use agent_room_agents::{AgentError, CliStatus, Event, PlanUpdate, Reply, Request, Role, TestResult, ToolCall};
+use agent_room_core::model::*;
+use agent_room_core::rooms::now_ms;
+use agent_room_engine::{Brain, TellUpdates};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct Played(Mutex<HashMap<String, usize>>);
+
+fn call(name: &str, arguments: Value) -> ToolCall {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    ToolCall { id: format!("c{}", NEXT.fetch_add(1, Ordering::Relaxed)), name: name.into(), arguments: arguments.as_object().cloned().unwrap_or_default(), ..Default::default() }
+}
+
+/// Writes an answer a few words at a time, as a real agent does.
+fn write(request: &Request, text: &str, calls: Vec<ToolCall>) -> Result<Reply, AgentError> {
+    request.watch.tell(Event::Writing);
+    let mut written = String::new();
+    for (n, word) in text.split_inclusive(' ').enumerate() {
+        written += word;
+        if n % 3 == 0 {
+            request.watch.tell(Event::Progress(written.clone()));
+            request.cancel.sleep(Duration::from_millis(45));
+        }
+        if request.cancel.is_set() {
+            return Err(AgentError::stopped());
+        }
+    }
+    Ok(Reply { text: text.into(), tool_calls: calls, input_tokens: 5200, output_tokens: 240, raw_model: request.model.clone(), ..Default::default() })
+}
+
+fn think(request: &Request, seconds: u64) -> Result<(), AgentError> {
+    request.cancel.sleep(Duration::from_secs(seconds));
+    if request.cancel.is_set() { Err(AgentError::stopped()) } else { Ok(()) }
+}
+
+fn plan(request: &Request, steps: &[(&str, PlanStatus)]) {
+    let steps = steps.iter().map(|(text, status)| PlanStep { text: (*text).into(), status: status.clone(), ..Default::default() }).collect();
+    request.watch.tell(Event::Plan(PlanUpdate { source: PlanSource::Claude, steps, done_only: false }));
+}
+
+/// The folder with the made-up programs and past conversations of the test, never the user's own.
+fn made_up() -> PathBuf {
+    std::env::var_os("ROOM_MADE_UP").map_or_else(|| r"C:\Made up".into(), PathBuf::from)
+}
+
+fn place(id: &ProviderId) -> Option<String> {
+    let name = match id {
+        ProviderId::Claude => "claude",
+        ProviderId::ChatGpt => "codex",
+        ProviderId::Gemini => "agy",
+        _ => return None,
+    };
+    Some(made_up().join("npm").join(format!("{name}.cmd")).display().to_string())
+}
+
+struct MadeUp;
+
+impl World for MadeUp {
+    fn home(&self) -> PathBuf {
+        made_up()
+    }
+
+    fn agent(&self, id: &ProviderId, _: Option<&str>) -> Option<PathBuf> {
+        place(id).map(PathBuf::from)
+    }
+
+    fn program(&self, name: &str) -> Option<PathBuf> {
+        Some(made_up().join("npm").join(format!("{name}.cmd")))
+    }
+
+    fn run(&self, program: &Path, args: &[&str], _: Duration, hear: &mut dyn FnMut(&str)) -> (Option<bool>, String) {
+        if args.first() == Some(&"root") {
+            return (Some(true), made_up().join("npm").join("node_modules").display().to_string());
+        }
+        if !args.contains(&"--version") {
+            hear("changed 3 packages in 2s\n");
+            std::thread::sleep(Duration::from_secs(2));
+            return (Some(true), "changed 3 packages in 2s\n".into());
+        }
+        (Some(true), if program.ends_with("codex.cmd") { "codex-cli 0.141.0" } else { "2.1.300" }.into())
+    }
+
+    fn latest(&self, package: &str) -> Result<String, String> {
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(if package.contains("codex") { "0.141.0" } else { "2.1.353" }.into())
+    }
+}
+
+impl Brain for Played {
+    fn detect(&self, _: &AppSettings) -> Vec<CliStatus> {
+        let found = |id: &ProviderId, version: &str| CliStatus { provider_id: id.clone(), supported: true, available: true, path: place(id), version: Some(version.into()), install_hint: String::new() };
+        vec![found(&ProviderId::Claude, "2.1.300"), found(&ProviderId::ChatGpt, "0.141.0"), found(&ProviderId::Gemini, "1.4.2")]
+    }
+
+    fn models(&self, _: &ProviderConfig, _: Option<&str>) -> Vec<String> {
+        std::thread::sleep(Duration::from_millis(600));
+        vec!["first-model".into(), "second-model".into()]
+    }
+
+    fn test(&self, config: &ProviderConfig, _: Option<String>) -> TestResult {
+        std::thread::sleep(Duration::from_secs(1));
+        let ok = config.id != ProviderId::OpenRouter;
+        TestResult { ok, took: Duration::from_millis(1042), message: if ok { "Connected successfully" } else { "OpenRouter needs an API key." }.into(), model: None }
+    }
+
+    fn account(&self, config: &ProviderConfig, with_usage: bool) -> Account {
+        std::thread::sleep(Duration::from_millis(500));
+        if config.id == ProviderId::Gemini {
+            return Account { state: SignIn::Out, detail: "Nobody is signed in.".into(), sign_in: Some("agy"), ..Default::default() };
+        }
+        let limit = |label: &str, used: f64, hours: f64| Limit { label: label.into(), used: Some(used), resets_at: Some(now_ms() + hours * 3_600_000.0), ..Default::default() };
+        let usage = Usage { source: "Made-up answer".into(), checked_at: now_ms(), limits: vec![limit("5-hour limit", 34.0, 2.3), limit("Weekly limit", 83.0, 71.0), limit("Weekly limit for the largest model", 97.0, 71.0)], ..Default::default() };
+        Account { state: SignIn::In, identity: Some("someone@example.com".into()), method: Some("Subscription".into()), plan: Some("Max".into()), usage: with_usage.then_some(usage), ..Default::default() }
+    }
+
+    fn own_models(&self, _: &ProviderConfig, _: Option<&str>) -> ModelList {
+        std::thread::sleep(Duration::from_millis(400));
+        let model = |id: &str, name: &str, hidden| AgentModel { id: id.into(), name: Some(name.into()), description: Some("For everyday work".into()), hidden, efforts: vec!["low".into(), "medium".into(), "high".into()], context: Some(200_000.0) };
+        ModelList { checked_at: now_ms(), source: "Made-up answer".into(), from_agent: true, models: vec![model("opus", "Opus", false), model("sonnet", "Sonnet", false), model("old-one", "Old one", true)], ..Default::default() }
+    }
+
+    fn updater(&self, tell: TellUpdates) -> Option<Arc<Updater>> {
+        Some(Updater::with(MadeUp, Default::default(), tell))
+    }
+
+    fn sessions(&self, source: Source) -> PathBuf {
+        made_up().join(source.as_str())
+    }
+
+    fn complete(&self, request: &Request) -> Result<Reply, AgentError> {
+        use PlanStatus::{Completed, InProgress, Pending};
+        let system = &request.system_prompt;
+        let part = if system.contains("You are the ORCHESTRATOR") { "orchestrator" } else if system.starts_with("Distill") { "summary" } else if system.contains("in a side chat") { "side" } else if system.starts_with("You review the work") { "reviewer" } else if system.starts_with("You plan one task") { "planner" } else { request.provider.as_str() }.to_owned();
+        let asked = request.messages.iter().rev().find(|m| m.role == Role::User && !m.note).map(|m| m.content.clone()).unwrap_or_default();
+        let round = {
+            let mut rounds = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let round = rounds.entry(part.clone()).or_default();
+            *round = if request.messages.iter().any(|m| m.role == Role::Assistant) { *round + 1 } else { 1 };
+            // Started again with its tasks already planned, the orchestrator goes on with them.
+            if part == "orchestrator" && *round == 1 && system.contains("RULES THE APP KEEPS") && system.contains("TASK-1 [todo]") {
+                *round = 2;
+            }
+            *round
+        };
+        think(request, 1)?;
+        let shop = |name: &str| format!("export function {name}(items) {{\n  return items.reduce((sum, item) => sum + item.price * item.count, 0);\n}}\n");
+        let ruled = system.contains("RULES THE APP KEEPS");
+        match (part.as_str(), round) {
+            ("reviewer", _) if asked.contains("function sum(") && !asked.contains("function total(") => {
+                think(request, 2)?;
+                write(request, "VERDICT: CHANGES_REQUESTED\nAn empty cart still fails. Return 0 when there are no items.", vec![])
+            }
+            ("reviewer", _) => write(request, "VERDICT: APPROVED\nThe change is small, complete and covered.", vec![]),
+            ("planner", _) => write(request, "1. Change `total` in cart.js to count every item.\n2. Return 0 for an empty cart.\n3. Run the tests.", vec![]),
+            ("orchestrator", 1) if ruled => write(request, "I’ll settle the rounding first, then fix the cart and test it.", vec![call("add_tasks", json!({ "tasks": "Decide how to round\nFix the cart total | count every item | after: 1\nTest an empty cart | add a test | after: 2" }))]),
+            ("orchestrator", 2) if ruled => write(request, "This is a question, so I’ll ask everyone.", vec![call("run_task", json!({ "task": 1, "instructions": "Ask the Council: compare rounding each line with rounding once", "mode": "council" }))]),
+            ("orchestrator", 3) if ruled => write(request, "Rounding once is clear. Now the change, planned and reviewed.", vec![call("run_task", json!({ "task": 2, "instructions": "Fix the total", "mode": "pipeline", "agent": "claude" }))]),
+            ("orchestrator", 4) if ruled => write(request, "", vec![call("run_task", json!({ "task": 3, "instructions": "Add the test", "mode": "lead", "agent": "chatgpt" }))]),
+            ("summary", _) => write(request, "The team fixed the cart total and agreed to round once, at the end.", vec![]),
+            ("side", _) => {
+                think(request, 2)?;
+                write(request, "Two of the three tasks are done. **TASK-3** is left: it adds a test for an empty cart.", vec![])
+            }
+            ("orchestrator", 1) => write(request, "I’ll split this into three tasks and check each result.", vec![call("add_tasks", json!({ "tasks": "Fix the cart total\nRound prices once\nTest an empty cart" }))]),
+            ("orchestrator", 2) => write(request, "", vec![call("run_task", json!({ "task": 1, "instructions": "Fix the total", "agent": "claude" })), call("run_task", json!({ "task": 2, "instructions": "Round once", "agent": "chatgpt" }))]),
+            ("orchestrator", 3) => write(request, "Both results look right.", vec![call("update_task", json!({ "task": 1, "status": "done" })), call("update_task", json!({ "task": 2, "status": "done" })), call("run_task", json!({ "task": 3, "instructions": "Add the test", "agent": "claude" }))]),
+            ("orchestrator", 4) => write(request, "", vec![call("update_task", json!({ "task": 3, "status": "done" }))]),
+            ("orchestrator", _) => write(request, "The cart adds up, prices are rounded once, and an empty cart is tested.\n<<<RUN_ENDS: goal met>>>", vec![]),
+            _ if asked.contains("Council") || system.to_lowercase().contains("judge") => {
+                think(request, 2)?;
+                write(request, "Round once, when the total is shown. Rounding each line loses up to half a cent for every item, so a long cart ends up wrong.\n\n- Keep prices in cents\n- Round in one place\n- Test a cart with many small items", vec![])
+            }
+            (_, 1) => {
+                plan(request, &[("Read the cart code", InProgress), ("Fix the total", Pending), ("Run the tests", Pending)]);
+                write(request, "I’ll read the code first.", vec![call("read_file", json!({ "path": "cart.js" })), call("search_in_files", json!({ "query": "total" }))])
+            }
+            (_, 2) => {
+                plan(request, &[("Read the cart code", Completed), ("Fix the total", InProgress), ("Run the tests", Pending)]);
+                think(request, 2)?;
+                write(request, "The total ignores how many of each item there are.", vec![call("propose_file_edit", json!({ "path": format!("{part}-cart.js"), "new_content": shop(if asked.contains("automatic retry") || part == "chatgpt" { "total" } else { "sum" }), "explanation": "Count every item" }))])
+            }
+            (_, 3) => {
+                plan(request, &[("Read the cart code", Completed), ("Fix the total", Completed), ("Run the tests", InProgress)]);
+                write(request, "Now I’ll run the check.", vec![call("run_command", json!({ "command": "node --version" }))])
+            }
+            _ => {
+                plan(request, &[("Read the cart code", Completed), ("Fix the total", Completed), ("Run the tests", Completed)]);
+                write(request, "The cart total now counts every item. `cart.js` multiplied nothing before, so two of the same item cost the same as one.\n\nThe check passed.", vec![])
+            }
+        }
+    }
+}

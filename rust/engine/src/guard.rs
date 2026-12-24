@@ -1,0 +1,532 @@
+//! What the app makes sure of itself while an orchestrator works: that a task has evidence, that somebody else approved
+//! it, that nothing got worse, and that the user's limits hold. The rules are data, in `core::rules`.
+
+use crate::costs::round6;
+use crate::engine::command_label;
+use crate::lead::Place;
+use crate::router::{Prompt, Route, Seen, enabled};
+use crate::run::{Evidence, Live, Run, WorkLog, locked};
+use crate::stream::{Plan, TaskCopy, end_of, stream_of};
+use crate::team::pending;
+use crate::trouble::{Outcome, Trouble, fail};
+use agent_room_agents::Turn;
+use agent_room_core::catalog::short_label;
+use agent_room_core::changes::change_label;
+use agent_room_core::context::{js_len, js_start};
+use agent_room_core::model::*;
+use agent_room_core::rooms::now_ms;
+use agent_room_core::rules::*;
+use agent_room_core::workstream::task_name;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// What came of the review and the measurement after a task.
+#[derive(Default)]
+pub(crate) struct Accepted {
+    pub review: Option<DiffReview>,
+    pub proof: Vec<Proof>,
+    /// Why the work doesn't count, although its check passed.
+    pub held: Option<String>,
+    pub regression: bool,
+}
+
+/// A project measured once.
+pub(crate) struct Measured {
+    pub regression: bool,
+    pub words: String,
+}
+
+/// The messages an agent wrote about a task. Its plan is not an attempt.
+pub(crate) fn about_task(message: &RoomMessage, task_id: &str) -> bool {
+    message.workstream.as_ref().is_some_and(|w| w.by == StreamPart::Agent && w.task_id.as_deref() == Some(task_id))
+}
+
+fn duty(rules: Option<&StreamRules>, agent: &ProviderId) -> Duty {
+    rules.and_then(|r| r.duties.iter().find(|d| d.provider_id == *agent)).map(|d| d.duty.clone()).unwrap_or_default()
+}
+
+/// Agents that suit a kind of work, the best first. Someone with another duty still comes last, so work never stops.
+pub(crate) fn suited<'a>(rules: Option<&StreamRules>, agents: impl IntoIterator<Item = &'a AgentChoice>, wanted: &Duty) -> Vec<&'a AgentChoice> {
+    let mut list: Vec<&AgentChoice> = agents.into_iter().collect();
+    list.sort_by_key(|a| match duty(rules, &a.provider_id) {
+        d if d == *wanted => 0,
+        Duty::Any => 1,
+        _ => 2,
+    });
+    list
+}
+
+pub(crate) fn duty_words(rules: Option<&StreamRules>, agent: &ProviderId) -> &'static str {
+    match duty(rules, agent) {
+        Duty::Research => "research and planning",
+        Duty::Build => "changing the project",
+        Duty::Review => "reviewing the work of others",
+        _ => "",
+    }
+}
+
+/// What the orchestrator is told about the rules.
+pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
+    let Some(rules) = &plan.rules else { return vec![] };
+    let mut parts = vec!["=== RULES THE APP KEEPS ===".to_owned()];
+    let mode = match &plan.mode {
+        None => "Choose how the team works on each task with run_task’s mode. lead: one agent does it, for clear work. council: every agent answers and a judge compares them, for hard questions and choices where nothing is changed. pipeline: one agent plans, another builds and a third reviews, for risky or larger changes.",
+        Some(TaskMode::Council) => "The user chose Council: every agent answers each task and a judge compares the answers. Use it to find out and compare. Nothing is changed.",
+        Some(TaskMode::Pipeline) => "The user chose Pipeline: for each task one agent plans, another builds and a third reviews.",
+        _ => "The user chose Lead: one agent does each task.",
+    };
+    parts.push(format!("- {mode}"));
+    if rules.evidence {
+        parts.push("- A task is done only with evidence the app collected itself: a check or test that passed after the changes, an approved review, or for research what was read or answered. Saying so is not evidence. When run_task or update_task says evidence is missing, get it: use verify_task with a command that shows it works, or run the task again.".into());
+    }
+    if rules.review {
+        parts.push("- Another agent than the one that did the work reviews every task with changes. Its objections go back to the agent by themselves.".into());
+    }
+    if *rules.retries > 0.0 {
+        parts.push(format!("- A task that isn’t accepted is tried again by itself up to {} times, from the second time by another agent when there is one. When you get it back after that, change the approach instead of repeating it.", *rules.retries));
+    }
+    if let Some(benchmark) = &rules.benchmark {
+        parts.push(format!("- The benchmark `{}` measures the project{}. Results more than {}% worse than before are not accepted. Use run_benchmark to measure at other times.", benchmark.command, if benchmark.every_task { " after each task that changes files" } else { "" }, *benchmark.tolerance));
+    }
+    let duties: Vec<String> = plan.agents.iter().filter_map(|a| Some(duty_words(plan.rules.as_ref(), &a.provider_id)).filter(|w| !w.is_empty()).map(|w| format!("{}: {w}", short_label(&a.provider_id)))).collect();
+    if !duties.is_empty() {
+        parts.push(format!("- The user gave agents their own part: {}. Follow it.", duties.join("; ")));
+    }
+    parts.push("- Tasks can wait for others: end a task’s line in add_tasks with “after: ” and their numbers. run_task refuses a task until those are done.".into());
+    parts
+}
+
+impl Run {
+    /// Why no new task may start: the user paused the run, or one of its limits is used up.
+    pub(crate) fn halted(&self, plan: &Plan) -> Option<String> {
+        if self.engine.is_pausing(&self.room_id) {
+            return Some("Paused by you.".into());
+        }
+        let rules = plan.rules.as_ref()?;
+        let minutes = (now_ms() - plan.started) / 60_000.0;
+        if *rules.minutes > 0.0 && minutes >= *rules.minutes {
+            return Some(format!("The time limit of {} minutes for one run is used up.", *rules.minutes));
+        }
+        let spent = self.engine.task_usd(&self.room_id);
+        (*rules.spend_usd > 0.0 && spent >= *rules.spend_usd).then(|| format!("The spending limit of ${} for one run is used up.", *rules.spend_usd))
+    }
+
+    /// The changes of a task that are in the project, or in the copy it works in.
+    pub(crate) fn task_changes(&self, task_id: &str) -> Outcome<Vec<DiffProposal>> {
+        let room = self.room()?;
+        let ids: Vec<&String> = room.messages.iter().filter(|m| about_task(m, task_id)).flat_map(|m| m.diff_proposal_ids.iter().flatten()).collect();
+        Ok(room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Applied && ids.contains(&&p.id)).cloned().collect())
+    }
+
+    /// Looks at finished work whose check passed: measures it and has another agent review it.
+    pub(crate) fn accept(&self, task: &WorkstreamTask, message: &Live, by: &ProviderId, plan: &Plan, settings: &AppSettings, folder: &str, checked: bool, log: &WorkLog) -> Outcome<Accepted> {
+        let mut accepted = Accepted::default();
+        let Some(rules) = &plan.rules else { return Ok(accepted) };
+        let changes = self.task_changes(&task.id)?;
+        if changes.is_empty() {
+            return Ok(accepted);
+        }
+        if let Some(benchmark) = rules.benchmark.as_ref().filter(|b| b.every_task) {
+            let measured = self.measure(folder, Some(&task_name(task)), by, benchmark, log)?;
+            if measured.regression {
+                accepted.regression = true;
+                accepted.held = Some(format!("It made the benchmark worse. {}", measured.words));
+                return Ok(accepted);
+            }
+            accepted.proof.push(proof(ProofKind::Benchmark, measured.words));
+        }
+        // Without any other evidence, a review is the way to get some.
+        let shown = checked || !accepted.proof.is_empty() || locked(message).steps().iter().any(works);
+        if plan.review || (rules.evidence && !shown) {
+            match self.review_task(task, message, by, plan, settings, folder, &changes, log)? {
+                Some(review) => {
+                    if review.verdict == Verdict::Approved {
+                        accepted.proof.push(proof(ProofKind::Review, format!("Approved by {}", short_label(&review.reviewer_provider))));
+                    } else if plan.review {
+                        accepted.held = Some(format!("{} did not approve it:\n{}", short_label(&review.reviewer_provider), end_of(review.comments.trim(), 2500)));
+                    }
+                    accepted.review = Some(review);
+                }
+                None if plan.review => accepted.held = Some("No other agent could review it.".into()),
+                None => {}
+            }
+        }
+        Ok(accepted)
+    }
+
+    /// The agents that may review someone's work: the one the user chose, then those with that duty, then anyone else.
+    pub(crate) fn reviewers(&self, by: &ProviderId, plan: &Plan, settings: &AppSettings) -> Outcome<Vec<AgentChoice>> {
+        let room = self.room()?;
+        let stream = stream_of(&room)?;
+        let chosen = plan.rules.as_ref().and_then(|r| r.reviewer.clone());
+        let mut list: Vec<AgentChoice> = Vec::new();
+        for agent in chosen.iter().chain(suited(plan.rules.as_ref(), &plan.agents, &Duty::Review)).chain([&stream.orchestrator]) {
+            if agent.provider_id != *by && enabled(settings, &agent.provider_id) && !list.iter().any(|a| a.provider_id == agent.provider_id) {
+                list.push(agent.clone());
+            }
+        }
+        Ok(list)
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "a review looks at this many things")]
+    fn review_task(&self, task: &WorkstreamTask, message: &Live, by: &ProviderId, plan: &Plan, settings: &AppSettings, folder: &str, changes: &[DiffProposal], log: &WorkLog) -> Outcome<Option<DiffReview>> {
+        let room = self.room()?;
+        let goal = stream_of(&room)?.goal.clone();
+        let report = locked(message).content.clone();
+        let mut left = 60_000;
+        let diffs: Vec<String> = changes.iter().rev().map(|p| {
+            let text = js_start(&p.unified_diff, left);
+            left -= js_len(text);
+            format!("{}\n{text}{}", change_label(p), if text.len() < p.unified_diff.len() { "\n[The rest is cut off. Read the file.]" } else { "" })
+        }).collect();
+        let question = [
+            format!("Overall goal:\n{}", js_start(&goal, 6000)),
+            format!("The task ({}): {}\n{}", task_name(task), task.title, task.details),
+            format!("What {} reported:\n{}", short_label(by), js_start(&report, 8000)),
+            format!("The changes, oldest first:\n{}", diffs.join("\n\n")),
+        ].join("\n\n");
+        for reviewer in self.reviewers(by, plan, settings)? {
+            let settings = agent_room_core::workstream::with_choice(settings, &reviewer);
+            self.status(format!("{} · {} reviews", task_name(task), short_label(&reviewer.provider_id)));
+            let step = log.start(&reviewer.provider_id, WorkKind::Review, &format!("{} · {}", task_name(task), task.title));
+            let route = Route { single: true, ..Default::default() };
+            let answer = self.inspect(Some(folder), &reviewer.provider_id, &settings, &route, &Seen { log: Some(log), ..Default::default() }, &|_| Prompt {
+                system: "You review the work of another agent. You did not do this work, so judge it on its own: read the changed files and what depends on them. Look for mistakes, missing parts of the task, broken behavior and missing tests. Do not ask for more than the task needs. The first line of your answer must be exactly VERDICT: APPROVED or VERDICT: CHANGES_REQUESTED. Then give the reasons, and for each problem the file and what to change.".into(),
+                messages: vec![Turn::user(question.clone())],
+                ..Default::default()
+            }, None);
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                Err(error) => {
+                    // The next one takes over, for example when this one's plan limit is used up.
+                    step.failed(js_start(&format!("Could not review. {error}"), 200));
+                    continue;
+                }
+            };
+            {
+                let mut m = locked(message);
+                m.cost_usd = Some(round6(m.cost_usd.map_or(0.0, |n| *n) + answer.cost_usd).into());
+            }
+            // An incomplete review may be missing the problems it was about to list.
+            let first = answer.reply.text.trim().lines().next().unwrap_or_default().trim().trim_matches('*');
+            let verdict = if first == "VERDICT: APPROVED" && !answer.reply.truncated { Verdict::Approved } else { Verdict::ChangesRequested };
+            step.done(if verdict == Verdict::Approved { "Approved" } else { "Changes requested" });
+            return Ok(Some(DiffReview { verdict, reviewer_provider: answer.provider, reviewer_model: answer.model, timestamp: now_ms().into(), comments: answer.reply.text, ..Default::default() }));
+        }
+        Ok(None)
+    }
+
+    /// Runs the benchmark and keeps the result. A step back is compared with the last good result.
+    pub(crate) fn measure(&self, folder: &str, task: Option<&str>, by: &ProviderId, benchmark: &Benchmark, log: &WorkLog) -> Outcome<Measured> {
+        let step = log.start(by, WorkKind::Command, &command_label(&benchmark.command));
+        self.status(format!("Measuring{}", task.map(|t| format!(" · {t}")).unwrap_or_default()));
+        let ran = crate::terminal::run_command(&benchmark.command, folder, Duration::from_secs(60 * 60), &self.cancel, &|_, _| {})?;
+        self.check()?;
+        let output = ran.all();
+        let evidence = Evidence { command: Some(js_start(&benchmark.command, 2000).into()), output: Some(end_of(&output, 1500)), ..Default::default() };
+        let value = Some(&output).filter(|_| ran.passed()).and_then(|output| measured(output, &benchmark.label));
+        let Some(value) = value else {
+            step.end_with(if ran.passed() { "No number found" } else { "Failed" }, StepState::Failed, evidence);
+            // Work isn't refused because the benchmark itself is broken, but it isn't counted as measured either.
+            return fail(if ran.passed() {
+                format!("The benchmark `{}` printed no number{}. Correct it in the orchestrator settings.", benchmark.command, if benchmark.label.is_empty() { String::new() } else { format!(" beside “{}”", benchmark.label) })
+            } else {
+                format!("The benchmark `{}` failed.\n{}", benchmark.command, end_of(&output, 1500))
+            });
+        };
+        let label = if benchmark.label.trim().is_empty() { String::new() } else { format!(" {}", benchmark.label.trim()) };
+        let (room, (before, regression)) = self.change_stream(|stream| {
+            let runs = stream.benchmarks.get_or_insert_default();
+            let before = reference(runs);
+            let regression = before.is_some_and(|before| is_worse(benchmark, before, value));
+            runs.push(BenchmarkRun { at: now_ms().into(), value: value.into(), task: task.map(str::to_owned), regression, ..Default::default() });
+            let extra = runs.len().saturating_sub(MOST_BENCHMARKS);
+            runs.drain(..extra);
+            (before, regression)
+        })?;
+        drop(room);
+        let words = match before {
+            None => format!("{value}{label}, the first measurement"),
+            Some(before) => {
+                let change = better_by(benchmark, before, value);
+                format!("{value}{label}, {:.1}% {} than {before}{label}", change.abs(), if change < 0.0 { "worse" } else { "better" })
+            }
+        };
+        step.end_with(&words, if regression { StepState::Failed } else { StepState::Done }, evidence);
+        Ok(Measured { regression, words })
+    }
+
+    /// Everything that shows what an agent did for a task, from its steps and what the app checked.
+    pub(crate) fn collect_proof(&self, message: Option<&RoomMessage>, gate: Option<&TaskGate>, changed: bool, more: Vec<Proof>, plan: &Plan) -> Vec<Proof> {
+        let mut list = Vec::new();
+        // On a project nobody changed, a check that passes doesn't show that anything was done.
+        if changed && gate.is_some_and(|g| g.check == GateCheck::Passed) {
+            list.push(proof(ProofKind::Check, format!("The check `{}` passed", plan.check)));
+        }
+        list.extend(more);
+        let steps = message.map(RoomMessage::steps).unwrap_or_default();
+        // What ran before the last change says nothing about it.
+        let from = if changed { steps.iter().rposition(|s| s.kind == WorkKind::Edit && s.state == StepState::Done).map_or(0, |at| at + 1) } else { 0 };
+        // The app ran the check and the benchmark itself. They are counted above.
+        let own = |s: &WorkStep| s.command.as_ref().is_some_and(|c| *c == plan.check || plan.rules.as_ref().and_then(|r| r.benchmark.as_ref()).is_some_and(|b| b.command == *c));
+        for step in steps[from..].iter().filter(|s| works(s) && !own(s)) {
+            list.push(proof(ProofKind::Command, format!("`{}` worked", js_start(step.command.as_deref().unwrap_or(&step.target), 200))));
+        }
+        let read = steps.iter().filter(|s| matches!(s.kind, WorkKind::Read | WorkKind::Search) && s.state == StepState::Done).count();
+        if !changed && read > 0 {
+            list.push(proof(ProofKind::Read, format!("Read or searched {read} {}", if read == 1 { "time" } else { "times" })));
+        }
+        list
+    }
+
+    /// Asks one agent for a plan before another builds. It shows as a message of its own.
+    pub(crate) fn plan_task(&self, task: &WorkstreamTask, instructions: &str, builder: &ProviderId, plan: &Plan, settings: &AppSettings) -> Outcome<Option<(ProviderId, String)>> {
+        let others = plan.agents.iter().filter(|a| a.provider_id != *builder);
+        let Some(planner) = suited(plan.rules.as_ref(), others, &Duty::Research).first().map(|a| (*a).clone()) else { return Ok(None) };
+        let settings = agent_room_core::workstream::with_choice(settings, &planner);
+        let room = self.room()?;
+        let goal = stream_of(&room)?.goal.clone();
+        let started = now_ms();
+        let message = RoomMessage {
+            id: Uuid::new_v4().to_string(),
+            role: MessageRole::Assistant,
+            provider_id: Some(planner.provider_id.clone()),
+            model: Some(planner.model.clone()),
+            timestamp: started.into(),
+            workstream: Some(WrittenBy { by: StreamPart::Agent, task_id: None, label: Some(format!("{} · Plan", task_name(task))), ..Default::default() }),
+            cost_usd: Some(0.0.into()),
+            ..Default::default()
+        };
+        let id = message.id.clone();
+        self.append(message.clone())?;
+        let message: Live = Arc::new(message.into());
+        let log = self.track(&message, Some(&task.id), None);
+        self.status(format!("{} · {} plans", task_name(task), short_label(&planner.provider_id)));
+        let route = Route { message_id: Some(id), single: true, ..Default::default() };
+        let question = format!("Overall goal:\n{goal}\n\nThe task ({}): {}\n{}\n\nInstructions:\n{instructions}", task_name(task), task.title, task.details);
+        let answer = self.inspect(plan.folder.as_deref(), &planner.provider_id, &settings, &route, &Seen { log: Some(&log), plans: true, ..Default::default() }, &|_| Prompt {
+            system: "You plan one task that another agent will carry out. Read the related code first. Then write a short plan: the files to change and how, what could break, and exactly how to check that it works. Do not change anything.".into(),
+            messages: vec![Turn::user(question.clone())],
+            ..Default::default()
+        }, None);
+        let words = {
+            let mut m = locked(&message);
+            m.duration_ms = Some((now_ms() - started).into());
+            match answer {
+                Ok(answer) => {
+                    m.cost_usd = Some(round6(answer.cost_usd).into());
+                    m.content.clone_from(&answer.reply.text);
+                    Some(answer.reply.text)
+                }
+                Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                Err(error) => {
+                    // The builder can still do it without a plan.
+                    m.content = format!("**No plan.** {error}");
+                    None
+                }
+            }
+        };
+        self.update(&message)?;
+        Ok(words.map(|words| (planner.provider_id, words)))
+    }
+
+    /// Has every agent of the team answer a question, and a judge compare the answers.
+    pub(crate) fn council_task(&self, task: &WorkstreamTask, instructions: &str, plan: &Plan, settings: &AppSettings) -> Outcome<String> {
+        let _listening = self.engine.listen(&self.room_id);
+        self.change_task(&task.id, |t| {
+            t.status = TaskStatus::Doing;
+            t.mode = Some(TaskMode::Council);
+            t.agent = None;
+            t.started_at = Some(t.started_at.unwrap_or(now_ms().into()));
+            (t.stopped_at, t.finished_at) = (None, None);
+        })?;
+        // Only the team answers, with the models chosen for it here.
+        let mut team = settings.clone();
+        for (id, config) in &mut team.providers {
+            config.enabled &= plan.agents.iter().any(|a| a.provider_id == *id);
+        }
+        let team = plan.agents.iter().fold(team, |s, a| agent_room_core::workstream::with_choice(&s, a));
+        let room = self.room()?;
+        let stream = stream_of(&room)?;
+        let request = format!("Overall goal:\n{}\n\nThe question ({}): {}\n{}\n\nInstructions:\n{instructions}\n\nFind out and compare. Do not change any files. Say what you checked and how sure you are.", stream.goal, task_name(task), task.title, task.details);
+        let message = RoomMessage {
+            id: Uuid::new_v4().to_string(),
+            role: MessageRole::Assistant,
+            content: format!("Council · {} agents", plan.agents.len()),
+            timestamp: now_ms().into(),
+            council: Some(Council { entries: plan.agents.iter().filter_map(|a| team.providers.get(&a.provider_id)).map(pending).collect(), workspace_path: Some(room.workspace_path.clone()), request: Some(request), ..Default::default() }),
+            workstream: Some(WrittenBy { by: StreamPart::Agent, task_id: Some(task.id.clone()), label: Some(format!("{} · {}", task_name(task), task.title)), ..Default::default() }),
+            cost_usd: Some(0.0.into()),
+            ..Default::default()
+        };
+        self.append(message.clone())?;
+        let message: Live = Arc::new(message.into());
+        self.status(format!("{} · asking {} agents", task_name(task), plan.agents.len()));
+        let asked = match self.collect(&message, &team, None) {
+            Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+            other => other,
+        };
+        let written = locked(&message).clone();
+        let council = written.council.unwrap_or_default();
+        let answered: Vec<&CouncilEntry> = council.entries.iter().filter(|e| e.status == EntryStatus::Done).collect();
+        let words = council.synthesis.as_ref().map(|s| s.content.clone()).or_else(|| answered.first().map(|e| e.content.clone()));
+        let name = task_name(task);
+        let Some(words) = words else {
+            let why = asked.err().map(|e| e.to_string()).or_else(|| council.entries.iter().find_map(|e| e.error.clone())).unwrap_or_else(|| "Nobody answered.".into());
+            self.change_task(&task.id, |t| (t.status, t.result) = (TaskStatus::Blocked, Some(why.clone())))?;
+            return Ok(format!("{name} failed: {why}\nTry again, ask it another way, or give it to one agent."));
+        };
+        let who: Vec<&str> = answered.iter().map(|e| short_label(&e.provider_id)).collect();
+        self.change_task(&task.id, |t| {
+            t.status = TaskStatus::Done;
+            t.result = Some(js_start(&words, 4000).into());
+            t.proof = Some(vec![proof(ProofKind::Answer, format!("{} answered{}", who.join(", "), council.synthesis.as_ref().map(|s| format!(", {} compared the answers", short_label(&s.provider_id))).unwrap_or_default()))]);
+            t.cost_usd = round6(*t.cost_usd + written.cost_usd.map_or(0.0, |n| *n)).into();
+            t.finished_at = Some(now_ms().into());
+        })?;
+        Ok(format!("{name} is answered by {}. The compared answer:\n{}", who.join(", "), js_start(&words, 8000)))
+    }
+
+    /// Gives a task to an agent under the room's rules: planned first when wanted, tried again when it isn't accepted,
+    /// and taken back when it stays broken.
+    pub(crate) fn run_guarded(&self, task: &WorkstreamTask, instructions: &str, choice: &AgentChoice, mode: TaskMode, plan: &Plan, settings: &AppSettings) -> Outcome<String> {
+        let Some(rules) = plan.rules.clone() else { return self.run_task(task, instructions, choice, plan, settings, None) };
+        if mode == TaskMode::Council && plan.agents.len() > 1 {
+            return self.council_task(task, instructions, plan, settings);
+        }
+        let mut plan = plan.clone();
+        let pipeline = mode == TaskMode::Pipeline;
+        self.change_task(&task.id, |t| (t.mode, t.tries) = (Some(if pipeline { TaskMode::Pipeline } else { TaskMode::Lead }), None))?;
+        plan.review = rules.review || (pipeline && !self.reviewers(&choice.provider_id, &plan, settings)?.is_empty());
+        let mut words = instructions.to_owned();
+        if pipeline && let Some((planner, steps)) = self.plan_task(task, instructions, &choice.provider_id, &plan, settings)? {
+            words += &format!("\n\nThe plan {} wrote after reading the project. Follow it unless you find that it is wrong:\n{}", short_label(&planner), js_start(&steps, 8000));
+        }
+        let base = words.clone();
+        let mut choice = choice.clone();
+        // A copy of the project stays between the tries, so an agent corrects its work instead of starting over.
+        let mut kept: Option<TaskCopy> = None;
+        let result = (|| -> Outcome<String> {
+            let mut tries = 0;
+            loop {
+                let now = self.room()?.tasks().iter().find(|t| t.id == task.id).cloned().unwrap_or_else(|| task.clone());
+                let report = self.run_task(&now, &words, &choice, &plan, settings, Some(&mut kept))?;
+                let room = self.room()?;
+                let Some(after) = room.tasks().iter().find(|t| t.id == task.id) else { return Ok(report) };
+                if after.status == TaskStatus::Done {
+                    return Ok(if tries > 0 { format!("{report}\n\nIt was accepted after {tries} automatic {}.", if tries == 1 { "retry" } else { "retries" }) } else { report });
+                }
+                if tries >= *rules.retries as usize || self.halted(&plan).is_some() {
+                    return self.give_up(after, report, tries, &plan, &rules, kept.is_some());
+                }
+                tries += 1;
+                self.change_task(&task.id, |t| t.tries = Some((tries as f64).into()))?;
+                let why = after.result.clone().unwrap_or_default();
+                // The same agent may correct itself once. After that, or when it couldn't work at all, another one tries.
+                if tries > 1 || after.status == TaskStatus::Blocked {
+                    let other = suited(Some(&rules), plan.agents.iter().filter(|a| a.provider_id != choice.provider_id), &Duty::Build).first().map(|a| (*a).clone());
+                    if let Some(other) = other {
+                        choice = other;
+                    }
+                }
+                words = format!("{base}\n\nThis is automatic retry {tries} of {}. The last try was not accepted:\n{}\nCorrect exactly that, then check it.", *rules.retries, end_of(&why, 4000));
+            }
+        })();
+        if let Some(copy) = kept {
+            // Stopped, paused, out of time or failed before it was finished: what it has made stays for the next run.
+            let open = result.is_err() || self.engine.room(&self.room_id).is_ok_and(|room| room.tasks().iter().any(|t| t.id == task.id && (t.status == TaskStatus::Todo || t.gate.is_none())));
+            if open { self.keep_work(task, &plan, &copy) } else { self.drop_copy(&plan, &copy) }
+        }
+        result
+    }
+
+    /// The tries are used up. Work that broke the check goes back out, and the task waits for another idea.
+    fn give_up(&self, task: &WorkstreamTask, report: String, tries: usize, plan: &Plan, rules: &StreamRules, in_copy: bool) -> Outcome<String> {
+        let halted = self.halted(plan);
+        let tried = if tries > 0 { format!(" It was tried again {tries} {} by itself.", if tries == 1 { "time" } else { "times" }) } else { String::new() };
+        let mut taken_back = String::new();
+        if in_copy {
+            // Its changes were never in the project. Work that never got as far as its check is kept.
+            if halted.is_none() && task.gate.is_some() {
+                let changes = self.task_changes(&task.id)?;
+                self.withdraw(&changes, "It was not accepted, so it did not go in.")?;
+            }
+        } else if halted.is_none() && rules.recover && plan.baseline != Some(false) && task.gate.as_ref().is_some_and(|g| g.check == GateCheck::Failed || g.held == Some(true) && g.review.is_none()) {
+            taken_back = self.take_back(task, plan)?;
+        }
+        if let Some(why) = halted {
+            return Ok(format!("{report}{tried}\n\n{why} The task stays on the list."));
+        }
+        let why = task.result.clone().unwrap_or_default();
+        self.change_task(&task.id, |t| {
+            t.status = TaskStatus::Blocked;
+            t.result = Some(js_start(&format!("Not accepted after {} tries.{taken_back}\n{why}", tries + 1), 4000).into());
+        })?;
+        Ok(format!("{report}{tried}{taken_back}\n\nThe task is blocked now. Change the approach, split it, or tell the user what is needed."))
+    }
+
+    /// Reverts what a task changed, the latest first, and runs the check again to see that the project is whole.
+    fn take_back(&self, task: &WorkstreamTask, plan: &Plan) -> Outcome<String> {
+        let changes = self.task_changes(&task.id)?;
+        let Some(folder) = plan.folder.as_deref().filter(|_| !changes.is_empty()) else { return Ok(String::new()) };
+        let mut open = Vec::new();
+        for change in &changes {
+            if let Err(error) = self.engine.revert_change(&self.room_id, &change.id) {
+                open.push(format!("{} ({error})", change_label(change)));
+            }
+        }
+        self.check()?;
+        let done = changes.len() - open.len();
+        let mut words = format!(" {done} of its {} changes {} taken back.", changes.len(), if done == 1 { "was" } else { "were" });
+        if !open.is_empty() {
+            words += &format!(" These could not be: {}.", open.join(", "));
+        }
+        if !plan.check.is_empty() {
+            let ran = crate::terminal::run_command(&plan.check, folder, Duration::from_secs(15 * 60), &self.cancel, &|_, _| {})?;
+            self.check()?;
+            words += if ran.passed() { " The check passes again." } else { " The check still fails without them." };
+        }
+        Ok(words)
+    }
+
+    /// Runs a command that shows whether a task works, and keeps it as evidence when it does.
+    pub(crate) fn verify_task(&self, task: &WorkstreamTask, command: &str, by: &ProviderId, asked: &mut crate::lead::Asked, log: &WorkLog) -> Outcome<String> {
+        if !shows_something(command) {
+            return Ok("That command shows nothing about the work. Use one that tests it, for example the project’s tests or a script that fails when it is wrong.".into());
+        }
+        let (outcome, report) = self.perform_command(&Place::of(&*self.room()?), by, command, asked, log)?;
+        if !matches!(&outcome, crate::lead::CommandOutcome::Ran(ran) if ran.passed()) {
+            return Ok(format!("{} has no new evidence. {report}", task_name(task)));
+        }
+        self.change_task(&task.id, |t| t.proof.get_or_insert_default().push(proof(ProofKind::Command, format!("`{command}` worked"))))?;
+        Ok(format!("Kept as evidence for {}. {report}", task_name(task)))
+    }
+
+    /// Runs the check before any work, so that a check that was broken already isn't blamed on a task.
+    pub(crate) fn baseline(&self, folder: &str, commit: Option<String>, by: &ProviderId, plan: &Plan, log: impl FnOnce() -> Outcome<WorkLog>) -> Outcome<Option<bool>> {
+        if plan.rules.is_none() || plan.check.is_empty() {
+            return Ok(None);
+        }
+        let room = self.room()?;
+        let known = stream_of(&room)?.checked.as_ref().filter(|c| c.command == plan.check && commit.as_ref().is_some_and(|now| *now == c.commit)).map(|c| c.passed);
+        if known.is_some() {
+            return Ok(known);
+        }
+        self.status("Running the check before any work");
+        let passed = self.run_check(folder, by, plan, &log()?)?.passed();
+        self.note_check(commit, passed, plan)?;
+        Ok(Some(passed))
+    }
+
+    pub(crate) fn note_check(&self, commit: Option<String>, passed: bool, plan: &Plan) -> Outcome<()> {
+        let Some(commit) = commit else { return Ok(()) };
+        self.change_stream(|s| s.checked = Some(Checked { command: plan.check.clone(), commit, passed, at: now_ms().into(), ..Default::default() })).map(drop)
+    }
+}
+
+/// A command that worked and says something about the work. The app's own Git steps don't.
+fn works(step: &WorkStep) -> bool {
+    step.kind == WorkKind::Command && step.state == StepState::Done && step.command.as_deref().is_some_and(shows_something)
+}

@@ -1,0 +1,292 @@
+//! Rooms that were put away, and copies of rooms. Mirrors the archive dialog in `src/App.tsx`.
+
+use crate::format::date_time;
+use crate::glyphs as glyph;
+use crate::icons::icon;
+use crate::menu::{button, plain, small};
+use crate::setup::well;
+use crate::theme::*;
+use crate::window::{Dialog, RoomWindow, icon_button, pressable, question, small_button};
+use agent_room_core::rooms::{RoomList, RoomRecovery};
+use agent_room_core::store::Store;
+use agent_room_engine::{Engine, Outcome};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::sync::Arc;
+
+/// A room in the archive. Its messages stay on the disk.
+struct Kept {
+    id: String,
+    name: String,
+    at: f64,
+}
+
+/// The rooms in the archive, and how many could not be read.
+type Found = (Vec<Kept>, usize);
+
+pub struct Archive {
+    /// Missing while the app looks.
+    rooms: Option<Vec<Kept>>,
+    damaged: usize,
+    query: Entity<InputState>,
+    /// The room that is about to be deleted for good.
+    purging: Option<String>,
+}
+
+fn rooms(count: usize) -> String {
+    if count == 1 { "1 room".into() } else { format!("{count} rooms") }
+}
+
+pub fn damaged(count: usize) -> String {
+    format!("{} could not be read. Everything else is available.", rooms(count))
+}
+
+fn recovered(result: &RoomRecovery) -> String {
+    let mut words = Vec::new();
+    if result.restored > 0 {
+        words.push(format!("Restored {} from backup. The most recent changes may be missing.", rooms(result.restored)));
+    }
+    if result.set_aside > 0 {
+        words.push(format!("Could not recover {} because the backup was damaged too. The damaged files are kept in {}.", rooms(result.set_aside), result.folder.display()));
+    }
+    if result.failed > 0 {
+        words.push(format!("Could not open the files of {}. Close other programs that may be using them, then try again.", rooms(result.failed)));
+    }
+    if words.is_empty() { "No damaged rooms were found.".into() } else { words.join(" ") }
+}
+
+fn look(store: &Store) -> Outcome<Found> {
+    let RoomList { rooms, damaged, .. } = store.rooms.list(true)?;
+    let mut kept: Vec<Kept> = rooms.into_iter().map(|room| Kept { id: room.id, name: room.name, at: *room.updated_at }).collect();
+    kept.sort_by(|a, b| b.at.total_cmp(&a.at));
+    Ok((kept, damaged))
+}
+
+impl RoomWindow {
+    fn archive(&mut self) -> Option<&mut Archive> {
+        match &mut self.dialog {
+            Some(Dialog::Archive(archive)) => Some(archive),
+            _ => None,
+        }
+    }
+
+    pub fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search the archive"));
+        cx.subscribe(&query, |_, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify() }).detach();
+        self.open_dialog(Dialog::Archive(Archive { rooms: None, damaged: 0, query, purging: None }), window, cx);
+        self.look_in_archive(window, cx, |engine| look(&engine.store));
+    }
+
+    fn look_in_archive(&mut self, window: &mut Window, cx: &mut Context<Self>, job: impl FnOnce(&Arc<Engine>) -> Outcome<Found> + Send + 'static) {
+        self.work_or(window, cx, job, |this, (rooms, damaged), _, cx| {
+            if let Some(archive) = this.archive() {
+                (archive.rooms, archive.damaged, archive.purging) = (Some(rooms), damaged, None);
+            }
+            cx.notify();
+        }, |this, _, cx| {
+            if let Some(archive) = this.archive() {
+                archive.rooms.get_or_insert_default();
+            }
+            cx.notify();
+        });
+    }
+
+    /// Keeps a copy of the open room in the archive.
+    pub fn checkpoint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.room().id.clone();
+        self.work(window, cx, move |engine| Ok(engine.store.rooms.checkpoint(&*engine.room(&id)?)?), |this, _, _, cx| this.tell("Checkpoint saved. Find it in the archive beside Rooms.".into(), cx));
+    }
+
+    /// Puts the open room away. While agents work there, it asks first.
+    pub fn put_away_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.live.busy(&self.room().id) { self.open_dialog(Dialog::PutAway, window, cx) } else { self.archive_room(window, cx) }
+    }
+
+    pub fn put_away_question(&self, cx: &Context<Self>) -> AnyElement {
+        question("Agents are still working", format!("Archiving stops the work in {}. What they did so far is saved, and the archive beside Rooms can bring it back.", self.room().name))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .mt(px(20.))
+                    .child(button("keep-room", "Keep it open", false).child("Keep it open").on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))))
+                    .child(button("stop-and-archive", "Stop and archive", true).child("Stop and archive").on_click(cx.listener(|this, _, window, cx| {
+                        this.close_dialog(window, cx);
+                        this.archive_room(window, cx);
+                    }))),
+            )
+            .into_any_element()
+    }
+
+    /// Agents at work in the room are stopped first.
+    fn archive_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_fields(window, cx);
+        let room = self.room();
+        let (id, stream, last) = (room.id.clone(), room.is_workstream(), self.rooms.len() == 1);
+        self.work(window, cx, move |engine| {
+            engine.stop(&id);
+            engine.stop_side(&id);
+            engine.stop_terminal(&id);
+            engine.store.remove(&id)?;
+            // There is always a room to work in.
+            let next = if last { Some(engine.store.create_room("Room 1", None, false)?) } else { None };
+            Ok((id, next))
+        }, move |this, (id, next), window, cx| {
+            this.live.queues.remove(&id);
+            this.live.logs.remove(&id);
+            this.drafts.remove(&id);
+            this.keep_queues(cx);
+            this.rooms_changed(&id);
+            let Some(at) = this.place(&id) else { return };
+            let was_open = this.open == at;
+            this.rooms.remove(at);
+            this.rooms.extend(next);
+            if at < this.open {
+                this.open -= 1;
+            } else if was_open {
+                let next = this.order().first().copied().unwrap_or(0);
+                // The draft of the room that is gone must not go to another one.
+                this.open = next;
+                this.take_out_draft(window, cx);
+                this.show(next, window, cx);
+            }
+            this.tell(format!("{} archived. Restore it from the archive beside Rooms.", if stream { "Workstream" } else { "Room" }), cx);
+        });
+    }
+
+    fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.work(window, cx, move |engine| {
+            let id = engine.store.rooms.restore(&id)?.id;
+            engine.room(&id)
+        }, |this, room, window, cx| {
+            this.dialog = None;
+            this.add_room(room, window, cx);
+        });
+    }
+
+    fn purge(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.look_in_archive(window, cx, move |engine| {
+            engine.store.rooms.purge(&id)?;
+            look(&engine.store)
+        });
+        self.tell(format!("Deleted {name} permanently."), cx);
+    }
+
+    /// Restores rooms that can't be read from their backups.
+    pub fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.work(window, cx, |engine| {
+            let result = engine.store.rooms.recover()?;
+            Ok((recovered(&result), result.failed > 0, engine.store.list_rooms()?.rooms))
+        }, |this, (words, failed, rooms), window, cx| {
+            (this.notice, this.damaged) = (Some(words), failed);
+            // What is on the screen stays for rooms that were fine. Their agents may be working.
+            for room in rooms {
+                if this.place(&room.id).is_none() {
+                    this.rooms.push(room.into());
+                }
+            }
+            if this.archive().is_some() {
+                this.look_in_archive(window, cx, |engine| look(&engine.store));
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn render_archive(&self, archive: &Archive, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let words = |text: &'static str| div().text_size(px(13.5)).line_height(px(21.)).text_color(c(MUTED)).child(text);
+        let all = archive.rooms.as_deref().unwrap_or_default();
+        let query = archive.query.read(cx).value().trim().to_lowercase();
+        let searching = all.len() > 4;
+        let shown: Vec<&Kept> = all.iter().filter(|room| !searching || room.name.to_lowercase().contains(&query)).collect();
+        let none = searching && shown.is_empty();
+        let list = shown.into_iter().map(|room| {
+            let line = div().flex().items_center().gap(px(2.)).border_t_1().border_color(c(LINE));
+            if archive.purging.as_ref() == Some(&room.id) {
+                let (id, name) = (room.id.clone(), room.name.clone());
+                return line
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(11.))
+                    .text_size(px(13.5))
+                    .line_height(px(19.5))
+                    .child(div().flex_1().min_w_0().child(format!("Delete {} permanently? It can’t be restored afterwards. Project files are not touched.", room.name)))
+                    .child(plain("delete-room", "Delete for good").min_h(px(30.)).px(px(12.)).border_color(c(BAD)).bg(c(BAD)).text_color(c(0x2a0f0b)).child("Delete").on_click(cx.listener(move |this, _, window, cx| this.purge(id.clone(), name.clone(), window, cx))))
+                    .child(small("keep-room", "Keep the room", false).min_h(px(30.)).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(archive) = this.archive() {
+                            archive.purging = None;
+                        }
+                        cx.notify();
+                    })));
+            }
+            let (id, gone) = (room.id.clone(), room.id.clone());
+            line.child(
+                pressable(SharedString::from(format!("restore-{}", room.id)), format!("Restore {}", room.name))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(13.))
+                    .px(px(8.))
+                    .py(px(10.))
+                    .rounded(px(8.))
+                    .hover(|s| s.bg(rgba(0xffffff07)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.restore(id.clone(), window, cx)))
+                    .child(icon(glyph::ARCHIVE_RESTORE, 17.0, MUTED))
+                    .child(div().flex_1().min_w_0().child(room.name.clone()).child(div().mt(px(2.)).text_size(px(12.5)).text_color(c(MUTED)).child(date_time(room.at))))
+                    .child(div().flex_none().text_size(px(13.)).text_color(c(MUTED)).child("Restore")),
+            )
+            .child(small_button(SharedString::from(format!("purge-{}", room.id)), glyph::TRASH_2, 16.0, format!("Delete {} permanently", room.name)).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(archive) = this.archive() {
+                    archive.purging = Some(gone.clone());
+                }
+                cx.notify();
+            })))
+        });
+        dialog(460., "Archive & checkpoints", cx)
+            .when(archive.damaged > 0, |this| {
+                this.child(
+                    div().flex().items_center().justify_between().gap(px(12.)).mb(px(12.)).px(px(12.)).py(px(10.)).border_1().border_color(rgba(0xf5b84f55)).rounded(px(9.)).text_size(px(13.5)).line_height(px(19.5))
+                        .child(div().flex_1().min_w_0().child(damaged(archive.damaged)))
+                        .child(small("restore-archive-backup", "Restore backup", false).child("Restore backup").on_click(cx.listener(|this, _, window, cx| this.recover(window, cx)))),
+                )
+            })
+            .child(words(if archive.rooms.is_none() { "Looking in the archive…" } else if all.is_empty() { "Use Room actions to archive a room or save a checkpoint." } else { "Restoring opens the saved room. Your project files stay unchanged." }).mb(px(12.)))
+            .when(searching, |this| this.child(well(Input::new(&archive.query).aria_label("Search the archive").prefix(icon(glyph::SEARCH, 15.0, MUTED))).h(px(34.)).mb(px(8.))))
+            .child(div().id("archive-list").max_h(window.viewport_size().height * 0.8 - px(150.)).overflow_y_scrollbar().children(list))
+            .when(none, |this| this.child(words("No archived room matches.")))
+            .into_any_element()
+    }
+}
+
+/// A dialog's card with its heading.
+pub fn dialog(width: f32, title: &'static str, cx: &Context<RoomWindow>) -> Stateful<Div> {
+    div()
+        .id(title)
+        .role(Role::Dialog)
+        .aria_label(title)
+        .w(px(width))
+        .max_w(relative(0.94))
+        .p(px(20.))
+        .border_1()
+        .border_color(c(EDGE_STRONG))
+        .rounded(px(14.))
+        .bg(c(CARD))
+        .shadow_lg()
+        .child(div().flex().items_center().justify_between().mb(px(12.)).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(title).child(icon_button("close-dialog", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn says_what_was_recovered() {
+        assert_eq!(recovered(&RoomRecovery::default()), "No damaged rooms were found.");
+        let result = RoomRecovery { restored: 1, set_aside: 2, failed: 0, folder: "rooms".into() };
+        assert_eq!(recovered(&result), "Restored 1 room from backup. The most recent changes may be missing. Could not recover 2 rooms because the backup was damaged too. The damaged files are kept in rooms.");
+    }
+}

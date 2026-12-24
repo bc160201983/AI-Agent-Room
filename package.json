@@ -18,6 +18,7 @@
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
     "test": "vitest run",
+    "parity:rust": "node rust/parity/make.mjs",
     "test:desktop": "electron tests/desktop.cjs",
     "test:gemini": "esbuild tests/liveGeminiSample.ts --bundle --platform=node --format=esm --outfile=dist-electron/live-gemini.mjs && node dist-electron/live-gemini.mjs",
     "check": "npm run typecheck && npm test && npm run build && npm run test:desktop"

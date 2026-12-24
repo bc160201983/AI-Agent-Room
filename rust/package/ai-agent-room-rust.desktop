@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AI Agent Room (Rust)
+Comment=Coding agents that plan, write and review code together
+Exec=ai-agent-room-rust
+Icon=ai-agent-room-rust
+Terminal=false
+Categories=Development;
+StartupWMClass=ai-agent-room-rust

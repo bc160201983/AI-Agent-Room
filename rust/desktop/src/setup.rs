@@ -1,0 +1,626 @@
+//! Setting up a workstream, and changing one while it runs. Mirrors `src/components/WorkstreamDialog.tsx`.
+
+use crate::composer::{autonomy_glyph, autonomy_rows, autonomy_title, has_agy};
+use crate::glyphs as glyph;
+use crate::icons::{Glyph, icon, mark, spinner};
+use crate::inspector::Panel;
+use crate::live::Back;
+use crate::composer::Draft;
+use crate::menu::{Item, Menu, button, sheet, switch, tick, title};
+use crate::rules::{Page, RuleFields};
+use crate::theme::*;
+use crate::window::{RoomWindow, backdrop, icon_button, pressable, tip};
+use agent_room_core::autonomy::AUTONOMY_LEVELS;
+use agent_room_core::catalog::{effective_effort, effort_label, effort_levels, meta, short_label};
+use agent_room_core::make::{StreamPatch, WorkstreamSetup};
+use agent_room_core::model::*;
+use agent_room_core::workstream::{MAX_PARALLEL, TEMPLATES, model_name, setup_problem, stream_agents, suggested_branch, template_info};
+use agent_room_engine::Outcome;
+use agent_room_engine::terminal::{GitInfo, git_info};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+/// What the choices are for.
+#[derive(Clone, Debug, PartialEq)]
+enum Purpose {
+    New,
+    /// A room that becomes a workstream. Its conversation stays.
+    From(String),
+    /// A workstream that already exists, by its room's ID.
+    Change(String),
+}
+
+/// Everything chosen so far.
+pub struct Setup {
+    purpose: Purpose,
+    choosing: bool,
+    template: WorkstreamTemplate,
+    name: Entity<InputState>,
+    goal: Entity<TextareaState>,
+    folder: Option<String>,
+    orchestrator: AgentChoice,
+    agent: AgentChoice,
+    /// The agent uses the orchestrator's model.
+    same: bool,
+    /// Other agents that may take tasks. The main agent is always one of them.
+    helpers: Vec<AgentChoice>,
+    parallel: u32,
+    check: Entity<InputState>,
+    branch: BranchMode,
+    branch_name: Entity<InputState>,
+    /// What Git says about the folder. Missing while the app looks.
+    git: Option<GitInfo>,
+    autonomy: Autonomy,
+    page: Page,
+    pub rules: RuleFields,
+    /// This belongs to a room whose orchestrator can be switched off.
+    in_room: bool,
+    error: Option<String>,
+    saving: bool,
+}
+
+impl Setup {
+    fn main_agent(&self) -> &AgentChoice {
+        if self.same { &self.orchestrator } else { &self.agent }
+    }
+
+    pub fn orchestrator(&self) -> &AgentChoice {
+        &self.orchestrator
+    }
+
+    /// A workstream from before the rules may go on without them.
+    pub fn may_skip_rules(&self) -> bool {
+        matches!(self.purpose, Purpose::Change(_)) && !self.in_room
+    }
+
+    pub fn agents(&self) -> Vec<AgentChoice> {
+        let first = self.main_agent();
+        std::iter::once(first).chain(self.helpers.iter().filter(|h| h.provider_id != first.provider_id)).cloned().collect()
+    }
+
+    fn committed(&self) -> bool {
+        self.git.as_ref().is_some_and(|git| git.repo && git.commits)
+    }
+
+    /// Working at once needs a copy of the project for each agent, and a Git branch to merge them into.
+    fn together(&self) -> bool {
+        self.committed() && (self.branch != BranchMode::Current || self.git.as_ref().is_some_and(|git| git.branch.is_some()))
+    }
+
+    fn branch_hint(&self) -> String {
+        let Some(git) = self.git.as_ref().filter(|_| self.folder.is_some()) else { return if self.folder.is_some() { "Looking at the folder…" } else { "Choose the folder first." }.into() };
+        let here = git.branch.as_deref().unwrap_or("the current commit");
+        if !git.repo {
+            "This folder isn’t a Git repository, so the work goes straight into it. Branches, and agents working at once, need Git.".into()
+        } else if !git.commits {
+            "This repository has no commits yet. Commit once to use branches, or agents working at once.".into()
+        } else {
+            match self.branch {
+                BranchMode::Local => format!("Makes the branch from {here} and works there. {} stays as it is until you merge it.", git.branch.as_deref().unwrap_or("Your branch")),
+                BranchMode::GitHub => format!("Makes the branch, pushes it to GitHub ({}) and pushes each task’s work there once it goes in.", git.origin.as_deref().unwrap_or_default()),
+                _ => format!("The work goes onto {here} directly."),
+            }
+        }
+    }
+}
+
+fn template_glyph(id: &WorkstreamTemplate) -> Glyph {
+    match id {
+        WorkstreamTemplate::Quality => glyph::SHIELD_CHECK,
+        WorkstreamTemplate::Project => glyph::BLOCKS,
+        WorkstreamTemplate::Research => glyph::TELESCOPE,
+        WorkstreamTemplate::Custom => glyph::SLIDERS_HORIZONTAL,
+        _ => glyph::LAYERS,
+    }
+}
+
+/// The models offered for an agent, without repeats: the one it uses, the known ones and the one chosen here.
+fn models(team: &AppSettings, agent: &ProviderConfig, chosen: &AgentChoice) -> Vec<String> {
+    let known = team.picker_models.as_ref().and_then(|all| all.get(&agent.id)).cloned().unwrap_or_else(|| meta(&agent.id).map(|m| m.models.iter().map(|m| (*m).to_owned()).collect()).unwrap_or_default());
+    let mut list: Vec<String> = Vec::new();
+    let own = (chosen.provider_id == agent.id).then(|| chosen.model.clone());
+    for model in std::iter::once(agent.model.clone()).chain(known).chain(own) {
+        if !model.is_empty() && !list.contains(&model) {
+            list.push(model);
+        }
+    }
+    list
+}
+
+pub fn hint(text: impl Into<SharedString>) -> Div {
+    div().mt(px(7.)).text_size(px(13.)).line_height(px(19.)).text_color(c(MUTED)).child(text.into())
+}
+
+pub fn field(label: &'static str) -> Div {
+    div().min_w_0().text_size(px(14.)).child(div().mb(px(7.)).child(label))
+}
+
+/// A box that looks like a text field and opens something.
+pub fn select(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).w_full().flex().items_center().gap(px(10.)).h(px(36.)).px(px(11.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).text_size(px(14.)).cursor_pointer().hover(|s| s.border_color(c(0x4d4d55)))
+}
+
+pub fn well(input: Input) -> Div {
+    div().h(px(36.)).flex().items_center().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(input.appearance(false).bordered(false).text_size(px(14.)))
+}
+
+impl RoomWindow {
+    pub fn new_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_setup(Purpose::New, window, cx);
+    }
+
+    pub fn turn_into_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.room().id.clone();
+        self.open_setup(Purpose::From(id), window, cx);
+    }
+
+    pub fn change_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.room().id.clone();
+        self.open_setup(Purpose::Change(id), window, cx);
+    }
+
+    fn open_setup(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        let room = self.room();
+        let current = room.workstream.as_ref().filter(|_| matches!(purpose, Purpose::Change(_)));
+        let from = matches!(purpose, Purpose::From(_));
+        let connected = self.connected();
+        // A room's lead keeps leading.
+        let lead = if from { &room.lead_provider } else { &self.settings.default_lead };
+        let first = connected.iter().find(|a| a.id == *lead).or(connected.first()).map(|a| AgentChoice { provider_id: a.id.clone(), model: a.model.clone(), reasoning_effort: a.reasoning_effort.clone(), ..Default::default() });
+        let Some(orchestrator) = current.map(|s| s.orchestrator.clone()).or(first) else {
+            return self.tell("Connect an agent first.".into(), cx);
+        };
+        let agent = current.map_or_else(|| orchestrator.clone(), |s| s.agent.clone());
+        let goal = current.map(|s| s.goal.clone()).unwrap_or_else(|| if from { room.memory.goal.clone() } else { String::new() });
+        let line = |text: String, hint: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text));
+        let name = line(if from { room.name.clone() } else { String::new() }, "Optional", window, cx);
+        let check = line(current.and_then(|s| s.check.clone()).unwrap_or_default(), "For example npm test (optional)", window, cx);
+        let branch_name = line(current.and_then(|s| s.branch.as_ref()?.name.clone()).unwrap_or_default(), "", window, cx);
+        let goal = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).auto_grow(4, 8).indent_with_tab(false).placeholder("What should be finished, and how will you know it works?");
+            state.set_value(goal, window, cx);
+            state
+        });
+        if current.is_some() {
+            goal.update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            self.layers.setup.focus(window, cx);
+        }
+        let rules = RuleFields::new(current, room.command_rules.as_ref().filter(|_| !matches!(purpose, Purpose::New)), self.connected().len() > 1, window, cx);
+        self.setup = Some(Setup {
+            page: Page::Team,
+            in_room: current.is_some_and(|s| s.in_room == Some(true)),
+            rules,
+            choosing: current.is_none(),
+            template: current.map(|s| s.template.clone()).unwrap_or_default(),
+            name,
+            goal,
+            folder: room.workspace_path.clone(),
+            same: agent == orchestrator,
+            orchestrator,
+            agent,
+            helpers: current.map(|s| stream_agents(s).into_iter().skip(1).cloned().collect()).unwrap_or_default(),
+            parallel: current.and_then(|s| s.parallel).map_or(1, |n| *n as u32),
+            check,
+            branch: current.and_then(|s| Some(s.branch.as_ref()?.mode.clone())).unwrap_or_default(),
+            branch_name,
+            git: None,
+            // A room that runs commands without asking keeps doing so.
+            autonomy: current.map(|s| s.autonomy.clone()).unwrap_or(if from && room.auto_commands == Some(true) { Autonomy::Full } else { Autonomy::Low }),
+            error: None,
+            saving: false,
+            purpose,
+        });
+        self.menu = None;
+        self.look_at_folder(window, cx);
+        cx.notify();
+    }
+
+    /// Asks Git about the chosen folder, beside the window.
+    fn look_at_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(setup) = &mut self.setup else { return };
+        setup.git = None;
+        let Some(folder) = setup.folder.clone() else { return };
+        let path = folder.clone();
+        self.work(window, cx, move |_| Ok(git_info(&path)), move |this, git, _, cx| {
+            if let Some(setup) = this.setup.as_mut().filter(|s| s.folder.as_ref() == Some(&folder)) {
+                setup.git = Some(git);
+                cx.notify();
+            }
+        });
+    }
+
+    fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup = None;
+        self.menu = None;
+        self.focus_prompt(window, cx);
+        cx.notify();
+    }
+
+    /// Changes a choice from a button in the dialog.
+    pub fn pick(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Setup)) {
+        if let Some(setup) = &mut self.setup {
+            setup.error = None;
+            change(setup);
+            cx.notify();
+        }
+    }
+
+    /// Goes on from the kind of work to its details.
+    fn next_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(setup) = &mut self.setup else { return };
+        setup.choosing = false;
+        setup.goal.update(cx, |goal, cx| {
+            // A goal the user wrote stays. Only a suggestion they left as it was is swapped.
+            let written = goal.value();
+            if written.trim().is_empty() || TEMPLATES.iter().any(|t| t.goal == written.as_ref()) {
+                goal.set_value(template_info(&setup.template).goal, window, cx);
+            }
+            goal.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn save_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(setup) = &mut self.setup else { return };
+        if setup.saving {
+            return;
+        }
+        let text = |state: &Entity<InputState>, cx: &App| state.read(cx).value().trim().to_owned();
+        let goal = setup.goal.read(cx).value().trim().to_owned();
+        let (name, check) = (text(&setup.name, cx), text(&setup.check, cx));
+        let changing = matches!(setup.purpose, Purpose::Change(_));
+        let (rules, commands) = (setup.rules.read(cx), setup.rules.commands(cx));
+        let branch = (!changing || setup.in_room).then(|| WorkstreamBranch { mode: setup.branch.clone(), name: (setup.branch != BranchMode::Current).then(|| text(&setup.branch_name, cx)), ..Default::default() });
+        let agents = setup.agents();
+        let problem = if let Err(problem) = &rules {
+            Some(problem.clone())
+        } else if goal.is_empty() && !setup.in_room {
+            Some("Describe the goal first.".to_owned())
+        } else if setup.folder.is_none() {
+            // A room can be set up before its folder is chosen.
+            (!setup.in_room).then(|| "Choose the folder to work in first.".into())
+        } else {
+            setup_problem(Some(&agents), Some(setup.parallel.into()), branch.as_ref(), Some(&check))
+        };
+        if problem.is_some() {
+            setup.error = problem;
+            return cx.notify();
+        }
+        let rules = rules.unwrap_or_default().map(|r| StreamRules { review: r.review && (agents.len() > 1 || agents[0].provider_id != setup.orchestrator.provider_id), ..r });
+        setup.error = None;
+        setup.saving = true;
+        // Until Git has answered, a workstream that exists keeps its number.
+        let parallel = if setup.together() || (changing && setup.git.is_none()) { setup.parallel } else { 1 };
+        let failed = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.pick(cx, |setup| setup.saving = false);
+        if let Purpose::Change(id) = setup.purpose.clone() {
+            let patch = StreamPatch { goal: (!goal.is_empty()).then_some(goal), rules, task_mode: None, branch: branch.filter(|b| setup.in_room && (b.mode != BranchMode::Current || setup.git.is_some())), orchestrator: Some(setup.orchestrator.clone()), autonomy: Some(setup.autonomy.clone()), agents: Some(agents), parallel: Some(parallel), check: Some(check) };
+            return self.work_or(window, cx, move |engine| {
+                engine.store.patch_stream(&id, patch)?;
+                Ok(engine.change_room(&id, |room| Ok(room.command_rules = commands))?.0)
+            }, |this, room, window, cx| {
+                this.take_room(room, cx);
+                this.close_setup(window, cx);
+                this.tell("Settings saved".into(), cx);
+            }, failed);
+        }
+        let from = if let Purpose::From(id) = &setup.purpose { Some(id.clone()) } else { None };
+        let choices = WorkstreamSetup {
+            name,
+            workspace_path: setup.folder.clone(),
+            template: setup.template.clone(),
+            goal: goal.clone(),
+            orchestrator: setup.orchestrator.clone(),
+            agents,
+            parallel,
+            check,
+            branch,
+            autonomy: setup.autonomy.clone(),
+            rules,
+            task_mode: None,
+        };
+        let fresh = from.is_none();
+        self.work_or(window, cx, move |engine| {
+            let room = match from {
+                Some(id) => engine.store.to_workstream(&id, &choices)?,
+                None => engine.store.create_workstream(&choices)?,
+            };
+            Ok(if commands.is_some() { engine.store.change(&room.id, |room| -> Outcome<()> { room.command_rules = commands; Ok(()) })?.0 } else { room })
+        }, move |this, room, window, cx| {
+            let id = room.id.clone();
+            if fresh { this.add_room(room, window, cx) } else { this.take_room(room, cx) }
+            this.rooms_changed(&id);
+            this.close_setup(window, cx);
+            if window.viewport_size().width > px(1240.) {
+                this.set_panel(Some(Panel::Tasks), cx);
+            }
+            // The goal starts the work.
+            this.deliver(&id, goal.clone(), vec![], Back::Box(Draft { text: goal, files: vec![] }), window, cx);
+        }, failed);
+        cx.notify();
+    }
+
+    // --- Drawing
+
+    pub fn render_setup(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(setup) = &self.setup else { return div().into_any_element() };
+        let view = window.viewport_size();
+        let changing = matches!(setup.purpose, Purpose::Change(_));
+        let from = matches!(setup.purpose, Purpose::From(_));
+        let (heading, action) = if setup.in_room { ("Orchestrator settings", "Save changes") } else if changing { ("Workstream settings", "Save changes") } else if from { ("Turn into workstream", "Turn into workstream") } else { ("New workstream", "Start workstream") };
+        let choosing = setup.choosing;
+        let action = if choosing { "Continue" } else { action };
+        let width = px(if choosing { 600. } else { 900. }).min(view.width * 0.94);
+        let body = if choosing { self.templates(setup, from, cx).into_any_element() } else {
+            let tabs = [(Page::Team, "Team"), (Page::Rules, "Rules"), (Page::Checks, "Benchmark and commands")].map(|(page, name)| {
+                let on = setup.page == page;
+                pressable(name, name).h(px(36.)).flex().items_center().border_b_1().border_color(if on { c(TEXT) } else { transparent_black() }).text_size(px(14.)).text_color(c(if on { TEXT } else { MUTED })).hover(|s| s.text_color(c(TEXT))).on_click(cx.listener(move |this, _, _, cx| this.pick(cx, |setup| setup.page = page))).child(name)
+            });
+            let page = match setup.page {
+                Page::Team => self.details(setup, changing, cx),
+                Page::Rules => self.rules_page(setup, cx),
+                Page::Checks => self.checks_page(setup, cx),
+            };
+            div().child(div().flex().gap(px(20.)).mx(px(26.)).mb(px(14.)).border_b_1().border_color(c(LINE)).children(tabs)).child(page).into_any_element()
+        };
+        let busy = changing && self.live.busy(&self.room().id);
+        let foot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(62.))
+            .pl(px(26.))
+            .pr(px(19.))
+            .border_t_1()
+            .border_color(c(LINE))
+            .when(!choosing && !changing, |this| {
+                this.child(button("setup-back", "Back", false).ml(px(-14.)).min_h(px(35.)).border_color(transparent_black()).text_size(px(14.)).text_color(c(SOFT)).child(icon(glyph::ARROW_LEFT, 15.0, SOFT)).child("Back").on_click(cx.listener(|this, _, _, cx| this.pick(cx, |setup| setup.choosing = true))))
+            })
+            .when(busy, |this| this.child(div().flex_1().min_w_0().text_size(px(13.5)).text_color(c(MUTED)).child("Changes apply from the next step. A task already underway finishes with its agent.")))
+            .when(!busy, |this| this.child(div().flex_1()))
+            .when(changing, |this| this.child(button("setup-cancel", "Cancel", false).min_h(px(35.)).px(px(15.)).text_size(px(14.)).child("Cancel").on_click(cx.listener(|this, _, window, cx| this.close_setup(window, cx)))))
+            .child(
+                button("setup-go", action, true)
+                    .min_h(px(35.))
+                    .px(px(15.))
+                    .text_size(px(14.))
+                    .when(setup.saving, |this| this.child(spinner(15.0, self.beat)))
+                    .when(!setup.saving && !choosing && !changing, |this| this.child(icon(glyph::PLAY, 14.0, INK)))
+                    .child(action)
+                    .on_click(cx.listener(move |this, _, window, cx| if choosing { this.next_step(window, cx) } else { this.save_setup(window, cx) })),
+            );
+        let card = div()
+            .id("setup")
+            .role(Role::Dialog)
+            .aria_label(heading)
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(width)
+            .max_h(view.height * 0.92)
+            .border_1()
+            .border_color(c(EDGE_STRONG))
+            .rounded(px(14.))
+            .bg(c(CARD))
+            .shadow_lg()
+            .child(
+                div().flex().flex_none().items_center().justify_between().pt(px(17.)).pr(px(17.)).pb(px(11.)).pl(px(26.)).child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(heading)).child(icon_button("close-setup", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.close_setup(window, cx)))),
+            )
+            .child(div().id("setup-body").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .children(setup.error.clone().map(|error| div().flex_none().px(px(26.)).pb(px(14.)).text_size(px(13.5)).text_color(c(0xf3a198)).child(error)))
+            .child(foot);
+        backdrop("setup-layer", &self.layers.setup).child(card).into_any_element()
+    }
+
+    fn templates(&self, setup: &Setup, from: bool, cx: &Context<Self>) -> Div {
+        let more = if from { " This room’s conversation stays, and the orchestrator reads it as background." } else { "" };
+        div()
+            .child(div().px(px(26.)).text_size(px(14.)).line_height(px(21.5)).text_color(c(MUTED)).child(format!("Give a goal to an orchestrator. It plans the tasks, hands them to the agents you allow and checks each result.{more}")))
+            .child(div().flex().flex_col().mt(px(12.)).px(px(14.)).pt(px(2.)).pb(px(12.)).children(TEMPLATES.iter().map(|t| {
+                let on = t.id == setup.template;
+                pressable(t.title, t.title)
+                    .role(Role::RadioButton)
+                    .flex()
+                    .gap(px(14.))
+                    .px(px(12.))
+                    .py(px(11.))
+                    .rounded(px(9.))
+                    .when(on, |this| this.bg(c(HOVER)))
+                    .when(!on, |this| this.hover(|s| s.bg(rgba(0xffffff06))))
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        this.pick(cx, |setup| setup.template = t.id.clone());
+                        if event.click_count() > 1 {
+                            this.next_step(window, cx);
+                        }
+                    }))
+                    .child(icon(template_glyph(&t.id), 18.0, if on { TEXT } else { MUTED }).mt(px(2.)))
+                    .child(div().flex_1().min_w_0().child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(t.title)).child(div().mt(px(1.)).text_size(px(13.5)).line_height(px(19.5)).text_color(c(MUTED)).child(t.desc)))
+            })))
+    }
+
+    fn details(&self, setup: &Setup, changing: bool, cx: &Context<Self>) -> Div {
+        let committed = setup.committed();
+        let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(19.));
+        let goal = field("Goal").child(div().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(&setup.goal).appearance(false).bordered(false).aria_label("Goal").text_size(px(14.)).line_height(px(21.))));
+        let folder = field("Where it runs")
+            .child(
+                select("setup-folder")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .child(icon(glyph::FOLDER_OPEN, 16.0, MUTED))
+                    .child(div().flex_1().min_w_0().truncate().child(setup.folder.clone().unwrap_or_else(|| "Choose a folder on this computer".into())))
+                    .child(div().flex_none().underline().child(if setup.folder.is_some() { "Change" } else { "Choose" }))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.choose_folder(window, cx, |this, folder, window, cx| {
+                            this.pick(cx, |setup| setup.folder = Some(folder));
+                            this.look_at_folder(window, cx);
+                        });
+                    })),
+            )
+            .child(hint("Changes are written straight to this folder. You can revert each one from Changes."));
+        let check = field("Check before work goes in").child(well(Input::new(&setup.check).aria_label("Check command"))).child(hint(format!(
+            "{} It runs without asking, like a command you type.",
+            if committed { "Runs in each task’s copy, after the latest work is brought in. The work goes in only if it passes." } else { "Runs in the folder after each task. Without Git, work that fails is already in the folder." }
+        )));
+        let level = setup.autonomy.clone();
+        let trigger = select("setup-autonomy").child(icon(autonomy_glyph(&level), 16.0, MUTED)).child(div().flex_1().child(autonomy_title(&level))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let about = AUTONOMY_LEVELS.iter().find(|l| l.id == level).map_or("", |l| l.desc);
+        let autonomy = field("Autonomy").child(self.menu(Menu::Setup("autonomy"), Anchor::TopLeft, trigger, move |_, _, cx| autonomy_rows(&level, |this, level, _, cx| this.pick(cx, |setup| setup.autonomy = level), cx), cx).trigger_style(StyleRefinement::default().w_full())).child(hint(about));
+        let same = setup.same;
+        let left = column()
+            .when(!changing, |this| this.child(field("Name").child(well(Input::new(&setup.name).aria_label("Workstream name")))))
+            .child(goal)
+            .when(!changing, |this| this.child(folder))
+            .child(check)
+            .when(!changing || setup.in_room, |this| this.child(self.branches(setup, cx)))
+            .child(autonomy);
+        let right = column()
+            .child(self.model_field("Orchestrator", "Plans the work and checks the results.", &setup.orchestrator, |setup| &mut setup.orchestrator, cx))
+            .child(
+                pressable("same-model", "Use the same model for the agent").role(Role::CheckBox).flex().items_center().gap(px(10.)).mt(px(-7.)).text_size(px(14.)).text_color(c(SOFT)).child(tick(same, false)).child("Use the same model for the agent").on_click(cx.listener(|this, _, _, cx| {
+                    this.pick(cx, |setup| {
+                        setup.same = !setup.same;
+                        setup.agent = setup.orchestrator.clone();
+                    });
+                })),
+            )
+            .when(!same, |this| this.child(self.model_field("Agent", "Does the tasks.", &setup.agent, |setup| &mut setup.agent, cx)))
+            .child(self.helpers(setup, cx))
+            .child(self.at_once(setup, cx));
+        div().flex().gap(px(34.)).px(px(26.)).pt(px(6.)).pb(px(22.)).child(left).child(right)
+    }
+
+    fn branches(&self, setup: &Setup, cx: &Context<Self>) -> Div {
+        let git = setup.git.clone().unwrap_or_default();
+        let committed = setup.committed();
+        let current = git.branch.as_ref().map_or_else(|| "Current branch".to_owned(), |name| format!("Current branch ({name})"));
+        let rows = [(BranchMode::Current, current), (BranchMode::Local, "New local branch".into()), (BranchMode::GitHub, "New branch on GitHub".into())].map(|(mode, label)| {
+            let on = setup.branch == mode;
+            let possible = mode == BranchMode::Current || (committed && (mode != BranchMode::GitHub || git.origin.is_some()));
+            let row = pressable(SharedString::from(format!("branch-{mode}")), label.clone()).role(Role::RadioButton).flex().items_center().gap(px(10.)).min_h(px(28.)).text_color(c(if possible { SOFT } else { FAINT })).child(tick(on, true)).child(label);
+            if possible {
+                row.on_click(cx.listener(move |this, _, window, cx| {
+                    let mode = mode.clone();
+                    this.pick(cx, |setup| setup.branch = mode);
+                    let Some(setup) = this.setup.as_ref().filter(|s| s.branch != BranchMode::Current) else { return };
+                    if setup.branch_name.read(cx).value().is_empty() {
+                        let (name, goal) = (setup.name.read(cx).value(), setup.goal.read(cx).value());
+                        let from = if name.trim().is_empty() { goal.lines().next().unwrap_or_default().to_owned() } else { name.to_string() };
+                        setup.branch_name.update(cx, |state, cx| state.set_value(suggested_branch(&from), window, cx));
+                    }
+                }))
+            } else if committed && mode == BranchMode::GitHub {
+                row.cursor_default().tooltip(tip("This repository has no origin on GitHub."))
+            } else {
+                row.cursor_default()
+            }
+        });
+        field("Where the work goes").children(rows).when(setup.branch != BranchMode::Current, |this| this.child(div().mt(px(6.)).child(well(Input::new(&setup.branch_name).aria_label("Branch name"))))).child(hint(setup.branch_hint()))
+    }
+
+    fn helpers(&self, setup: &Setup, cx: &Context<Self>) -> Div {
+        let chosen = setup.agents();
+        let main = setup.main_agent().provider_id.clone();
+        let rows = self.connected().into_iter().enumerate().map(|(at, agent)| {
+            let first = agent.id == main;
+            let own = chosen.iter().find(|a| a.provider_id == agent.id);
+            let on = own.is_some();
+            let fallback = AgentChoice { provider_id: agent.id.clone(), model: agent.model.clone(), reasoning_effort: agent.reasoning_effort.clone(), ..Default::default() };
+            let model = model_name(own.unwrap_or(&fallback));
+            let name = short_label(&agent.id).to_owned();
+            let row = pressable(SharedString::from(format!("allow-{}", agent.id)), format!("Allow {name}"))
+                .role(Role::Switch)
+                .flex()
+                .items_center()
+                .gap(px(11.))
+                .min_h(px(42.))
+                .px(px(11.))
+                .when(at > 0, |this| this.border_t_1().border_color(c(EDGE)))
+                .child(mark(&agent.id, 17.0).when(!on, |this| this.opacity(0.45)))
+                .child(div().flex_none().child(name))
+                .child(div().flex_1().min_w_0().flex().justify_end().text_size(px(13.)).text_color(c(MUTED)).child(div().truncate().child(if first { format!("Main agent, {model}") } else { model })))
+                .child(switch(on, first));
+            if first {
+                return row.cursor_default();
+            }
+            row.on_click(cx.listener(move |this, _, _, cx| {
+                let choice = fallback.clone();
+                this.pick(cx, |setup| if on { setup.helpers.retain(|h| h.provider_id != choice.provider_id) } else { setup.helpers.push(choice) });
+            }))
+        });
+        field("Agents that can take tasks").child(div().border_1().border_color(c(EDGE)).rounded(px(9.)).children(rows)).child(hint("The orchestrator picks an agent for each task. The others use the model set for them in Settings."))
+    }
+
+    fn at_once(&self, setup: &Setup, cx: &Context<Self>) -> Div {
+        let together = setup.together();
+        let count = if together { setup.parallel } else { 1 };
+        let words = |n: u32| if n == 1 { "One at a time".to_owned() } else { format!("{n} at once") };
+        let trigger = select("setup-parallel").child(div().flex_1().child(words(count))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let choice = if together {
+            self.menu(Menu::Setup("parallel"), Anchor::TopLeft, trigger, move |_, _, cx| {
+                sheet(292.).children((1..=MAX_PARALLEL).map(|n| Item::new(("at-once", n as usize), words(n)).chosen(n == count).on(cx, move |this, _, cx| this.pick(cx, |setup| setup.parallel = n)))).into_any_element()
+            }, cx)
+            .trigger_style(StyleRefinement::default().w_full())
+            .into_any_element()
+        } else {
+            trigger.opacity(0.45).cursor_default().into_any_element()
+        };
+        field("Agents at once").child(choice).child(hint(if together { "Each one works in its own copy of the project, on its own Git branch. One agent can also take several tasks at once." } else { "Agents work one at a time here. Working at once needs a Git repository with a commit, on a branch." }))
+    }
+
+    fn model_field(&self, label: &'static str, about: &'static str, value: &AgentChoice, place: fn(&mut Setup) -> &mut AgentChoice, cx: &Context<Self>) -> Div {
+        let team = self.team.clone().unwrap_or_default();
+        let agy = has_agy(&team);
+        let agent = team.providers.get(&value.provider_id).cloned().unwrap_or_default();
+        let levels = effort_levels(&value.provider_id, &agent.mode, &value.model, agy);
+        let effort = effective_effort(&value.provider_id, &agent.mode, &value.model, &value.reasoning_effort, agy);
+        let words = |level: &ReasoningEffort| if *level == ReasoningEffort::Default { "Auto effort".to_owned() } else { format!("{} effort", effort_label(level).0.split(" (").next().unwrap_or_default()) };
+        let connected = self.connected().iter().any(|a| a.id == value.provider_id);
+        let name = if connected { model_name(value) } else { format!("{} (not connected)", short_label(&value.provider_id)) };
+        let (menu, effort_menu) = if label == "Agent" { ("agent", "agent-effort") } else { ("orchestrator", "orchestrator-effort") };
+        let trigger = select(menu).child(mark(&value.provider_id, 16.0)).child(div().flex_1().min_w_0().truncate().child(name)).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let current = value.clone();
+        let model = self.menu(Menu::Setup(menu), Anchor::TopLeft, trigger, move |this, _, cx| {
+            let Some(team) = this.team.clone() else { return div().into_any_element() };
+            let mut list = sheet(340.);
+            for agent in this.connected() {
+                list = list.child(title(format!("{} · {}", short_label(&agent.id), agent.mode.as_str().to_uppercase())));
+                for model in models(&team, agent, &current) {
+                    let on = agent.id == current.provider_id && model == current.model;
+                    let (id, chosen) = (agent.id.clone(), model.clone());
+                    let words = if model == "default" { "Default model".to_owned() } else { model.clone() };
+                    list = list.child(Item::new(SharedString::from(format!("model-{id}-{model}")), words).icon(mark(&id, 16.0)).chosen(on).on(cx, move |this, _, cx| {
+                        let (id, model) = (id.clone(), chosen.clone());
+                        this.pick(cx, |setup| {
+                            let choice = place(setup);
+                            (choice.provider_id, choice.model) = (id, model);
+                        });
+                    }));
+                }
+            }
+            list.into_any_element()
+        }, cx)
+        .trigger_style(StyleRefinement::default().w_full());
+        let trigger = select(effort_menu).child(div().flex_1().min_w_0().truncate().child(words(&effort))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let effort = if levels.len() < 2 {
+            trigger.opacity(0.45).cursor_default().tooltip(tip(format!("{} has no effort setting here.", short_label(&value.provider_id)))).into_any_element()
+        } else {
+            self.menu(Menu::Setup(effort_menu), Anchor::TopRight, trigger, move |_, _, cx| {
+                sheet(200.)
+                    .children(levels.iter().enumerate().map(|(at, level)| {
+                        let chosen = level.clone();
+                        Item::new((effort_menu, at), words(level)).chosen(*level == effort).on(cx, move |this, _, cx| {
+                            let level = chosen.clone();
+                            this.pick(cx, |setup| place(setup).reasoning_effort = level);
+                        })
+                    }))
+                    .into_any_element()
+            }, cx)
+            .trigger_style(StyleRefinement::default().w_full())
+            .into_any_element()
+        };
+        field(label).child(div().flex().gap(px(8.)).child(div().flex_1().min_w_0().child(model)).child(div().w(px(140.)).flex_none().child(effort))).child(hint(about))
+    }
+}
