@@ -1,6 +1,6 @@
 {
   "name": "ai-agent-room",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Multi-model desktop AI workspace connecting Claude, ChatGPT, Gemini, Ollama, and OpenRouter via API keys and local CLIs.",
   "homepage": "https://github.com/bc160201983/AI-Agent-Room",

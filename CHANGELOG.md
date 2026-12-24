@@ -2,6 +2,34 @@
 
 Each section below is also the notes for that version's GitHub release.
 
+## 1.0.1 — 2026-12-24
+
+### New
+
+- **Graphite look**: a calmer dark design for the desktop app. Two greys carry the layout, and colour only marks what is live, what needs you and what went wrong. Settings has a list on the left and one row per setting. Your rooms, workstreams and settings stay as they were.
+- **Your phone**: the Android app in `mobile/` follows and steers the app on your PC through Tailscale. See rooms, plans and what every agent is doing, send messages, approve commands, and **Stop** or **Continue**. Turn it on in **Settings → General → Phone and other PCs**. The phone app is built from the `mobile/` folder and is not one of the downloads below.
+- **Your other PCs**: pair the app on your other PCs and see their rooms in the sidebar, with what each agent is doing. Send messages, approve commands, and stop or continue work there.
+- **Live status line**: under the latest message, with what each agent is doing and for how long. The current plan sits above it while agents work.
+- **Side chat talks to the orchestrator**: in a workstream, the side chat answers questions and passes your instructions to the orchestrator, which acts on them at its next step without stopping the work.
+
+### Fixes
+
+- Agents that keep asking for files they already read are pointed back to them. If they keep going, they are stopped with a report, and the orchestrator can give the task to another agent. Tasks take fewer steps.
+- ChatGPT's file requests are no longer lost when it writes more than one message in a step, which made it report that the workspace was offline. When ChatGPT uses its own connectors, the room shows it.
+- Opening the app a second time brings the open window to the front instead of starting a second copy that saved over the first one's rooms.
+
+### Downloads
+
+| System | File |
+| --- | --- |
+| macOS, Apple silicon | `AI-Agent-Room-1.0.1-mac-arm64.dmg` |
+| macOS, Intel | `AI-Agent-Room-1.0.1-mac-x64.dmg` |
+| Windows 10 or 11, 64-bit | `AI-Agent-Room-1.0.1-windows-x64-setup.exe` |
+| Linux, 64-bit | `AI-Agent-Room-1.0.1-linux-x86_64.AppImage` |
+| Debian and Ubuntu, 64-bit | `AI-Agent-Room-1.0.1-linux-amd64.deb` |
+
+If you have 1.0.0, the app offers this update. The installers are not yet signed with an Apple or Microsoft developer certificate, so macOS and Windows warn you the first time you open the app. See [Opening the app the first time](https://github.com/bc160201983/AI-Agent-Room#download) for what to do. Checksums are in `SHA256SUMS.txt`.
+
 ## 1.0.0 — 2026-12-23
 
 The first release of AI Agent Room, a desktop app where Claude, ChatGPT, Gemini, Ollama and OpenRouter plan, write and review code together.
