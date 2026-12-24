@@ -23,6 +23,8 @@ export interface ChatTurnMessage {
   replay?: ProviderReplay;
   // A message the user sent while the agent worked. Attached images stay on the request itself.
   note?: boolean;
+  // Set on the message that holds the summary of shortened steps: its text before that, and the summary's lines.
+  shortened?: { before: string; steps: number; lines: { text: string; note: boolean }[]; content: string };
 }
 
 // The provider's own content for an assistant turn, sent back unchanged so it keeps its reasoning.
@@ -87,20 +89,24 @@ export interface CompletionResponse {
 export class ProviderError extends Error {
   readonly retryable: boolean;
   readonly statusCode?: number;
+  // A plan or rate limit, which resets on its own.
   readonly isRateLimit: boolean;
+  // The service or the connection is down for now.
+  readonly isOutage: boolean;
 
   constructor(
     message: string,
-    options: { retryable?: boolean; statusCode?: number; isRateLimit?: boolean } = {}
+    options: { retryable?: boolean; statusCode?: number; isRateLimit?: boolean; isOutage?: boolean } = {}
   ) {
     super(message);
     this.name = 'ProviderError';
     this.retryable = Boolean(options.retryable);
     this.statusCode = options.statusCode;
     this.isRateLimit = Boolean(options.isRateLimit);
+    this.isOutage = Boolean(options.isOutage);
   }
 }
 
 export function isRetryableHttpStatus(status: number): boolean {
-  return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+  return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 529;
 }

@@ -17,6 +17,8 @@ export const enabledProviders = orderedTeam;
 interface Route {
   single?: boolean;
   exclude?: ProviderId[];
+  // The only agents that may answer. A workstream names its team, so nobody else stands in.
+  only?: ProviderId[];
   messageId?: string;
   phase?: 'answer' | 'judge';
   // Leave the room's live view alone. Used for work beside the main run.
@@ -114,9 +116,10 @@ export class ProviderRouter {
   async call(roomId: string, primary: ProviderId, settings: AppSettings,
     build: (provider: ProviderConfig) => Request, options: Route = {}) {
     const candidates = enabledProviders(settings)
-      .filter(p => (!options.single || p.id === primary) && !options.exclude?.includes(p.id))
+      .filter(p => (!options.single || p.id === primary) && !options.exclude?.includes(p.id) && (!options.only || options.only.includes(p.id)))
       .sort((a,b) => Number(b.id === primary) - Number(a.id === primary));
     let reason = '';
+    let first: unknown;
     for (const cfg of candidates) {
       const req = build(cfg);
       req.signal?.throwIfAborted();
@@ -130,24 +133,25 @@ export class ProviderRouter {
       const lookup = this.registry.price?.(cfg);
       const rate = lookup && await lookup;
       req.signal?.throwIfAborted();
-      const reservation = this.costs.reserve(roomId, cfg, req, rate);
-      req.signal?.addEventListener('abort', reservation.release, { once: true });
+      let reservation: ReturnType<CostTracker['reserve']> | undefined;
       let accepting = true;
       try {
+        const held = reservation = this.costs.reserve(roomId, cfg, req, rate);
+        req.signal?.addEventListener('abort', held.release, { once: true });
         let last = 0;
         const progress = (text: string) => options.quiet || this.emit({
           type: 'progress', roomId, at: Date.now(), providerId: cfg.id, messageId: options.messageId, phase: options.phase, text,
         });
         progress('');
         const response = await this.registry.complete(cfg.id, {
-          ...req, maxOutputTokens: reservation.maxOutputTokens,
+          ...req, maxOutputTokens: held.maxOutputTokens,
           // Direct CLI file changes would skip the diff review queue.
           readOnly: cfg.mode === 'cli' || req.readOnly,
           onProgress: text => {
             if (!accepting || req.signal?.aborted || Date.now() - last < 80) return;
             last = Date.now();
             // CLI markers can contain entire files. Only surface public response text.
-            const output = text.split('<<<TOOL_CALL>>>', 1)[0].trimEnd();
+            const output = text.split(/<<<(?:TOOL_CALL>>>|RUN_ENDS)/, 1)[0].trimEnd();
             progress(output.slice(-8000));
             req.onProgress?.(output);
           },
@@ -161,12 +165,17 @@ export class ProviderRouter {
           fallbackFrom: reason ? { from: primary, reason } : undefined };
       } catch (err) {
         req.signal?.throwIfAborted();
-        if (!(err instanceof ProviderError) || !err.retryable || cfg === candidates.at(-1)) throw err;
-        reason ||= err.message;
+        // A stand-in that can't run is passed over. If nobody can answer, the first agent's problem is the one to report.
+        first ??= err;
+        if (cfg === candidates[0] && !(err instanceof ProviderError && err.retryable)) throw err;
+        if (cfg === candidates.at(-1)) throw first;
+        reason ||= err instanceof Error ? err.message : String(err);
       } finally {
         accepting = false;
-        req.signal?.removeEventListener('abort', reservation.release);
-        reservation.release();
+        if (reservation) {
+          req.signal?.removeEventListener('abort', reservation.release);
+          reservation.release();
+        }
       }
     }
     throw new Error('No available providers. Connect an agent in Settings.');

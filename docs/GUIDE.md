@@ -19,7 +19,7 @@ Install the app from the [latest release](https://github.com/bc160201983/AI-Agen
 
 In Lead mode, the app calls in teammates when the lead has worked for 180 seconds, or taken 8 steps, without an answer or real progress such as an edit. Time spent writing a reply or an edit doesn't count, and neither does waiting for your approval or a review. A reply in progress is stopped only after a 15-second pause past the limit. ChatGPT through its local CLI, and file edits from Gemini by API or Ollama, arrive all at once, so the app can't see them being written and the limit still applies. You can change both limits in **Settings → Collaboration**.
 
-An agent can take up to 30 steps for one message, where a step is a round of reading, editing or running something. On the last step it must answer, and the app offers **Continue** so you can give it more. Change **Steps per message** in the same place. If your settings still had the old limits of 6 steps, 2 steps and 45 seconds, the app raised them once.
+An agent can take up to 30 steps for one message, where a step is a round of reading, editing or running something. On the last step it must answer, and the app offers **Continue** so you can give it more. Change **Steps per message** in the same place. When a long run’s conversation outgrows what a model can take, the app shortens its older steps to one line each and the work carries on. The instructions, your messages and the latest steps stay whole, and Activity shows **Shortened … earlier steps to make room**. If your settings still had the old limits of 6 steps, 2 steps and 45 seconds, the app raised them once.
 
 ## Workstreams
 
@@ -41,6 +41,16 @@ It runs on this computer, in the folder you choose, while the app is open. The g
 - **Where the work goes**: **Current branch** works on the branch you are on. **New local branch** makes a branch from it and works there, so your branch stays as it was until you merge. **New branch on GitHub** also pushes the branch, and each task's work once it goes in, to the repository's `origin`, using your own Git sign-in. Pushing never happens otherwise. You choose this when you start, and can't change it later. If you switch branches yourself, the workstream switches back to its branch when it next runs.
 
 With one agent at a time and no check, edits are written straight to the folder, as before. Each task's merge shows in its reply as Git steps, and a merged change can still be reverted from the chat.
+
+A run goes on until the goal is met, however many steps that takes. When the orchestrator stops early, for example to ask whether it should continue, the app sends it back to the tasks that are left. When the list is finished, the orchestrator compares the goal with what was really checked and adds the tasks that are missing. A run ends on its own only when:
+
+- the goal is met.
+- it needs a decision or access that only you can give. It does the tasks that can go ahead first.
+- you asked it to stop.
+- it is going in circles: no agent has finished a turn in the last 80 steps.
+- an agent reports an error that waiting won’t fix, such as being signed out, or your budget cap is reached.
+
+When an agent reaches its plan limit, or its service or your connection is down, another agent on the team stands in. If nobody can answer, the run waits and tries again, every 15 minutes at most for a limit and every 10 for an outage. Activity shows **Asking … again when its limit resets** with the time of the next try. To stop waiting, choose another agent in the workstream’s settings. The computer has to stay on and awake, with the app open.
 
 **Stop** ends the work and puts the current task back on the list. **Continue** carries on with what is left, starting with a task that was stopped partway, also after the app restarts. The agent gets its earlier report on that task and continues from there instead of starting over. A message you write while it works waits until the run finishes. Choose **Send now** on it to pass it on straight away: each agent at work reads it at its next step, and the orchestrator before its next turn. If you ask it to stop and save, the agents save their work and the orchestrator ends the run, saying what is done and what is left. **Stop** ends the run at once. Choose the orchestrator’s name in the message box to change the goal, models or autonomy. Changes apply from the next step, also while it works, and a task already underway finishes with its agent. You can also ask in the chat, for example “use Claude for the tasks” or “let Claude orchestrate”. The orchestrator can switch to an agent you name, but never changes the team on its own.
 

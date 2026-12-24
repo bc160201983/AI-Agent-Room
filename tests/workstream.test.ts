@@ -68,6 +68,8 @@ function setup(orchestrator: Script, agent: Script, options: Partial<WorkstreamS
   return { store, root, engine, events, calls, room, stream, start, command, asked };
 }
 const last = (req: { messages: { content: string }[] }) => req.messages.at(-1)!.content;
+// How an orchestrator ends a run.
+const met = '\n<<<RUN_ENDS: goal met>>>', needsUser = '\n<<<RUN_ENDS: needs user>>>', userAsked = '\n<<<RUN_ENDS: user asked>>>';
 
 describe('Workstreams', () => {
   it('plans tasks, gives them to the other model and checks the result', async () => {
@@ -124,7 +126,7 @@ describe('Workstreams', () => {
   });
 
   it('can use two models from the same provider', async () => {
-    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' })) : reply('Done.'),
+    const s = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' })) : reply('Done.' + met),
       () => reply('Did it.'), { orchestrator: { providerId: 'claude', model: 'opus', reasoningEffort: 'high' }, agent: { providerId: 'claude', model: 'haiku', reasoningEffort: 'low' } });
     await s.start();
     expect(s.calls.map(c => c.part + ' ' + c.model + ' ' + c.effort)).toEqual(['orchestrator opus high', 'agent haiku low', 'orchestrator opus high']);
@@ -138,27 +140,30 @@ describe('Workstreams', () => {
     expect(fs.existsSync(path.join(s.root, 'old.ts'))).toBe(true);
   });
 
-  it('reminds the orchestrator once about unfinished tasks, then lets it stop', async () => {
+  it('sends the orchestrator back to unfinished tasks, and lets it stop when it keeps stopping', async () => {
     const prompts: string[] = [];
     const s = setup((req, round) => {
       prompts.push(last(req));
       return round === 1 ? reply('', call('add_tasks', { tasks: 'One\nTwo' })) : reply('Next I will do TASK-1.');
     }, () => reply('Not expected'));
     const room = await s.start();
-    expect(prompts).toHaveLength(3);
-    expect(prompts[2]).toContain('still to do: TASK-1, TASK-2');
+    expect(prompts).toHaveLength(5);
+    for (const prompt of prompts.slice(2)) expect(prompt).toContain('still to do: TASK-1, TASK-2');
+    // Its repeated announcement shows once.
+    expect(room.messages.at(-1)!.content).toBe('Next I will do TASK-1.');
     expect(room.workstream!.tasks.every(t => t.status === 'todo')).toBe(true);
-    // A question is a real stop.
+    // It is asked once whether a question can wait. The second time, it is a real stop.
     const q = setup((_req, round) => round === 1 ? reply('', call('add_tasks', { tasks: 'One' })) : reply('Which database should I use?'), () => reply(''));
-    await q.start();
-    expect(q.calls).toHaveLength(2);
+    const answer = await q.start();
+    expect(q.calls).toHaveLength(3);
+    expect(answer.messages.at(-1)!.content).toBe('Which database should I use?');
   });
 
   it('reports a failed task to the orchestrator and marks it blocked', async () => {
     let told = '';
     const s = setup((req, round) => {
       if (round === 1) return reply('', call('add_tasks', { tasks: 'One' }), call('run_task', { task: 1, instructions: 'Go' }));
-      told = last(req);
+      told ||= last(req);
       return reply('The agent is unavailable.');
     }, () => { throw new Error('Budget cap reached'); });
     const room = await s.start();
@@ -188,7 +193,7 @@ describe('Workstreams', () => {
       if (round === 2) { told = last(req); return reply('Stopping here.'); }
       if (round === 3) return reply('', call('run_task', { task: 1, instructions: 'Make the change' }));
       history ||= round > 4 ? req.messages.map(m => m.content).join('\n') : '';
-      return reply('Finished.');
+      return reply('Finished.' + met);
     }, (req, round) => {
       if (!req.tools) return reply('Still reading.');
       if (round > 6) { brief = req.messages[0].content; return reply('Did it.'); }
@@ -205,6 +210,40 @@ describe('Workstreams', () => {
     expect(history).toContain('(stopped early: it kept rereading what it had already read)');
     expect(brief).toContain('did not finish: it kept rereading what it had already read, so it was stopped. Read only what you still need, then make the change.');
     expect(s.stream().tasks[0]).toMatchObject({ status: 'done', result: 'Did it.' });
+  });
+
+  it('shortens the orchestrator’s conversation when it grows too long, and carries on with the tasks', async () => {
+    let after: { tools: boolean; first: string; size: number } | undefined;
+    let reread = '';
+    const report = 'Did it.' + ' The check passed.'.repeat(40);
+    const s = setup((req, round) => {
+      const long = 'Notes ' + round + ' ' + 'x'.repeat(150_000);
+      if (round === 1) return reply(long, call('add_tasks', { tasks: 'One\nTwo' }), call('run_task', { task: 1, instructions: 'Go' }));
+      if (round === 2) return reply(long, call('read_file', { path: 'a.ts' }));
+      if (round === 3) return reply(long, call('read_file', { path: 'old.ts' }));
+      if (round === 4) {
+        after = { tools: !!req.tools, first: req.messages.map(m => m.content).join('\n'), size: req.messages.reduce((sum, m) => sum + m.content.length, 0) };
+        return reply('', call('read_file', { path: 'a.ts' }), call('run_task', { task: 2, instructions: 'Go' }));
+      }
+      reread ||= req.messages.filter(m => m.role === 'tool').at(-2)?.content ?? '';
+      return reply('Finished.');
+    }, () => reply(report));
+    await s.start();
+    expect(after!.tools).toBe(true);
+    // What it read is no longer in the conversation, so reading it again is not a repeat.
+    expect(reread).toContain('one');
+    expect(reread).not.toContain('already');
+    expect(after!.size).toBeLessThan(200_000);
+    expect(after!.first).toContain('2 earlier steps were shortened to one line each');
+    // Enough of each task's report stays for the orchestrator to know how it went.
+    expect(after!.first).toMatch(new RegExp('- run_task 1: .*' + report.slice(0, 700).replace(/\./g, '\\.')));
+    expect(after!.first).toContain('The tasks now:\nTASK-1 [done] One');
+    expect(after!.first).toContain('TASK-2 [todo] Two');
+    expect(s.stream().tasks.map(t => t.status)).toEqual(['done', 'done']);
+    const orchestrator = s.store.getRoom(s.room.id)!.messages.filter(m => m.workstream?.by === 'orchestrator');
+    expect(orchestrator.some(m => m.stepLimit)).toBe(false);
+    expect(orchestrator.flatMap(m => m.steps ?? []).filter(step => step.kind === 'memory').map(step => step.detail))
+      .toEqual(['Shortened 2 earlier steps to make room']);
   });
 
   it('reads again freely after a command, which may have changed files', async () => {
@@ -251,7 +290,7 @@ describe('Workstreams', () => {
       // Right after the stop, the model doubts its tools and asks instead of carrying on.
       if (round === 2) return reply('The room tools are not listed. Can you reconnect them?');
       if (round === 3) return reply('', call('run_task', { task: 1, instructions: 'Run the pairs that are left' }));
-      return reply('Stopping for now?');
+      return reply('Stopping for now?' + needsUser);
     }, (req, round) => {
       if (round === 1) return reply('Pair 1 is done: 172 ms per frame.', call('list_files', {}));
       if (round === 2) { reached(); return new Promise(() => {}); }
@@ -283,8 +322,9 @@ describe('Workstreams', () => {
     const done = s.stream().tasks[0];
     expect(done).toMatchObject({ status: 'done', result: 'Pairs 2 and 3 are done.' });
     expect(done.stoppedAt).toBeUndefined();
-    // Once the stopped task is out again, a question ends the run as usual.
-    expect(seen).toHaveLength(4);
+    // Once the stopped task is out again, a question ends the run as usual, after it is asked about the other task once.
+    expect(seen).toHaveLength(5);
+    expect(seen[4].last).toContain('still to do: TASK-2.');
     expect(seen[3].last).toContain('TASK-1 is marked done');
   });
 
@@ -300,7 +340,7 @@ describe('Workstreams', () => {
         return reply('', call('add_tasks', { tasks: 'Bench\nProfile' }), call('run_task', { task: 1, instructions: 'Run three pairs' }));
       }
       if (round === 2) return reply('', call('update_task', { task: 1, status: 'todo', note: 'Stopped by the user after pair 1.' }));
-      return reply('Stopped as you asked. Pair 1 is done, pairs 2 and 3 are left.');
+      return reply('Stopped as you asked. Pair 1 is done, pairs 2 and 3 are left.' + userAsked);
     }, (req, round) => {
       saw.push(req.messages.map(m => m.content).join('\n'));
       if (round === 1) {
@@ -389,7 +429,7 @@ describe('Workstreams', () => {
     s = setup((req, round) => {
       if (round === 2) seen.push(req.systemPrompt, last(req));
       return round === 1 ? reply('', call('add_tasks', { tasks: 'One\nTwo' }), call('run_task', { task: 1, instructions: 'Go' }))
-        : round === 2 ? reply('', call('run_task', { task: 2, instructions: 'Go' })) : reply('Finished.');
+        : round === 2 ? reply('', call('run_task', { task: 2, instructions: 'Go' })) : reply('Finished.' + met);
     }, (_req, round) => {
       // The user saves new settings while the first task works.
       if (round === 1) s.store.patchRoom(s.room.id, { workstream: {
@@ -416,7 +456,7 @@ describe('Workstreams', () => {
       if (round > 1) results.push(req.messages.filter(m => m.role === 'tool').map(m => m.content).join('\n'));
       return round === 1 ? reply('Switching.', call('add_tasks', { tasks: 'One' }), call('use_agent', { agent: 'claude', for: 'orchestrator' }))
         : round === 2 ? reply('', call('use_agent', { agent: 'claude', for: 'tasks' }), call('run_task', { task: 1, instructions: 'Go', agent: 'claude' }))
-        : reply('Finished.');
+        : reply('Finished.' + met);
     }, () => reply('Done.'));
     await s.start('Use Claude and continue');
     expect(results[0]).toContain('The user asked for Claude as the orchestrator. From the next step, it plans and checks');

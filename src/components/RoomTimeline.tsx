@@ -369,6 +369,8 @@ const MessageCard: React.FC<MessageCardProps> = ({
         <div className="step-limit">
           <CircleStop size={16}/>
           <span>{msg.rereading ? 'Stopped early: it kept asking for what it had already read.'
+            : msg.circling ? `Stopped: no agent finished a turn in the last ${msg.stepLimit} steps.`
+            : by?.by === 'orchestrator' ? 'Stopped at the app’s limit for one run.'
             : `Stopped at the limit of ${msg.stepLimit} steps for one ${by?.by === 'agent' ? 'task' : 'message'}.`} The work may not be finished.</span>
           {msg === room.messages.at(-1) && !isRunning && <button onClick={onContinue}><Play size={13}/>Continue</button>}
         </div>

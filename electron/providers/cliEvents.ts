@@ -22,6 +22,7 @@ function commandAction(command: string): [WorkKind, string] {
 const roomRequest = /<<<TOOL_CALL>>>[\s\S]*?<<<END_TOOL_CALL>>>/g;
 const sameRequest = (a: string, b: string) => a.replace(/\s+/g, '') === b.replace(/\s+/g, '');
 
+export const endedEarly = 'The CLI response ended early.';
 export const emptyGeminiReply = 'Gemini finished without returning an answer. Retry this response.';
 type EventOptions = Pick<CompletionRequest, 'providerId' | 'onWork' | 'onPlan' | 'onProgress' | 'onWriting' | 'cwd' | 'signal'> & {
   nativeReview?: boolean;
@@ -379,7 +380,7 @@ export class CliEvents {
     const earlier = this.asked.filter(request => !last.some(again => sameRequest(again, request)));
     return {
       text: [this.text.trim(), ...earlier].filter(Boolean).join('\n\n'), model: this.model, inputTokens: this.inputTokens, outputTokens: this.outputTokens,
-      error: this.error || (!this.completed ? 'The CLI response ended early.' : ''),
+      error: this.error || (!this.completed ? endedEarly : ''),
     };
   }
 }

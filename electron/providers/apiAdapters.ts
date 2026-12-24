@@ -36,6 +36,7 @@ async function fetchJsonWithHandling(
     const isAbort = err instanceof Error && err.name === 'AbortError';
     throw new ProviderError(`${providerLabel} network error: ${msg}`, {
       retryable: !isAbort,
+      isOutage: !isAbort,
     });
   }
 
@@ -62,7 +63,9 @@ async function fetchJsonWithHandling(
     throw new ProviderError(`${providerLabel} HTTP ${response.status}: ${detail}`, {
       statusCode: response.status,
       retryable: isRetryableHttpStatus(response.status),
-      isRateLimit: response.status === 429,
+      // An account without credit doesn't recover by waiting.
+      isRateLimit: response.status === 429 && !/insufficient_quota/i.test(rawText),
+      isOutage: response.status >= 500 && isRetryableHttpStatus(response.status),
     });
   }
 

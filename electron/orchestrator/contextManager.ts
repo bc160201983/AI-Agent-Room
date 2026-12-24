@@ -1,4 +1,4 @@
-import { ContextHealth, MemoryState, Room, RoomMessage } from '../../shared/types';
+import { ContextHealth, MemoryState, ProviderId, Room, RoomMessage } from '../../shared/types';
 import { PROVIDER_META } from '../../shared/pricing';
 import { ChatTurnMessage } from '../providers/types';
 
@@ -221,4 +221,78 @@ export function buildEscalationPacket(params: {
   ]
     .filter(Boolean)
     .join('\n\n');
+}
+
+// Everything read during a run is sent again with each step, so a run's conversation is kept under this size.
+export const contextLimit = (provider: ProviderId) => provider === 'ollama' ? 60_000 : 400_000;
+export function contentSize(messages: ChatTurnMessage[]) {
+  return messages.reduce((sum, m) => sum + m.content.length + (m.toolCalls ? JSON.stringify(m.toolCalls.map(c => c.arguments)).length : 0), 0);
+}
+
+const brief = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? flat.slice(0, max) + '…' : flat;
+};
+
+// One line for a step whose result is no longer kept in full: what it asked for and how it went.
+function stepLine(name: string, args: Record<string, unknown>, result: string) {
+  const text = (key: string) => typeof args[key] === 'string' || typeof args[key] === 'number' ? String(args[key]).trim() : '';
+  const lines = text('start_line') || text('end_line') ? ' lines ' + (text('start_line') || '1') + '–' + (text('end_line') || 'end') : '';
+  const target = [text('task'), text('path') && text('path') + lines, text('new_path') && '→ ' + text('new_path'), text('directory'),
+    text('query') && '"' + text('query') + '"', text('command')].filter(Boolean).join(' ');
+  // A task's report says what the orchestrator gave out and how it went, so more of it stays.
+  return '- ' + name + (target ? ' ' + brief(target, 240) : '') + ': ' + brief(result, name === 'run_task' ? 1200 : 300);
+}
+
+// What the room shows when a run's conversation was shortened.
+export const shortenedNote = (steps: number) => 'Shortened ' + steps + (steps > 1 ? ' earlier steps' : ' earlier step') + ' to make room';
+
+// When a run's conversation outgrows what a model takes, its older steps become one line each and the work carries on.
+// The first `head` messages (the instructions) and the latest steps stay whole, and so does everything the user wrote.
+// Returns how many steps were shortened, and where the instructions now end.
+export function compactConversation(messages: ChatTurnMessage[], head: number, limit: number, extra = ''): { steps: number; head: number } {
+  head = Math.min(head, messages.length);
+  // A step is an assistant turn and the results that follow it.
+  const starts = messages.flatMap((m, i) => i >= head && m.role === 'assistant' ? [i] : []);
+  if (starts.length < 2) return { steps: 0, head };
+  // Half the limit stays free, so this happens rarely. The latest step always stays whole.
+  const room = Math.floor(limit / 2) - contentSize(messages.slice(0, head));
+  let cut = starts[starts.length - 1];
+  for (let k = starts.length - 2; k > 0 && contentSize(messages.slice(starts[k])) <= room; k--) cut = starts[k];
+
+  const dropped = messages.slice(head, cut);
+  const calls = new Map(dropped.flatMap(m => m.toolCalls ?? []).map(c => [c.id, c]));
+  // The summary joins the instructions. A later shortening adds its lines to the earlier ones, in one summary.
+  const joined = messages[head - 1]?.role === 'user' ? messages[head - 1] : undefined;
+  const past = joined?.shortened?.content === joined?.content ? joined?.shortened : undefined;
+  let lines = [...past?.lines ?? []];
+  const add = (text: string, note = false) => lines.push({ text, note });
+  for (const m of dropped) {
+    if (m.role === 'tool') {
+      const call = m.toolCallId ? calls.get(m.toolCallId) : undefined;
+      add(stepLine(m.toolName || call?.name || 'tool', call?.arguments ?? {}, m.content));
+    } else if (m.role === 'user') add(m.note ? m.content.trim() : brief(m.content, 800), m.note);
+    else if (m.content.trim()) add('You wrote: ' + brief(m.content, 800));
+  }
+  // A run can go on for days, so the oldest lines make way. What the user wrote always stays.
+  let spare = Math.floor(limit / 8);
+  const kept = new Set([...lines].reverse().filter(l => l.note || (spare -= l.text.length + 1) >= 0));
+  lines = lines.filter(l => kept.has(l));
+
+  const steps = starts.filter(i => i < cut).length;
+  const total = steps + (past?.steps ?? 0);
+  const summary = '[This conversation grew too long for one request, so ' + total + ' earlier ' + (total > 1 ? 'steps were' : 'step was') + ' shortened to one line each.' +
+    ' Keep working on the task: changes stay as they are, and the tools work as before. What those steps did' + (kept.size && spare < 0 ? ', without the oldest ones' : '') + ':]\n' +
+    lines.map(l => l.text).join('\n') + (extra ? '\n\n' + extra : '') +
+    '\n[What those steps read or printed is no longer in this conversation. Read it again if you still need it.]';
+
+  const start = past ? past.before : joined?.content ?? '';
+  const content = start ? start + '\n\n' + summary : summary;
+  const shortened = { before: start, steps: total, lines, content };
+  if (joined) {
+    messages.splice(head - 1, cut - head + 1, { ...joined, content, shortened });
+    return { steps, head };
+  }
+  messages.splice(head, cut - head, { role: 'user', content, shortened });
+  return { steps, head: head + 1 };
 }

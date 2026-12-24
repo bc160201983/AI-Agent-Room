@@ -1,4 +1,4 @@
-import { CliEvents } from './cliEvents';
+import { CliEvents, endedEarly } from './cliEvents';
 export { parseAgyStreamJson } from './cliEvents';
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -98,7 +98,7 @@ function formatToolsForCli(tools: ToolDefinition[]): string {
     `${TOOL_END}`,
     'Use these room tools for file searches, reads and proposed changes so the user can follow them in chat. Use only these tools for this project, never your own connectors, apps or plugins: changes made through them skip the room and its review, and they may be offline.',
     'Group independent reads and searches in one response, one block per tool, then end your reply. The room runs them and gives you the results at your next turn. They never arrive while you keep working, so do not wait for them or look for another connection.',
-    'Everything you read stays in this conversation, so never ask for it again. Never write files directly.',
+    'Everything you read stays in this conversation, so never ask for it again unless a note in it says earlier steps were shortened. Never write files directly.',
     'Available tools:',
   ];
   for (const t of tools) {
@@ -166,11 +166,12 @@ function spawnBinary(
     signal?: AbortSignal;
     timeoutMs?: number;
     inactivityTimeoutMs?: number;
+    lingerMs?: number;
     onProgress?: (note: string) => void;
     events?: CliEvents;
     answerFollowUp?: string;
   }
-): Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }> {
+): Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean; finished: boolean }> {
   return new Promise((resolve, reject) => {
     const line = commandLine(binaryPath, args);
     const commandToRun = line.command;
@@ -189,6 +190,7 @@ function spawnBinary(
     let stderr = '';
     let settled = false;
     let timedOut = false;
+    let finished = false;
 
     const killTree = () => {
       if (child.pid && process.platform === 'win32') {
@@ -225,6 +227,17 @@ function spawnBinary(
     };
     resetInactivityTimer();
 
+    // Some CLIs stay open after their answer. It is complete, so close them instead of waiting for the time limit.
+    let lingerTimer: ReturnType<typeof setTimeout> | undefined;
+    const closeAfterAnswer = () => {
+      clearTimeout(lingerTimer);
+      if (!options.lingerMs || !options.events?.turnComplete) return;
+      lingerTimer = setTimeout(() => {
+        finished = true;
+        killTree();
+      }, options.lingerMs);
+    };
+
     let lastProgressAt = 0;
     let preview = '';
     child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
@@ -237,6 +250,7 @@ function spawnBinary(
           const followUp = options.events.beginAnswerFollowUp();
           child.stdin.end(followUp ? options.answerFollowUp : undefined);
         }
+        closeAfterAnswer();
         return;
       }
       stdout += chunk;
@@ -259,6 +273,7 @@ function spawnBinary(
       settled = true;
       if (timer) clearTimeout(timer);
       if (inactivityTimer) clearTimeout(inactivityTimer);
+      clearTimeout(lingerTimer);
       options.signal?.removeEventListener('abort', killTree);
       reject(err);
     });
@@ -268,8 +283,9 @@ function spawnBinary(
       settled = true;
       if (timer) clearTimeout(timer);
       if (inactivityTimer) clearTimeout(inactivityTimer);
+      clearTimeout(lingerTimer);
       options.signal?.removeEventListener('abort', killTree);
-      resolve({ stdout, stderr, exitCode: code, timedOut });
+      resolve({ stdout, stderr, exitCode: code, timedOut, finished });
     });
 
     child.stdin?.on('error', () => { /* process exit supplies the provider error */ });
@@ -492,6 +508,25 @@ const answerFollowUp = agyPrompt([
   'Give your final written answer directly. Explain any uncertainty and identify missing information without guessing.',
 ].join(' '));
 
+// Limits for one CLI reply. An agent that keeps reporting work may take long, one that goes silent may not.
+export const CLI_TIMES = { total: 30 * 60_000, silent: 4 * 60_000, linger: 10_000 };
+
+const NO_CREDIT = /insufficient_quota|credit balance is too low/i;
+const LIMIT = /\b429\b|rate.?limit|too many requests|\bquota\b|(?:hit|reached|exceeded) your [^.\n]{0,60}\blimit\b|\b(?:usage|session|weekly|daily|plan) limit\b/i;
+const OUTAGE = new RegExp([
+  'overloaded', 'internal server error', 'bad gateway', 'service unavailable', 'gateway timeout',
+  'connection (?:error|reset|refused|closed|lost|timed out)', 'unable to connect', 'stream disconnected', 'network (?:error|is unreachable)',
+  'fetch failed', '\\b(?:ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN)\\b', '\\b(?:API Error|HTTP|status)(?: code)?[ :]+5\\d\\d\\b',
+].join('|'), 'i');
+
+// What kind of problem a CLI reported: a limit that resets, an outage, another error that may pass, or one that stays.
+export function cliFailure(text: string) {
+  const isRateLimit = LIMIT.test(text) && !NO_CREDIT.test(text);
+  const isOutage = !isRateLimit && OUTAGE.test(text);
+  return { isRateLimit, isOutage, retryable: isRateLimit || isOutage || NO_CREDIT.test(text) || text.includes(endedEarly) ||
+    /timeout|timed out|temporar|returned no answer|without returning an answer/i.test(text) };
+}
+
 export async function runCliProvider(req: CompletionRequest): Promise<CompletionResponse> {
   const meta = PROVIDER_META[req.providerId];
   if (!meta.supportsCli || !meta.cliCommand) {
@@ -529,8 +564,9 @@ export async function runCliProvider(req: CompletionRequest): Promise<Completion
     stdinText: stdinPayload,
     answerFollowUp: usingAgy ? answerFollowUp : undefined,
     signal: req.signal,
-    timeoutMs: 600_000,
-    inactivityTimeoutMs: 240_000,
+    timeoutMs: CLI_TIMES.total,
+    inactivityTimeoutMs: CLI_TIMES.silent,
+    lingerMs: CLI_TIMES.linger,
     onProgress: req.onProgress,
   });
 
@@ -539,13 +575,16 @@ export async function runCliProvider(req: CompletionRequest): Promise<Completion
     throw new ProviderError('Run aborted.', { retryable: false });
   }
 
-  if (result.timedOut) {
+  // A complete answer counts, even when its CLI had to be closed.
+  const finished = result.finished || (result.timedOut && !!events?.turnComplete);
+  if (result.timedOut && !finished) {
     throw new ProviderError(`${meta.shortLabel} CLI timed out.`, { retryable: true });
   }
 
-  if (result.exitCode !== 0 || parsed?.error) {
-    const errText = ((result.exitCode === 0 && parsed?.error) || result.stderr || parsed?.error || `Exited with code ${result.exitCode}`).trim();
-    const isRate = /429|rate limit|quota/i.test(errText);
+  if ((result.exitCode !== 0 && !finished) || parsed?.error) {
+    // The error the agent itself reported says more than warnings its CLI printed on the way.
+    const reported = parsed?.error === endedEarly ? '' : parsed?.error;
+    const errText = (reported || result.stderr.trim() || parsed?.error || `Exited with code ${result.exitCode}`).trim();
     const tail = errText.slice(-500);
     const hint = /not supported when using Codex/i.test(errText)
       ? ' Tip: Set ChatGPT model to "default" in Accounts to use your Codex account\'s latest model.'
@@ -553,10 +592,7 @@ export async function runCliProvider(req: CompletionRequest): Promise<Completion
         ? ' Tip: Install Antigravity CLI (`irm https://antigravity.google/cli/install.ps1 | iex` then `agy login`) for $0 Google account CLI access, or use Google AI Studio free-tier API key.'
         : '';
     const message = usingAgy && tail.startsWith('Gemini ') ? tail : `${meta.shortLabel} CLI failed: ${tail}${hint}`;
-    throw new ProviderError(message, {
-      retryable: isRate || /timeout|temporar|overloaded|returned no answer|without returning an answer/i.test(errText),
-      isRateLimit: isRate,
-    });
+    throw new ProviderError(message, cliFailure(tail));
   }
 
   const rawText = parsed?.text ?? result.stdout.trim();

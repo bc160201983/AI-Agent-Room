@@ -9,14 +9,21 @@ import type { ChatTurnMessage, ToolDefinition } from '../providers/types';
 import type { SecretAndDataStore } from '../services/secretStore';
 import type { WorkspaceService } from '../services/workspaceService';
 import type { GitService } from '../services/gitService';
-import { buildCleanHistory, formatMemoryForPrompt } from './contextManager';
+import { buildCleanHistory, compactConversation, contentSize, contextLimit, formatMemoryForPrompt, shortenedNote } from './contextManager';
+import { Patience } from './patience';
 import type { ProviderRouter } from './providerRouter';
 import type { EventEmitter } from './runManager';
 import { COLLAB_TOOLS } from './tools';
 import { commandLabel, type WorkLog } from './workLog';
 import { fileTools, inspectWorkspace, inspectionTools } from './workspaceTools';
 
-const MAX_ROUNDS = 80;
+// A run goes on until the goal is met. It only stops on its own after this many steps in a row without an agent
+// finishing its turn, which means that the orchestrator is going in circles. It is told halfway.
+export const RUN = { stepsWithoutWork: 80 };
+// From this many turns on one task in a run, the orchestrator is told to try another way.
+const MANY_TURNS = 4;
+// How often an orchestrator that stops without a reason is sent back to work before an agent gets a task again.
+const PUSHES = 3;
 const MAX_TASKS = 60;
 const SIDE_HISTORY = 40;
 
@@ -79,6 +86,29 @@ const passTool: ToolDefinition = {
 const choiceName = (choice: AgentChoice) => PROVIDER_META[choice.providerId].shortLabel + ' (' + modelName(choice) + ')';
 const sameChoice = (a: AgentChoice, b: AgentChoice) => a.providerId === b.providerId && a.model === b.model && a.reasoningEffort === b.reasoningEffort;
 
+// The orchestrator ends a run with one of these lines. Without one, the app checks before it lets the run end.
+type Ending = 'goal met' | 'needs user' | 'user asked';
+const endLine = (why: Ending) => '<<<RUN_ENDS: ' + why + '>>>';
+export function splitEnding(text: string): { words: string; why?: Ending } {
+  const found = [...text.matchAll(/<<<RUN_ENDS:\s*(goal met|needs user|user asked)\b[^>\n]*>>>/gi)].at(-1);
+  return { words: text.replace(/[ \t]*`*<<<RUN_ENDS:[^>\n]*>>>`*/gi, '').trim(), why: found?.[1].toLowerCase() as Ending | undefined };
+}
+const mustEnd = ' If the run has to end now, reply with only the line that says why. Your last reply stays as you wrote it. ' +
+  endLine('needs user') + ' when only the user can decide what comes next or give access. ' +
+  endLine('user asked') + ' when the user asked you to stop, or only asked a question.';
+
+// How often the orchestrator was sent back to work, whether it was asked to check the goal, and whether the user wrote to it.
+interface SentBack { pushes: number; goal: boolean; wrote: boolean }
+
+// One task for an agent, with the agents that may answer for it. reassigned: the user picked other agents since.
+export interface AgentTask {
+  id: string;
+  label: string;
+  brief: string;
+  team: ProviderId[];
+  reassigned: () => boolean;
+}
+
 interface AgentRun {
   message?: RoomMessage;
   error?: string;
@@ -107,11 +137,10 @@ export interface Desk {
   command(room: Room, provider: ProviderId, command: string, state: { declined: Set<string>; pausedMs: number },
     log: WorkLog, signal: AbortSignal): Promise<{ report: string }>;
   // folder: the task's own copy of the project, when it has one.
-  runAgent(room: Room, provider: ProviderId, settings: AppSettings, task: { id: string; label: string; brief: string },
+  runAgent(room: Room, provider: ProviderId, settings: AppSettings, task: AgentTask,
     signal: AbortSignal, folder?: string): Promise<RoomMessage | undefined>;
   // Runs the check the user chose for the workstream. It was written by the user, so it runs without asking.
   runCheck(roomId: string, command: string, cwd: string, signal: AbortSignal): Promise<CheckResult>;
-  tooLong(messages: ChatTurnMessage[], provider: ProviderId): boolean;
   // While a run lasts, the user's messages reach the orchestrator too. takeNotes returns the ones sent since its last turn.
   hear(roomId: string, on: boolean): void;
   takeNotes(roomId: string): { id: string; text: string }[];
@@ -142,7 +171,7 @@ const excerpt = (text: string, size: number) => text.length > size ? text.slice(
 function tell(messages: ChatTurnMessage[], notes: { text: string }[]) {
   say(messages, (notes.length > 1 ? 'While the work ran, the user sent these messages.' : 'While the work ran, the user sent this message.') +
     ' Agents at work read it too. Take it into account from here on. If the user asks to stop or pause, give out no more tasks:' +
-    ' set any task that is not really finished back to todo with update_task, then reply without a tool, saying what was done and what is left.\n\n' +
+    ' set any task that is not really finished back to todo with update_task, then reply without a tool, saying what was done and what is left, and end with ' + endLine('user asked') + '.\n\n' +
     notes.map(n => n.text.trim()).join('\n\n'));
 }
 
@@ -281,8 +310,10 @@ export class WorkstreamRunner {
       '2. Give out tasks with run_task, in an order that keeps the project working.',
       '3. Check each result yourself before moving on: read the changed files, and run the tests or build when there are any. If it is not right, run the task again and say what to correct. If it fails twice, change the plan.',
       '4. Keep the task list true. Add tasks you discover and mark ones that cannot be done as blocked, with the reason.',
-      '5. Keep going until the goal is met. Stop early only when you need a decision or access from the user, and then ask one clear question.',
-      '6. To finish, reply without using a tool. Say what was done, how it was checked and what is not done. Never claim something works if it was not checked.',
+      '5. Keep going until the goal is met. An empty task list is not the goal: when the goal is not met yet, add the tasks it still needs and go on. Never ask whether to continue, and decide small matters yourself.' +
+        ' Only stop early for a decision or access that only the user can give. First do every task that can go ahead without it, then ask one clear question.',
+      '6. To finish, reply without using a tool. Say what was done, how it was checked and what is not done. Never claim something works if it was not checked. End that reply with a line that says why the run ends: ' +
+        endLine('goal met') + ' when you checked every part of the goal, ' + endLine('needs user') + ' or ' + endLine('user asked') + '. The user does not see that line.',
       '7. If the user only asks a question, answer it. Do not add tasks for it.',
       ...(writable ? ['8. Agents change files and run commands through the room tools. Their CLIs run in plan or read-only mode on purpose, so an agent that says it cannot write files or run commands, or that its role does not allow changes, is mistaken.' +
         ' Give the task again and tell it to use the room tools, or give it to another agent. Never ask the user to change modes or settings for this.'] : []),
@@ -394,13 +425,20 @@ export class WorkstreamRunner {
     let said = start.messages.filter(m => m.role === 'user').at(-1)?.content ?? '';
 
     const messages = buildCleanHistory(this.forOrchestrator(start), settings.contextBudgetTokens, attached);
+    // Where the history ends. A conversation that grows too long keeps it and shortens what came after.
+    let head = messages.length;
     const seen = new Set<string>();
     const state = { declined: new Set<string>(), pausedMs: 0 };
     let open: { message: RoomMessage; log: WorkLog; since: number } | undefined;
-    // Reminded once about unfinished tasks. Doing a task earns another reminder.
-    let reminded = false;
+    // What the app did about an orchestrator that stopped too early. It starts again once an agent gets a task.
+    let sent: SentBack = { pushes: 0, goal: false, wrote: false };
+    let lastWords = '';
     // Whether this run has given out a task yet. Until it has, tasks stopped partway are still waiting.
     let gaveTask = false;
+    // Turns each task had in this run, and steps in a row without an agent finishing one.
+    const turns = new Map<string, number>();
+    let idle = 0;
+    let warned = false;
 
     const current = () => {
       if (open) return open;
@@ -462,10 +500,27 @@ export class WorkstreamRunner {
         ' Orchestrator: ' + modelName(orchestrator) + '. Agents that can take tasks: ' + plan.agents.map(modelName).join(', ') + '.');
     };
 
-    for (let round = 0; ; round++) {
+    const patience = new Patience(signal, () => settled(this.room(roomId).workstream) !== known);
+
+    for (;;) {
       signal.throwIfAborted();
       refresh(true);
-      const last = round + 1 >= MAX_ROUNDS || this.desk.tooLong(messages, orchestrator.providerId);
+      // A conversation that has grown too long is shortened, so the work carries on instead of stopping.
+      if (contentSize(messages) > contextLimit(orchestrator.providerId)) {
+        const shortened = compactConversation(messages, head, contextLimit(orchestrator.providerId),
+          'The tasks now:\n' + listTasks(this.room(roomId).workstream.tasks));
+        head = shortened.head;
+        if (shortened.steps) {
+          // What it read is no longer in the conversation, so reading it again is not a repeat.
+          seen.clear();
+          current().log.start(orchestrator.providerId, 'memory', 'Conversation history')(shortenedNote(shortened.steps));
+        }
+      }
+      const circling = idle + 1 >= RUN.stepsWithoutWork;
+      const last = circling || contentSize(messages) > contextLimit(orchestrator.providerId);
+      if (idle < RUN.stepsWithoutWork / 2) warned = false;
+      else if (!warned && (warned = true)) say(messages, 'No agent has finished a turn in the last ' + idle + ' steps. Give the next task to an agent with run_task now.' +
+        ' If agents keep failing, use another agent on the team or change the task.');
       const { message, log } = current();
       const heard = this.desk.takeNotes(roomId);
       if (heard.length) {
@@ -475,45 +530,51 @@ export class WorkstreamRunner {
         if (fresh.length) message.notes = [...(message.notes ?? []), ...fresh.map(n => ({ ...n, at: Date.now() }))];
         tell(messages, heard);
         said += '\n' + heard.map(n => n.text).join('\n');
-        // The orchestrator may stop for the user's message. It isn't told to carry on.
-        reminded = true;
+        sent.wrote = true;
         publish();
         this.emit({ type: 'note_read', roomId, messageId: message.id, noteIds: heard.map(n => n.id) });
       }
       const total = this.room(roomId).workstream.tasks;
       this.emit({ type: 'status', roomId, text: 'Orchestrator · ' + (total.length
         ? total.filter(t => t.status === 'done').length + ' of ' + total.length + ' tasks done' : 'planning') });
-      const result = await this.router.call(roomId, orchestrator.providerId, lead, cfg => ({
-        systemPrompt: system + (last ? '\nYou have used all the steps for this run, so tools are closed. Say what is done and what is left. The user can ask you to continue.' : ''),
+      const request = () => this.router.call(roomId, orchestrator.providerId, lead, cfg => ({
+        systemPrompt: system + (last ? '\nThe run stops here' + (circling ? ', because no agent has finished a turn in the last ' + RUN.stepsWithoutWork + ' steps' : '') +
+          ', so tools are closed. Say what is done and what is left. The user can ask you to continue.' : ''),
         messages, images: this.desk.images(this.room(roomId)), tools: last ? undefined : tools, closedTools: tools,
         cwd: start.workspacePath || undefined, readOnly: true, signal,
         onWork: (kind, target) => log.start(cfg.id, kind, target),
-      }), { messageId: message.id, phase: 'answer' });
+      }), { messageId: message.id, phase: 'answer', only: [orchestrator.providerId, ...plan.agents.map(a => a.providerId)] });
+      let result: Awaited<ReturnType<typeof request>>;
+      try { result = await request(); }
+      catch (error) {
+        // A plan limit or an outage doesn't end the run. It waits and asks again, with the settings as they are then.
+        if (await patience.after(error, orchestrator.providerId, () => log) === 'no') throw error;
+        continue;
+      }
+      patience.answered();
       signal.throwIfAborted();
+      idle++;
 
       const { response } = result;
       Object.assign(message, { providerId: result.providerId, model: result.model, mode: result.mode });
       if (result.fallbackFrom && !message.isFallback) message.isFallback = result.fallbackFrom;
       message.tokens = { input: message.tokens!.input + response.inputTokens, output: message.tokens!.output + response.outputTokens };
       message.costUsd = Number(((message.costUsd || 0) + result.costUsd).toFixed(6));
-      if (response.text.trim()) message.content = [message.content, response.text.trim()].filter(Boolean).join('\n\n');
+      const { words, why } = splitEnding(response.text);
+      // Asked whether it is really done, a model often repeats itself.
+      if (words && words !== lastWords) message.content = [message.content, words].filter(Boolean).join('\n\n');
       const calls = last ? [] : response.toolCalls;
+      lastWords = calls.length ? '' : words || lastWords;
 
       if (!calls.length) {
-        const left = this.room(roomId).workstream.tasks.filter(t => t.status === 'todo');
-        const stopped = gaveTask ? [] : left.filter(stoppedPartway);
-        // Models often announce the next task instead of starting it. A question to the user is a real stop,
-        // except right after a stopped run, before the task that was stopped has been given out again.
-        if (!last && left.length && !reminded && (!/\?\s*$/.test(response.text) || stopped.length)) {
-          reminded = true;
+        const push = last || why === 'user asked' ? '' : this.unfinished(roomId, words, why, sent, gaveTask);
+        if (push) {
           publish();
-          messages.push({ role: 'assistant', content: response.text || '(no reply)', replay: response.replay },
-            { role: 'user', content: (stopped.length ? stopped.map(taskName).join(', ') + ' stopped partway when the last run was stopped. The room tools work in this reply, so give ' +
-              (stopped.length > 1 ? 'them' : 'it') + ' again with run_task: the agent continues from its earlier report. ' : '') +
-              'These tasks are still to do: ' + left.map(taskName).join(', ') + '. Continue with run_task. If they are not needed, set them to removed. If you need something from the user, ask one question.' });
+          messages.push({ role: 'assistant', content: response.text || '(no reply)', replay: response.replay }, { role: 'user', content: push });
           continue;
         }
-        if (last) message.stepLimit = MAX_ROUNDS;
+        if (last) message.stepLimit = RUN.stepsWithoutWork;
+        if (circling) message.circling = true;
         if (!message.content) message.content = 'The orchestrator stopped without a reply. Ask it to continue.';
         publish();
         return this.room(roomId);
@@ -540,6 +601,7 @@ export class WorkstreamRunner {
           const choice = this.pickAgent(plan, busy, call.arguments.agent);
           started.add(task.id);
           gaveTask = true;
+          turns.set(task.id, (turns.get(task.id) ?? 0) + 1);
           log.start(result.providerId, 'handoff', taskName(task) + ' · ' + task.title)('Given to ' + PROVIDER_META[choice.providerId].shortLabel);
           publish();
           handedOff = true;
@@ -569,14 +631,59 @@ export class WorkstreamRunner {
       }
       // The orchestrator's next words follow the agents' reports.
       if (handedOff) { publish(); open = undefined; }
-      const settled = await Promise.allSettled(answers);
+      const reports = await Promise.allSettled(answers);
       signal.throwIfAborted();
-      const failed = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
+      const failed = reports.find((s): s is PromiseRejectedResult => s.status === 'rejected');
       if (failed) throw failed.reason;
-      settled.forEach((s, i) => messages.push({ role: 'tool', toolCallId: calls[i].id, toolName: calls[i].name, content: (s as PromiseFulfilledResult<string>).value }));
-      if (handedOff) { seen.clear(); reminded = false; }
+      reports.forEach((s, i) => messages.push({ role: 'tool', toolCallId: calls[i].id, toolName: calls[i].name, content: (s as PromiseFulfilledResult<string>).value }));
+      if (handedOff) {
+        seen.clear();
+        sent = { pushes: 0, goal: false, wrote: false };
+        const given = this.room(roomId).workstream.tasks.filter(t => started.has(t.id));
+        // An agent that could not run at all leaves its task blocked.
+        if (given.some(t => t.status !== 'blocked')) idle = 0;
+        const slow = given.filter(t => t.status !== 'done' && turns.get(t.id)! >= MANY_TURNS);
+        if (slow.length) say(messages, slow.map(t => taskName(t) + ' has had ' + turns.get(t.id) + ' turns in this run').join(', ') +
+          ' and is not done. If it moves forward, carry on. If the same thing keeps going wrong, don’t repeat it: change the approach, split the task, give it to another agent,' +
+          ' or mark it blocked with the reason and go on with the other tasks.');
+      }
       publish();
     }
+  }
+
+  // What to tell an orchestrator that stops before the goal is met, or nothing when the run may end.
+  private unfinished(roomId: string, words: string, why: Ending | undefined, sent: SentBack, gaveTask: boolean) {
+    const { tasks } = this.room(roomId).workstream;
+    if (sent.wrote) {
+      // It may be stopping because the user told it to, so it isn't told to carry on.
+      if (why || sent.pushes++) return '';
+      return 'Did you stop because of the user’s message? If the user asked you to stop or pause, reply with only ' + endLine('user asked') +
+        ' and nothing else changes. If not, the run goes on until the goal is met, so continue with run_task.';
+    }
+    const left = tasks.filter(t => t.status === 'todo');
+    const names = (list: WorkstreamTask[]) => list.map(taskName).join(', ');
+    // A question or a reason is taken seriously the second time. Models often just announce the next task instead of starting it.
+    const asks = why === 'needs user' || (!why && /\?\s*$/.test(words));
+    if (left.length) {
+      if (sent.pushes >= (why || asks ? 1 : PUSHES)) return '';
+      sent.pushes++;
+      const stopped = gaveTask ? [] : left.filter(stoppedPartway);
+      return (stopped.length ? names(stopped) + ' stopped partway when the last run was stopped. The room tools work in this reply, so give ' +
+        (stopped.length > 1 ? 'them' : 'it') + ' again with run_task: the agent continues from its earlier report. ' : '') +
+        'These tasks are still to do: ' + names(left) + '. The run goes on until the goal is met, so continue with run_task now. You don’t need permission to continue.' +
+        ' If they are not needed, set them to removed. If one has to wait for the user, do the others first.' + mustEnd;
+    }
+    if (sent.goal || !gaveTask) return '';
+    const blocked = tasks.filter(t => t.status === 'blocked');
+    if (blocked.length && !asks) {
+      sent.goal = true;
+      return 'These tasks are blocked: ' + names(blocked) + '. The run goes on until the goal is met, so try another way: other instructions, another agent on the team, or smaller tasks.' +
+        ' If they are not needed, set them to removed.' + mustEnd;
+    }
+    if (why) return '';
+    sent.goal = true;
+    return 'Every task on the list is finished, but the run only ends when the goal is met. Compare each part of the goal with what was really checked.' +
+      ' If something is missing or was not checked, add the tasks for it with add_tasks and go on with run_task. If the goal is met, reply with only ' + endLine('goal met') + '.' + mustEnd;
   }
 
   // Adds an agent the user asked for to the team, or makes it the orchestrator from the next step.
@@ -642,7 +749,7 @@ export class WorkstreamRunner {
       s.tasks.push(...added);
     });
     finish(added.length ? 'Added to the list' : 'The list is full', added.length ? 'done' : 'failed');
-    return (added.length < wanted.length ? 'Only ' + added.length + ' of ' + wanted.length + ' tasks fit. The limit is ' + MAX_TASKS + '.\n' : '') + 'Current tasks:\n' + listTasks(stream.tasks);
+    return (added.length < wanted.length ? 'Only ' + added.length + ' of ' + wanted.length + ' tasks fit. The limit is ' + MAX_TASKS + '. To make room, set finished tasks that no longer matter to removed.\n' : '') + 'Current tasks:\n' + listTasks(stream.tasks);
   }
 
   private updateTask(roomId: string, args: Record<string, unknown>, provider: ProviderId, log: WorkLog) {
@@ -683,9 +790,13 @@ export class WorkstreamRunner {
       try {
         if (copy) await this.serial(folder, () => this.git.addCopy(folder, copy.dir, copy.branch));
         signal.throwIfAborted();
-        const chosen = this.available(settings, choice, 'agent');
-        run = { message: await this.desk.runAgent(room, choice.providerId, chosen,
-          { id: task.id, label: taskName(task) + ' · ' + task.title, brief }, signal, copy?.dir) };
+        // Another agent on the team may stand in, with the model chosen for it here.
+        const others = plan.agents.filter(a => a.providerId !== choice.providerId);
+        const chosen = this.available(others.reduce(withChoice, settings), choice, 'agent');
+        const team = JSON.stringify(streamAgents(room.workstream));
+        run = { message: await this.desk.runAgent(room, choice.providerId, chosen, { id: task.id, label: taskName(task) + ' · ' + task.title, brief,
+          team: [choice.providerId, ...others.map(a => a.providerId)],
+          reassigned: () => JSON.stringify(streamAgents(this.room(roomId).workstream)) !== team }, signal, copy?.dir) };
       } catch (error) {
         signal.throwIfAborted();
         run = { error: error instanceof Error ? error.message : String(error) };
@@ -722,7 +833,7 @@ export class WorkstreamRunner {
       : !finished ? taskName(task) + ' is not finished. The agent used all its steps. Run it again to continue from here, or split it into smaller tasks.'
         : !passed ? taskName(task) + ' is not done. ' + gate!.detail
         : taskName(task) + ' is marked done. Check it now. If it is not right, run it again with corrections.',
-      'Done by: ' + PROVIDER_META[choice.providerId].shortLabel,
+      'Done by: ' + PROVIDER_META[message?.providerId ?? choice.providerId].shortLabel,
       gate && passed ? 'Check and merge: ' + gate.detail : '',
       'The agent’s report:\n' + (message?.content.slice(0, 6000) || '(empty)'),
       'Changes:\n' + (changes.map(p => '- ' + changeLabel(p) + ' (' + p.status + ')').join('\n') || '(none)'),

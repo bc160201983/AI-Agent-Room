@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { OrchestratorEngine } from '../electron/orchestrator/orchestratorEngine';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OrchestratorEngine, SUMMARY_TIME_MS } from '../electron/orchestrator/orchestratorEngine';
 import { ProviderRunner } from '../electron/providers/providerRegistry';
 import { CompletionRequest, CompletionResponse, ProviderError } from '../electron/providers/types';
 import { SecretAndDataStore } from '../electron/services/secretStore';
@@ -244,6 +244,38 @@ describe('OrchestratorEngine', () => {
     expect(compactedRoom.compactedBeforeMessageId).toBe('msg-6');
     expect(after.usedTokens).toBeLessThan(before.usedTokens);
     expect(compactedRoom.messages.some((m) => Boolean(m.compactionMarker))).toBe(true);
+  });
+
+  it('uses the quick summary when the agent writing one takes too long', async () => {
+    let asked = 0;
+    const { store, engine, room } = createTestHarness(async (_providerId, req) => {
+      asked++;
+      return new Promise<CompletionResponse>((_resolve, reject) =>
+        req.signal?.addEventListener('abort', () => reject(new Error('Stopped'))));
+    });
+    const populated = store.getRoom(room.id)!;
+    for (let i = 0; i < 8; i++) {
+      populated.messages.push({ id: `msg-${i}`, role: i % 2 === 0 ? 'user' : 'assistant', providerId: i % 2 === 0 ? undefined : 'claude',
+        content: `Turn ${i}: the ring buffer`, timestamp: Date.now() });
+    }
+    store.saveRoom(populated);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const compacting = engine.compactRoomContext(room.id, { keepRecent: 2 });
+      await vi.advanceTimersByTimeAsync(SUMMARY_TIME_MS - 1000);
+      let done = false;
+      void compacting.then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1000);
+      const { room: compacted } = await compacting;
+      expect(asked).toBe(1);
+      expect(compacted.memory.rollingBrief).toContain('Compacted turns:');
+      expect(compacted.memory.rollingBrief).toContain('Turn 5: the ring buffer');
+      expect(compacted.compactedBeforeMessageId).toBe('msg-6');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('enforces maxHandoffsPerTurn circuit breaker', async () => {

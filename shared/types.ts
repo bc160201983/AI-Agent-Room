@@ -232,6 +232,8 @@ export interface RoomMessage {
   stepLimit?: number;
   // It stopped early, at stepLimit, because the agent kept asking for what it had already read.
   rereading?: boolean;
+  // A workstream's run stopped, at stepLimit, because no agent finished a turn in that many steps.
+  circling?: boolean;
   // Which part of a workstream wrote this. Agents work on one task, the orchestrator plans them.
   workstream?: { by: 'orchestrator' } | { by: 'agent'; taskId: string; label: string };
   isFallback?: {

@@ -27,12 +27,17 @@ import {
   buildCleanHistory,
   buildDeterministicBrief,
   buildEscalationPacket,
+  compactConversation,
+  contentSize,
+  contextLimit,
   formatMemoryForPrompt,
   getActiveMessagesWindow,
+  shortenedNote,
 } from './contextManager';
 import { CostTracker } from './costTracker';
 import { hasExplicitStuckSignal, StuckDetector } from './stuckDetector';
 import { RunManager, EventEmitter, runWithTimeBox } from './runManager';
+import { Patience } from './patience';
 import { enabledProviders, ProviderRouter } from './providerRouter';
 import { ReviewService } from './reviewService';
 import { Collaboration, pending } from './collaboration';
@@ -40,7 +45,7 @@ import { COLLAB_TOOLS } from './tools';
 import { awaitingApproval } from '../../shared/workSteps';
 import { CommandApprovals } from './commandApprovals';
 import { changeTools, prepareChange } from './fileChanges';
-import { WorkstreamRunner } from './workstream';
+import { WorkstreamRunner, type AgentTask } from './workstream';
 import { GitService } from '../services/gitService';
 import { SideChats } from './sideChat';
 import { changeKind, changeLabel, currentPath, filesAfter } from '../../shared/changes';
@@ -64,7 +69,7 @@ interface Turn {
   rereading?: boolean;
   changes: Set<string>;
   // Set when a workstream gave this agent one task.
-  task?: { id: string; label: string; brief: string };
+  task?: AgentTask;
   // The user's messages this agent has read. In a workstream each agent at work reads every one.
   heard: Set<string>;
   // A task's own copy of the project. The agent reads, edits and runs commands there.
@@ -114,11 +119,8 @@ export const MAX_NOTE_CHARS = 20_000;
 const LAST_STEP = 'This is the last step for this message, so tools are closed. Give your answer now: what is done, how it was checked, and exactly what is left to do.';
 const REREAD_STOP = 'You kept asking for what you had already read, so tools are closed. Give your answer now: what is done, how it was checked, and exactly what is left to do.';
 
-// Everything read during a run is sent again with each step, so stop collecting before a model runs out of room.
-export const contextLimit = (provider: ProviderId) => provider === 'ollama' ? 60_000 : 400_000;
-export function contentSize(messages: ChatTurnMessage[]) {
-  return messages.reduce((sum, m) => sum + m.content.length + (m.toolCalls ? JSON.stringify(m.toolCalls.map(c => c.arguments)).length : 0), 0);
-}
+// A summary of older messages that takes longer than this holds up the work, so the quick summary is used instead.
+export const SUMMARY_TIME_MS = 60_000;
 
 export class OrchestratorEngine {
   private readonly stuckDetector = new StuckDetector();
@@ -181,7 +183,6 @@ export class OrchestratorEngine {
       track: (roomId, message, signal, task) => this.track(roomId, message, signal, undefined, task),
       images: room => this.store.attachments.imagesFor(room),
       command: (room, provider, command, state, log, signal) => this.performCommand(room, provider, command, state, log, signal),
-      tooLong: (messages, provider) => contentSize(messages) > contextLimit(provider),
       hear: (roomId, on) => {
         if (on) this.orchestrating.add(roomId);
         else { this.orchestrating.delete(roomId); this.forOrchestrator.delete(roomId); }
@@ -414,7 +415,7 @@ export class OrchestratorEngine {
       return [...context, '=== RULES ===',
         '1. Do only the task you were given. Say so if you notice something else that needs work, but leave it.',
         '2. Read the related code first and follow how the project already does things. Each step takes time, so ask for everything you need at once:' +
-          ' several reads and searches in one step, and whole functions rather than small slices. What you read stays in this conversation, so never read it again.',
+          ' several reads and searches in one step, and whole functions rather than small slices. What you read stays in this conversation, so never read it again unless a note here says earlier steps were shortened.',
         '3. Respect every PINNED INVARIANT and NEVER repeat any DEAD-END already tried.',
         editing,
         '5. Check your work, for example by running the tests, when you can. Never say something works if you did not check it.',
@@ -499,6 +500,9 @@ export class OrchestratorEngine {
           })
           .join('\n\n');
 
+        // A slow summary would hold up the work, so after a while the quick summary is used instead.
+        const late = new AbortController();
+        const timer = setTimeout(() => late.abort(), SUMMARY_TIME_MS);
         const res = await this.router.call(roomId, summarizer.id, settings, () => ({
           systemPrompt:
             'Distill this engineering conversation into a crisp, high-signal technical brief under 350 words with 4 bullet sections: 1) Confirmed Facts & Code Paths, 2) Decisions Made, 3) Dead-Ends Already Tried (Do Not Repeat), 4) Current Open Issue. Omit chatter.',
@@ -508,8 +512,8 @@ export class OrchestratorEngine {
               content: `${room.memory.rollingBrief ? `Existing Brief:\n${room.memory.rollingBrief}\n\n` : ''}Conversation to compact:\n${transcript}`,
             },
           ],
-          signal: options.signal,
-        }));
+          signal: AbortSignal.any([options.signal!, late.signal]),
+        })).finally(() => clearTimeout(timer));
         if (res.response.text.trim() && !res.response.truncated) {
           distilledBrief = res.response.text.trim();
         }
@@ -683,10 +687,14 @@ export class OrchestratorEngine {
     const here = (r: Room): Room => turn.folder ? { ...r, workspacePath: turn.folder, readOnlyWorkspace: false } : r;
     const attemptedSteps: string[] = [];
     let latestEvidence = '';
+    // A task waits out a plan limit or an outage, so its work so far isn't lost.
+    const patience = task && new Patience(signal, task.reassigned);
 
     // An agent working on one task gets its instructions, not the whole conversation.
     const loopMessages: ChatTurnMessage[] = task ? [{ role: 'user', content: task.brief }]
       : buildCleanHistory(room, settings.contextBudgetTokens, attachedContent);
+    // Where the instructions end. A conversation that grows too long keeps them and shortens what came after.
+    let head = loopMessages.length;
 
     const assistantMsg: RoomMessage = {
       id: crypto.randomUUID(),
@@ -777,6 +785,16 @@ export class OrchestratorEngine {
       const view = here(room);
       const tools = COLLAB_TOOLS.filter(t => (!view.readOnlyWorkspace && view.workspacePath) || (t.name !== 'run_command' && !changeTools.has(t.name)))
         .filter(t => !task || !['consult_model', 'request_handoff', 'update_memory'].includes(t.name));
+      // A conversation that has grown too long is shortened, so the work carries on instead of stopping.
+      if (contentSize(loopMessages) > contextLimit(activeProviderId)) {
+        const shortened = compactConversation(loopMessages, head, contextLimit(activeProviderId));
+        head = shortened.head;
+        if (shortened.steps) {
+          // What it read is no longer in the conversation, so reading it again is not a repeat.
+          changedDisk(turn);
+          log.start(activeProviderId, 'memory', 'Conversation history')(shortenedNote(shortened.steps));
+        }
+      }
       // Finish with an answer while there is still room for one, instead of stopping without a word.
       const last = step + 1 >= maxSteps || contentSize(loopMessages) > contextLimit(activeProviderId) || !!turn.rereading;
 
@@ -786,7 +804,7 @@ export class OrchestratorEngine {
           ? Math.max(1000, leadTimeBudgetMs - elapsedMs)
           : 0;
 
-      const boxed = await runWithTimeBox(signal, remainingLeadMs, (attemptSignal, writing) =>
+      const ask = () => runWithTimeBox(signal, remainingLeadMs, (attemptSignal, writing) =>
         this.router.call(room.id, activeProviderId, settings, (cfg) => ({
           systemPrompt: this.buildSystemPrompt(view, cfg, settings, task ? 'task' : 'lead') + (last ? '\n' + (turn.rereading ? REREAD_STOP : LAST_STEP) : ''),
           messages: loopMessages, images: this.store.attachments.imagesFor(room),
@@ -801,8 +819,16 @@ export class OrchestratorEngine {
           onPlan: plan => log.plan(cfg.id, plan),
           onWriting: () => writing(),
           signal: attemptSignal,
-        }), {messageId: assistantMsg.id, phase: 'answer'})
+        }), {messageId: assistantMsg.id, phase: 'answer', only: task?.team})
       );
+      const boxed = await ask().catch(async error => {
+        if (!patience) throw error;
+        for (;;) {
+          if (await patience.after(error, activeProviderId, () => log) !== 'again') throw error;
+          try { return await ask(); } catch (e) { error = e; }
+        }
+      });
+      patience?.answered();
       turn.pausedMs += boxed.writingMs;
 
       signal.throwIfAborted();

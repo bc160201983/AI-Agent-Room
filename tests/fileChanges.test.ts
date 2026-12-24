@@ -246,6 +246,37 @@ describe('Editing during a run', () => {
 });
 
 describe('Longer tasks', () => {
+  it('shortens a conversation that grows too long and carries on, instead of stopping', async () => {
+    const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['f' + i + '.ts', ('line ' + i + ' ' + 'y'.repeat(90) + '\n').repeat(300)]));
+    const requests: { tools: boolean; first: string; size: number; last: string }[] = [];
+    const s = engineFor(async (_id, req) => {
+      const round = requests.push({ tools: !!req.tools, first: req.messages[0].content, last: req.messages.at(-1)!.content,
+        size: req.messages.reduce((sum, m) => sum + m.content.length, 0) });
+      // Six files a step, about 72,000 characters, passes the limit after six steps.
+      if (round <= 6) return reply('Reading part ' + round + '.', Array.from({ length: 6 }, (_, i) => ({ ...call('read_file', { path: 'f' + ((round - 1) * 6 + i) + '.ts' }), id: round + '-' + i })));
+      if (round === 7) return reply('', [call('read_file', { path: 'f0.ts' })]);
+      return reply('All files read.');
+    }, files, { maxToolSteps: 30, maxLeadStepsBeforeCollaborate: 50 });
+    const room = await s.engine.sendUserMessage(s.room.id, 'Read every file');
+    expect(requests.map(r => r.tools)).toEqual([true, true, true, true, true, true, true, true]);
+    expect(requests[5].size).toBeLessThan(400_000);
+    expect(requests[5].size + 72_000).toBeGreaterThan(400_000);
+    expect(requests[6].size).toBeLessThan(200_000);
+    expect(requests[6].first).toContain('Read every file');
+    // The latest steps that fit in half the limit stay whole.
+    expect(requests[6].first).toContain('4 earlier steps were shortened to one line each');
+    expect(requests[6].first).toContain('- read_file f0.ts: File: f0.ts (301 lines');
+    expect(requests[6].first).toContain('You wrote: Reading part 4.');
+    expect(requests[6].first).not.toContain('Reading part 5.');
+    // What it read before is gone, so reading it again is not a repeat.
+    expect(requests[7].last).toContain('line 0');
+    expect(requests[7].last).not.toContain('already');
+    const answer = room.messages.at(-1)!;
+    expect(answer.content).toContain('All files read.');
+    expect(answer.stepLimit).toBeUndefined();
+    expect(answer.steps!.filter(step => step.kind === 'memory').map(step => [step.target, step.detail]))
+      .toEqual([['Conversation history', 'Shortened 4 earlier steps to make room']]);
+  });
   it('works through many steps, then answers on the last one', async () => {
     let round = 0;
     const s = engineFor(async (_id, req) => {
@@ -367,11 +398,20 @@ describe('Longer tasks', () => {
     const s = engineFor(async () => reply('Hello'), {});
     expect((await s.engine.sendUserMessage(s.room.id, 'Hi')).messages.at(-1)!.stepLimit).toBeUndefined();
   });
-  it('answers early when the run has read too much to continue', async () => {
-    const s = engineFor(async (_id, req) => req.tools ? reply('x'.repeat(150_000), [call('list_files', { offset: req.messages.length })]) : reply('Summary'), {},
+  it('answers early when a single step is too large to shorten', async () => {
+    const s = engineFor(async (_id, req) => req.tools ? reply('x'.repeat(450_000), [call('list_files', { offset: req.messages.length })]) : reply('Summary'), {},
       { maxLeadStepsBeforeCollaborate: 50 });
     const room = await s.engine.sendUserMessage(s.room.id, 'Read everything');
-    expect(room.messages.at(-1)).toMatchObject({ content: 'Summary', stepLimit: 4 });
+    expect(room.messages.at(-1)).toMatchObject({ content: 'Summary', stepLimit: 2 });
+  });
+  it('carries on past the size limit when its steps can be shortened', async () => {
+    let round = 0;
+    const s = engineFor(async (_id, req) => !req.tools ? reply('Summary')
+      : ++round < 6 ? reply('x'.repeat(150_000), [call('list_files', { offset: req.messages.length })]) : reply('Done'), {},
+      { maxLeadStepsBeforeCollaborate: 50 });
+    const room = await s.engine.sendUserMessage(s.room.id, 'Read everything');
+    expect(room.messages.at(-1)!.content.endsWith('Done')).toBe(true);
+    expect(room.messages.at(-1)!.stepLimit).toBeUndefined();
   });
   it('raises limits still at the old defaults once, and keeps chosen ones', () => {
     const dir = folder();
