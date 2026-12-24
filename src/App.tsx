@@ -607,7 +607,10 @@ function App() {
   const actions:RoomActions = {newRoom:()=>void create(),fresh,checkpoint,compact,warRoom:()=>rescue(),toggleLock,
     newWorkstream,workstream:()=>setModal('stream'),
     openFolder:()=>void chooseFolder(),panel:setPanel,help,settings:openSettings,playbook,side};
-  const composer = <Composer key={'composer-'+id} room={room} draft={draft} team={team} health={health} empty={empty} busy={busy} onPatch={patch}
+  const contextNote = !settings.autoCompactContext ? 'Automatic summaries are off in Settings.'
+    : room.workstream ? 'When it fills up, older messages are summarized automatically. Agents keep working.'
+    : 'When it fills up, older messages are summarized before your next message.';
+  const composer = <Composer key={'composer-'+id} room={room} draft={draft} team={team} health={health} contextNote={contextNote} empty={empty} busy={busy} onPatch={patch}
     queue={queues[id] ?? []} paused={!!paused[id]} onQueue={next=>setQueues(prev=>({...prev,[id]:next}))}
     onResume={()=>setPaused(prev=>({...prev,[id]:false}))} onSendNow={sendNow}
     onDraft={changeDraft} onSend={()=>send()} actions={actions} onAttach={attach}
@@ -629,7 +632,7 @@ function App() {
     <main className="stage">
       {remotePc ? <RemoteRoom key={remotePc.id+'/'+remote!.room} pc={remotePc} roomId={remote!.room} team={team}
         showSidebar={left} toggleLeft={()=>setLeft(!left)}/> : <>
-      <TopBar key={"top-"+id} room={room} health={health} costs={costs} running={!!run} showSidebar={left}
+      <TopBar key={"top-"+id} room={room} health={health} contextNote={contextNote} costs={costs} running={!!run} showSidebar={left}
         tab={panel} onPanel={setPanel} toggleLeft={()=>setLeft(!left)} canCollaborate={orderedTeam(team).length>1}
         onToggleLock={toggleLock}
         onPick={chooseFolder} onHelp={help} onCompact={compact} onFresh={fresh} onRescue={()=>rescue()} onArchive={archive} onCheckpoint={checkpoint} onWorkstream={()=>setModal('stream')} onToWorkstream={turnIntoWorkstream}

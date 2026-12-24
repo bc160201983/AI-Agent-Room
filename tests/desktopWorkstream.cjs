@@ -140,6 +140,13 @@ module.exports = async function workstream({win, db, root, evaluate, click, pick
   await until("document.querySelector('.work-output')?.innerText.includes('checked')");
   assert.match(await evaluate("document.querySelector('.work-output').innerText"), /\$ echo checked\s+checked/);
 
+  // The context meter says that a full chat takes care of itself.
+  await click('.context-button');
+  await until("!!document.querySelector('#context-menu:popover-open')");
+  assert.match(await text('#context-menu'), /older messages are summarized automatically\. Agents keep working\./);
+  await snap('Workstream-Context');
+  await evaluate("document.querySelector('#context-menu').hidePopover()");
+
   // The side chat answers while the agent keeps working.
   await click('.goal-side');
   await until("!!document.querySelector('.side-chat')");

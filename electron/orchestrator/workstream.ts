@@ -143,6 +143,8 @@ export interface Desk {
   runCheck(roomId: string, command: string, cwd: string, signal: AbortSignal): Promise<CheckResult>;
   // While a run lasts, the user's messages reach the orchestrator too. takeNotes returns the ones sent since its last turn.
   hear(roomId: string, on: boolean): void;
+  // Keeps the room's saved chat short during a long run. Call the result between steps, and with true at the end.
+  tidy(roomId: string, signal: AbortSignal): (ending?: boolean) => void;
   takeNotes(roomId: string): { id: string; text: string }[];
 }
 
@@ -412,11 +414,17 @@ export class WorkstreamRunner {
 
   async run(roomId: string, attached: string, settings: AppSettings, signal: AbortSignal): Promise<Room> {
     this.desk.hear(roomId, true);
-    try { return await this.work(roomId, attached, settings, signal); }
-    finally { this.desk.hear(roomId, false); }
+    const ended = new AbortController();
+    const tidy = this.desk.tidy(roomId, AbortSignal.any([signal, ended.signal]));
+    try { return await this.work(roomId, attached, settings, signal, tidy); }
+    finally {
+      tidy(true);
+      ended.abort();
+      this.desk.hear(roomId, false);
+    }
   }
 
-  private async work(roomId: string, attached: string, settings: AppSettings, signal: AbortSignal): Promise<Room> {
+  private async work(roomId: string, attached: string, settings: AppSettings, signal: AbortSignal, tidy: () => void): Promise<Room> {
     this.release(roomId);
     const start = this.room(roomId);
     let { orchestrator } = start.workstream;
@@ -505,6 +513,7 @@ export class WorkstreamRunner {
     for (;;) {
       signal.throwIfAborted();
       refresh(true);
+      tidy();
       // A conversation that has grown too long is shortened, so the work carries on instead of stopping.
       if (contentSize(messages) > contextLimit(orchestrator.providerId)) {
         const shortened = compactConversation(messages, head, contextLimit(orchestrator.providerId),

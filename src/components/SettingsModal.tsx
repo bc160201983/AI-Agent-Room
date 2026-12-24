@@ -390,7 +390,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => setDraft({ ...draft, contextBudgetTokens: Math.max(4000, Number(e.target.value) || 16000) })}
                 />
               </Row>
-              <Row title="Summarize long rooms" text="Automatically distills older messages into a Rolling Brief once context passes 72%.">
+              <Row title="Summarize long rooms" text="Automatically distills older messages into a Rolling Brief once context passes 72%, also while a workstream runs.">
                 <input type="checkbox" className="switch" checked={draft.autoCompactContext}
                   onChange={(e) => setDraft({ ...draft, autoCompactContext: e.target.checked })}/>
               </Row>

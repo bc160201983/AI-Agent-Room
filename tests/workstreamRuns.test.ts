@@ -40,7 +40,7 @@ const run = (task: number) => call('run_task', { task, instructions: 'Go' });
 const ends = { goal: '<<<RUN_ENDS: goal met>>>', user: '<<<RUN_ENDS: needs user>>>', asked: '<<<RUN_ENDS: user asked>>>' };
 const limit = () => new ProviderError("Claude CLI failed: You've hit your session limit · resets 3am", { retryable: true, isRateLimit: true });
 
-function setup(orchestrator: Script, agent: Script, options: Partial<WorkstreamSetup> = {}) {
+function setup(orchestrator: Script, agent: Script, { summary = () => reply('Not summarized'), ...options }: Partial<WorkstreamSetup> & { summary?: Script } = {}) {
   const store = new SecretAndDataStore(folder());
   const root = folder();
   fs.writeFileSync(path.join(root, 'a.ts'), 'one\n');
@@ -50,10 +50,10 @@ function setup(orchestrator: Script, agent: Script, options: Partial<WorkstreamS
   const unused = async (): Promise<never> => { throw new Error('Not expected'); };
   const engine = new OrchestratorEngine(store, {
     complete: async (provider, req, cfg) => {
-      const part = req.systemPrompt.includes('You are the ORCHESTRATOR') ? 'orchestrator' : 'agent';
+      const part = req.systemPrompt.includes('You are the ORCHESTRATOR') ? 'orchestrator' : req.systemPrompt.startsWith('Distill') ? 'summary' : 'agent';
       calls.push({ part, provider, model: cfg!.model });
       const round = counts[part] = (counts[part] ?? 0) + 1;
-      return (part === 'agent' ? agent : orchestrator)(req, round, provider);
+      return { orchestrator, agent, summary }[part](req, round, provider);
     },
     detectClis: unused, listOllamaModels: unused, listProviderModels: unused, testConnection: unused,
   }, new WorkspaceService(), new TerminalService(), e => events.push(e));
@@ -311,6 +311,130 @@ describe('Limits and outages', () => {
       .toEqual(Array(5).fill('outage'));
     expect(['The CLI response ended early.', 'Request timed out', 'You exceeded your current quota: insufficient_quota'].map(kind)).toEqual(Array(3).fill('other'));
     expect(['Please run /login', "unknown option '--foo'", 'The model is not supported when using Codex', 'Read 500 lines', 'This exceeds the context limit'].map(kind)).toEqual(Array(5).fill('stays'));
+  });
+});
+
+describe('The chat of a long run', () => {
+  // About 1,200 tokens each, so the default budget of 16,000 gets crowded after some ten reports.
+  const report = (round: number) => 'Report ' + round + '. ' + 'measured '.repeat(530);
+  const works = (total: number): Script => (_req, round) => round === 1 ? reply('', add('One')) : round <= total ? reply('', run(1)) : reply('All done.\n' + ends.goal);
+  const markers = (room: { messages: { compactionMarker?: unknown }[] }) => room.messages.filter(m => m.compactionMarker).length;
+  const settled = () => new Promise(resolve => setTimeout(resolve, 5));
+
+  it('is summarized by itself while the agents keep working', async () => {
+    let highest = 0;
+    const seen: number[] = [];
+    const s = setup(async (req, round, provider) => {
+      await settled();
+      highest = Math.max(highest, s.engine.getContextHealth(s.room.id).ratio);
+      seen.push(req.messages.length);
+      // Its own instructions stay the same, so nothing it knows is lost or sent twice.
+      expect(req.systemPrompt).not.toContain('Summary ');
+      return works(31)(req, round, provider);
+    }, (_req, round) => reply(report(round)), { summary: (req, round) => {
+      expect(last(req)).toContain('[CHATGPT]: Report');
+      if (round > 1) expect(last(req)).toContain('Existing Brief:\nSummary ' + (round - 1));
+      return reply('Summary ' + round);
+    } });
+    const room = await s.start();
+    const summaries = s.parts('summary').length;
+    expect(s.parts('agent').length).toBe(30);
+    expect(room.messages.at(-1)!.content).toBe('All done.');
+    expect(summaries).toBeGreaterThan(2);
+    expect(summaries).toBeLessThan(8);
+    expect(markers(room)).toBe(summaries);
+    expect(room.memory.rollingBrief).toBe('Summary ' + summaries);
+    expect(highest).toBeLessThan(1);
+    // Every report is still in the room, and the orchestrator's own conversation only grew.
+    for (let i = 1; i <= 30; i++) expect(room.messages.some(m => m.content.startsWith('Report ' + i + '.'))).toBe(true);
+    expect(seen).toEqual([...seen].sort((a, b) => a - b));
+    // The live view belongs to the agents at work.
+    expect(s.events.some(e => e.type === 'status' && e.text.startsWith('Compacting'))).toBe(false);
+    expect(s.events.some(e => e.type === 'run_error')).toBe(false);
+  });
+
+  it('does not hold up the work, and is saved only between steps', async () => {
+    let finish!: () => void;
+    let atWork = false;
+    // Whether an agent was working each time a summary was saved.
+    const saved: boolean[] = [];
+    const s = setup((req, round, provider) => works(25)(req, round, provider), async (_req, round) => {
+      atWork = true;
+      // The summary is ready while an agent works, and this agent then saves something in the room itself.
+      if (round === 18) { finish(); await settled(); }
+      await settled();
+      atWork = false;
+      return round === 18 ? reply('', call('record_dead_end', { dead_end: 'A global lock was too slow' })) : reply(report(round));
+    }, { summary: () => new Promise(resolve => { finish = () => resolve(reply('Slow summary')); }) });
+    const push = s.events.push.bind(s.events);
+    s.events.push = (...items) => { for (const e of items) if (e.type === 'context_compacted') saved.push(atWork); return push(...items); };
+    const room = await s.start();
+    expect(room.messages.at(-1)!.content).toBe('All done.');
+    expect(s.parts('agent').length).toBeGreaterThan(20);
+    expect(saved).toEqual([false]);
+    expect(room.memory.rollingBrief).toBe('Slow summary');
+    expect(room.memory.deadEnds.join()).toContain('A global lock');
+    expect(s.events.some(e => e.type === 'run_error')).toBe(false);
+  });
+
+  it('stays as it is when no agent can summarize it, and the work goes on', async () => {
+    const s = setup(async (req, round, provider) => { await settled(); return works(24)(req, round, provider); }, (_req, round) => reply(report(round)),
+      { summary: () => { throw limit(); } });
+    const room = await s.start();
+    expect(room.messages.at(-1)!.content).toBe('All done.');
+    expect(markers(room)).toBe(0);
+    expect(room.memory.rollingBrief).toBe('');
+    // It asks again only after a few more messages, not at every step. Each try may pass to the other agent on the team.
+    expect(s.parts('summary').length).toBeGreaterThan(2);
+    expect(s.parts('summary').length).toBeLessThan(20);
+    // Only the team is asked.
+    expect(new Set(s.parts('summary'))).toEqual(new Set(['gemini', 'chatgpt']));
+    // The next message summarizes the room before it starts, in the quick way if it has to.
+    await s.start('Go on');
+    expect(markers(s.current())).toBe(1);
+    expect(s.current().memory.rollingBrief).toContain('Compacted turns:');
+  });
+
+  it('is left alone after Stop, and when summaries are off', async () => {
+    let finish!: () => void;
+    let stopped = false;
+    const s = setup(works(30), async (_req, round) => { await settled(); return reply(report(round)); }, { summary: req => new Promise((resolve, reject) => {
+      finish = () => resolve(reply('Too late'));
+      req.signal!.addEventListener('abort', () => { stopped = true; reject(new Error('Stopped')); });
+      s.engine.abortRoom(s.room.id);
+    }) });
+    await s.start();
+    const given = s.parts('agent').length;
+    finish();
+    await settled();
+    expect(stopped).toBe(true);
+    expect(given).toBeLessThan(15);
+    expect(s.parts('agent').length).toBe(given);
+    expect(s.current().messages.some(m => m.content.startsWith('All done.'))).toBe(false);
+    expect(markers(s.current())).toBe(0);
+    expect(s.current().memory.rollingBrief).toBe('');
+
+    const off = setup(works(20), (_req, round) => reply(report(round)));
+    off.store.saveSettings({ ...off.store.getSettings(), autoCompactContext: false });
+    expect(markers(await off.start())).toBe(0);
+    expect(off.parts('summary')).toEqual([]);
+  });
+
+  it('keeps a summary that is ready when the run ends, and drops an unfinished one', async () => {
+    const at = (round: number, ready: boolean) => {
+      let ended = false;
+      const s = setup(async (req, n, provider) => { await settled(); return works(round)(req, n, provider); }, (_req, n) => reply(report(n)), { summary: req => ready ? reply('Ready') : new Promise((_resolve, reject) => {
+        req.signal!.addEventListener('abort', () => { ended = true; reject(new Error('Ended')); });
+      }) });
+      return s.start().then(room => ({ room, ended }));
+    };
+    const kept = await at(11, true);
+    expect(kept.room.messages.at(-1)!.content).toBe('All done.');
+    expect(kept.room.memory.rollingBrief).toBe('Ready');
+    const dropped = await at(14, false);
+    expect(dropped.room.messages.at(-1)!.content).toBe('All done.');
+    expect(dropped.ended).toBe(true);
+    expect(markers(dropped.room)).toBe(0);
   });
 });
 

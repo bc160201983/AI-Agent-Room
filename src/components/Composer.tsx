@@ -42,7 +42,7 @@ export interface RoomActions {
 }
 
 interface Props {
-  room: Room; team: AppSettings; health: ContextHealth; draft: Draft; empty: boolean; busy: boolean; status: string; pending: boolean;
+  room: Room; team: AppSettings; health: ContextHealth; contextNote: string; draft: Draft; empty: boolean; busy: boolean; status: string; pending: boolean;
   queue: Queued[]; paused: boolean; actions: RoomActions;
   onDraft: (draft: Draft) => void; onPatch: (patch: RoomPatch) => void; onSend: () => void; onStop: () => void;
   onQueue: (queue: Queued[]) => void; onResume: () => void;
@@ -65,7 +65,7 @@ function ContextRing({ percent }: { percent: number }) {
   </svg>;
 }
 
-export function Composer({ room, team, health, draft, empty, busy, status, pending, queue, paused, actions, onDraft, onPatch, onSend, onStop,
+export function Composer({ room, team, health, contextNote, draft, empty, busy, status, pending, queue, paused, actions, onDraft, onPatch, onSend, onStop,
   onQueue, onResume, onSendNow, onPreview, onPaste, onFiles, onAttach, onEffort, geminiAgy = true }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -370,6 +370,7 @@ export function Composer({ room, team, health, draft, empty, busy, status, pendi
             title={percent + '% of context used'} trigger={<ContextRing percent={percent}/>}>
             <strong>Context</strong>
             <p>{health.usedTokens.toLocaleString()} of {health.budgetTokens.toLocaleString()} tokens used ({percent}%).</p>
+            <p>{contextNote}</p>
             <MenuItem icon={<Minimize2/>} label="Compact history" detail="Summarize older messages" disabled={busy || health.activeMessageCount <= 4} onSelect={pick(actions.compact)}/>
             <MenuItem icon={<Archive/>} label="Fresh sprint" detail="New room with this memory" onSelect={actions.fresh}/>
           </Menu>}

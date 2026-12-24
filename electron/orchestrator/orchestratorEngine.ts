@@ -50,6 +50,7 @@ import { GitService } from '../services/gitService';
 import { SideChats } from './sideChat';
 import { changeKind, changeLabel, currentPath, filesAfter } from '../../shared/changes';
 import { runsWithoutAsking } from '../../shared/autonomy';
+import { agentIds } from '../../shared/workstream';
 
 // What one message has used and done so far. Handing over to another agent continues the same turn.
 interface Turn {
@@ -121,6 +122,11 @@ const REREAD_STOP = 'You kept asking for what you had already read, so tools are
 
 // A summary of older messages that takes longer than this holds up the work, so the quick summary is used instead.
 export const SUMMARY_TIME_MS = 60_000;
+// Messages that stay as they are when older ones are summarized.
+const KEEP_RECENT = 4;
+
+// What older messages came down to. They end before the message with this ID.
+interface Summary { brief: string; before: string; count: number }
 
 export class OrchestratorEngine {
   private readonly stuckDetector = new StuckDetector();
@@ -194,6 +200,7 @@ export class OrchestratorEngine {
         this.notes.delete(roomId);
         return notes;
       },
+      tidy: this.tidier.bind(this),
       runAgent: async (room, provider, settings, task, signal, folder) => {
         const turn = newTurn(task);
         turn.folder = folder;
@@ -464,28 +471,34 @@ export class OrchestratorEngine {
       return { room, health: analyzeContextHealth(room, this.settings().contextBudgetTokens) };
     }
 
-
     const settings = this.settings();
-    const keepRecent = Math.max(2, options.keepRecent ?? 4);
-    const { activeMessages } = getActiveMessagesWindow(room);
+    const summary = await this.summarize(room, settings, Math.max(2, options.keepRecent ?? KEEP_RECENT), options.signal, options.useModel !== false);
+    options.signal.throwIfAborted();
+    return summary ? this.saveSummary(roomId, summary) : { room, health: analyzeContextHealth(room, settings.contextBudgetTokens) };
+  }
 
-    if (activeMessages.length <= keepRecent) {
-      return { room, health: analyzeContextHealth(room, settings.contextBudgetTokens) };
-    }
+  // Summarizes everything but the latest messages. Nothing is saved yet.
+  // beside: work goes on meanwhile, so it leaves the live view alone, takes its time, and fails if no agent can write it.
+  private async summarize(room: Room, settings: AppSettings, keepRecent: number, signal: AbortSignal, useModel = true, beside = false): Promise<Summary | undefined> {
+    const { activeMessages } = getActiveMessagesWindow(room);
+    if (activeMessages.length <= keepRecent) return undefined;
 
     const cutoffIndex = activeMessages.length - keepRecent;
     const toCompact = activeMessages.slice(0, cutoffIndex);
-    const boundaryMsg = activeMessages[cutoffIndex];
-
     let distilledBrief = buildDeterministicBrief(room.memory.rollingBrief, toCompact, room.memory);
 
-    const enabled = this.getEnabledProviders(settings);
-    if (options.useModel !== false && enabled.length > 0) {
+    // A workstream names its team, so nobody else writes its summary.
+    const team = room.workstream && [room.workstream.orchestrator.providerId, ...agentIds(room.workstream)];
+    const enabled = this.getEnabledProviders(settings).filter(p => !team || team.includes(p.id));
+    if (useModel && enabled.length > 0) {
       const summarizer = enabled.find((p) => p.role === 'researcher') || enabled[0];
+      // A slow summary would hold up the work, so after a while the quick summary is used instead.
+      const late = new AbortController();
+      const timer = setTimeout(() => late.abort(), beside ? SUMMARY_TIME_MS * 5 : SUMMARY_TIME_MS);
       try {
-        this.emit({
+        if (!beside) this.emit({
           type: 'status',
-          roomId,
+          roomId: room.id,
           text: `Compacting ${toCompact.length} older messages via ${PROVIDER_META[summarizer.id].shortLabel} to prevent context confusion...`,
         });
         const transcript = toCompact
@@ -500,10 +513,7 @@ export class OrchestratorEngine {
           })
           .join('\n\n');
 
-        // A slow summary would hold up the work, so after a while the quick summary is used instead.
-        const late = new AbortController();
-        const timer = setTimeout(() => late.abort(), SUMMARY_TIME_MS);
-        const res = await this.router.call(roomId, summarizer.id, settings, () => ({
+        const res = await this.router.call(room.id, summarizer.id, settings, () => ({
           systemPrompt:
             'Distill this engineering conversation into a crisp, high-signal technical brief under 350 words with 4 bullet sections: 1) Confirmed Facts & Code Paths, 2) Decisions Made, 3) Dead-Ends Already Tried (Do Not Repeat), 4) Current Open Issue. Omit chatter.',
           messages: [
@@ -512,37 +522,42 @@ export class OrchestratorEngine {
               content: `${room.memory.rollingBrief ? `Existing Brief:\n${room.memory.rollingBrief}\n\n` : ''}Conversation to compact:\n${transcript}`,
             },
           ],
-          signal: AbortSignal.any([options.signal!, late.signal]),
-        })).finally(() => clearTimeout(timer));
+          signal: AbortSignal.any([signal, late.signal]),
+        }), { only: team, quiet: beside });
         if (res.response.text.trim() && !res.response.truncated) {
           distilledBrief = res.response.text.trim();
-        }
-      } catch {
-        // Keep deterministic brief fallback cleanly
+        } else if (beside) throw new Error('The summary was not finished.');
+      } catch (error) {
+        // The quick summary will do when a message is waiting for it.
+        if (beside) throw error;
+      } finally {
+        clearTimeout(timer);
       }
-    }
+    } else if (beside) throw new Error('No agent can write a summary.');
+    return { brief: distilledBrief, before: activeMessages[cutoffIndex].id, count: toCompact.length };
+  }
 
-    options.signal.throwIfAborted();
-    room = this.current(roomId);
+  private saveSummary(roomId: string, summary: Summary) {
+    const room = this.current(roomId);
     const updatedMemory: MemoryState = {
       ...room.memory,
-      rollingBrief: distilledBrief,
+      rollingBrief: summary.brief,
       updatedAt: Date.now(),
     };
 
     const markerMsg: RoomMessage = {
       id: crypto.randomUUID(),
       role: 'system',
-      content: `Context compacted (${toCompact.length} older turns distilled into Rolling Brief). Models now see a fresh, focused context window.`,
+      content: `Context compacted (${summary.count} older turns distilled into Rolling Brief). Models now see a fresh, focused context window.`,
       timestamp: Date.now(),
       compactionMarker: {
-        compactedCount: toCompact.length,
-        briefPreview: distilledBrief.slice(0, 260),
+        compactedCount: summary.count,
+        briefPreview: summary.brief.slice(0, 260),
       },
     };
 
     // Insert visual marker right before boundary message
-    const boundaryFullIdx = room.messages.findIndex((m) => m.id === boundaryMsg.id);
+    const boundaryFullIdx = room.messages.findIndex((m) => m.id === summary.before);
     const nextMessages = [...room.messages];
     if (boundaryFullIdx >= 0) {
       nextMessages.splice(boundaryFullIdx, 0, markerMsg);
@@ -552,16 +567,45 @@ export class OrchestratorEngine {
 
     const updatedRoom = this.store.saveRoom({
       ...room,
-      compactedBeforeMessageId: boundaryMsg.id,
+      compactedBeforeMessageId: summary.before,
       memory: updatedMemory,
       messages: nextMessages,
     });
 
-    const health = analyzeContextHealth(updatedRoom, settings.contextBudgetTokens);
+    const health = analyzeContextHealth(updatedRoom, this.settings().contextBudgetTokens);
     this.emit({ type: 'memory_updated', roomId, memory: updatedMemory });
-    this.emit({ type: 'context_compacted', roomId, health, brief: distilledBrief });
+    this.emit({ type: 'context_compacted', roomId, health, brief: summary.brief });
     this.emit({ type: 'room_updated', room: updatedRoom });
     return { room: updatedRoom, health };
+  }
+
+  // A run can add messages for hours. Its older ones are summarized beside the work once the room gets crowded.
+  // Call the result between steps, when no agent is writing: a finished summary is saved then, never under an agent's hands.
+  private tidier(roomId: string, signal: AbortSignal) {
+    let ready: Summary | undefined;
+    let writing = false;
+    // After a failure it waits for a few more messages before it asks again.
+    let waitFor = 0;
+    return (ending = false) => {
+      if (signal.aborted) return;
+      try {
+        const summary = ready;
+        ready = undefined;
+        if (summary) this.saveSummary(roomId, summary);
+        const settings = this.settings();
+        if (ending || writing || !settings.autoCompactContext) return;
+        const room = this.current(roomId);
+        const health = analyzeContextHealth(room, settings.contextBudgetTokens);
+        // It takes out at least as many messages as it keeps, so long reports don't mean a summary at every step.
+        if (health.status !== 'crowded' || health.activeMessageCount < Math.max(KEEP_RECENT * 2, waitFor)) return;
+        writing = true;
+        this.summarize(room, settings, KEEP_RECENT, signal, true, true)
+          .then(summary => { ready = summary; waitFor = 0; }, () => { waitFor = health.activeMessageCount + KEEP_RECENT; })
+          .finally(() => { writing = false; });
+      } catch {
+        // The work matters more. The next message summarizes the room before it starts.
+      }
+    };
   }
 
   async sendUserMessage(
@@ -591,9 +635,8 @@ export class OrchestratorEngine {
         room = this.current(roomId);
         // Keep the current request outside the summary.
         const preHealth = analyzeContextHealth(room, settings.contextBudgetTokens);
-        if (settings.autoCompactContext && preHealth.ratio >= 0.72 && preHealth.activeMessageCount > 5) {
+        if (settings.autoCompactContext && preHealth.status === 'crowded' && preHealth.activeMessageCount > 5) {
           const compacted = await this.compactRoomContext(roomId, {
-            keepRecent: 4,
             signal,
           });
           signal.throwIfAborted();

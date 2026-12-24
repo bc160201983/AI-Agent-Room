@@ -79,7 +79,7 @@ This is a safety net, not a sandbox. The app judges a command by its text, so it
 - Type **/** at the start of an empty message for commands such as `/council`, `/compact`, `/changes` and `/settings`. Commands run in the app and are not sent to the agents.
 - Type **@** to find a project file and attach it. At the start of a message in Lead mode, `@claude` and the other agent names choose who leads that message.
 - Press **Up** in an empty box to reuse an earlier message from the room.
-- The ring shows how much of the context budget is used. Click it to compact the history.
+- The ring shows how much of the context budget is used. Older messages are summarized automatically when it fills up, in a workstream also while the agents work. Click it to compact the history yourself.
 
 You can keep writing while agents work. Each message waits above the box and sends when the run finishes, using the mode selected at that time. Edit or remove a waiting message there, or press **Up** to edit the last one. **Stop** or **Esc** ends the run. Stopping, or an error, pauses the waiting messages until you choose **Resume**.
 

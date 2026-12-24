@@ -4,7 +4,7 @@ import { AppNotification, ContextHealth, CostSummary, Room } from '../../shared/
 import { InspectorTab } from './InspectorPanel';
 
 interface Props {
-  room: Room; health: ContextHealth; costs: CostSummary; running: boolean; showSidebar: boolean;
+  room: Room; health: ContextHealth; contextNote: string; costs: CostSummary; running: boolean; showSidebar: boolean;
   tab: InspectorTab | null; canCollaborate: boolean; onPanel: (tab: InspectorTab|null) => void;
   toggleLeft: () => void; onToggleLock: () => void; onPick: () => void;
   onHelp: () => void; onCompact: () => void; onFresh: () => void; onRescue: () => void;
@@ -49,7 +49,7 @@ function Alerts({ items, onSeen, onOpen, onClear }: { items: AppNotification[]; 
   </div>;
 }
 
-export function TopBar({room,health,costs,running,showSidebar,tab,canCollaborate,onPanel,toggleLeft,onToggleLock,onPick,
+export function TopBar({room,health,contextNote,costs,running,showSidebar,tab,canCollaborate,onPanel,toggleLeft,onToggleLock,onPick,
   onHelp,onCompact,onFresh,onRescue,onArchive,onCheckpoint,onWorkstream,onToWorkstream,alerts,onAlertsSeen,onAlert,onClearAlerts,forkAt,onFork,onFind,editor,onEditor,onReveal}: Props) {
   const [open,setOpen] = useState(false);
   const pct = Math.min(100, Math.round(health.ratio * 100));
@@ -63,7 +63,7 @@ export function TopBar({room,health,costs,running,showSidebar,tab,canCollaborate
     </button>
     <div className="spacer"/>
     {health.activeMessageCount > 0 && <button className={'header-cost'+(pct>=80?' high':'')} onClick={()=>onPanel('memory')}
-      title={health.usedTokens.toLocaleString()+' of '+health.budgetTokens.toLocaleString()+' context tokens used'}>
+      title={health.usedTokens.toLocaleString()+' of '+health.budgetTokens.toLocaleString()+' context tokens used. '+contextNote}>
       {pct}% context
     </button>}
     <button className="header-cost" onClick={()=>onPanel('costs')} title="Estimated session spend">
