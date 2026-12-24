@@ -19,6 +19,9 @@ function commandAction(command: string): [WorkKind, string] {
   return ['command','CLI command'];
 }
 
+const roomRequest = /<<<TOOL_CALL>>>[\s\S]*?<<<END_TOOL_CALL>>>/g;
+const sameRequest = (a: string, b: string) => a.replace(/\s+/g, '') === b.replace(/\s+/g, '');
+
 export const emptyGeminiReply = 'Gemini finished without returning an answer. Retry this response.';
 type EventOptions = Pick<CompletionRequest, 'providerId' | 'onWork' | 'onPlan' | 'onProgress' | 'onWriting' | 'cwd' | 'signal'> & {
   nativeReview?: boolean;
@@ -39,6 +42,10 @@ export class CliEvents {
   // Claude Code's Task tools change one task at a time. Keep the list in creation order.
   private claudeTasks = new Map<string, PlanStep>();
   private lastPlan = '';
+  // Room tool requests from ChatGPT's earlier messages in this run. Codex can ask in one message and keep
+  // working in the next ones. Only the last message is the reply, so without these the requests were lost
+  // and the agent waited for results that never came, then called the room's tools offline.
+  private asked: string[] = [];
 
   private agyConversation = '';
   private agyStep?: number;
@@ -186,7 +193,18 @@ export class CliEvents {
         this.start(id, ...commandAction(field(item.command)));
         if (e.type === 'item.completed') this.finish(id, item.status === 'failed' || !!item.exit_code);
       }
-      if (item.type === 'agent_message' && e.type === 'item.completed') this.preview(field(item.text));
+      // Its own connectors and apps, such as one that edits files on the PC. Only their names are shown.
+      if (item.type === 'mcp_tool_call' && e.type !== 'item.updated') {
+        const id = field(item.id);
+        this.start(id, 'command', ([field(item.server), field(item.tool)].filter(Boolean).join(' · ') || 'Tool') + ' (connector)');
+        if (e.type === 'item.completed') this.finish(id, item.status === 'failed' || !!item.error);
+      }
+      if (item.type === 'agent_message' && e.type === 'item.completed') {
+        for (const request of this.text.match(roomRequest) ?? []) {
+          if (!this.asked.some(earlier => sameRequest(earlier, request))) this.asked.push(request);
+        }
+        this.preview(field(item.text));
+      }
     }
   }
 
@@ -357,8 +375,10 @@ export class CliEvents {
   end() {
     this.write('\n');
     this.interruptPending();
+    const last = this.text.match(roomRequest) ?? [];
+    const earlier = this.asked.filter(request => !last.some(again => sameRequest(again, request)));
     return {
-      text: this.text.trim(), model: this.model, inputTokens: this.inputTokens, outputTokens: this.outputTokens,
+      text: [this.text.trim(), ...earlier].filter(Boolean).join('\n\n'), model: this.model, inputTokens: this.inputTokens, outputTokens: this.outputTokens,
       error: this.error || (!this.completed ? 'The CLI response ended early.' : ''),
     };
   }

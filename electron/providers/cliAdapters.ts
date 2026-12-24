@@ -96,7 +96,9 @@ function formatToolsForCli(tools: ToolDefinition[]): string {
     `${TOOL_START}`,
     `{"name": "tool_name", "arguments": {"arg1": "value"}}`,
     `${TOOL_END}`,
-    'Use these room tools for file searches, reads and proposed changes so the user can follow them in chat. Group independent reads and searches in one response, one block per tool. Wait for the results. Everything you read stays in this conversation, so never ask for it again. Never write files directly.',
+    'Use these room tools for file searches, reads and proposed changes so the user can follow them in chat. Use only these tools for this project, never your own connectors, apps or plugins: changes made through them skip the room and its review, and they may be offline.',
+    'Group independent reads and searches in one response, one block per tool, then end your reply. The room runs them and gives you the results at your next turn. They never arrive while you keep working, so do not wait for them or look for another connection.',
+    'Everything you read stays in this conversation, so never ask for it again. Never write files directly.',
     'Available tools:',
   ];
   for (const t of tools) {

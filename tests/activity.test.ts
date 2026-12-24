@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { CliEvents } from '../electron/providers/cliEvents';
-import { buildCliArgs } from '../electron/providers/cliAdapters';
+import { buildCliArgs, buildCliPrompt, parseCliToolCalls } from '../electron/providers/cliAdapters';
 import { OrchestratorEngine } from '../electron/orchestrator/orchestratorEngine';
 import { SecretAndDataStore } from '../electron/services/secretStore';
 import { WorkspaceService } from '../electron/services/workspaceService';
@@ -78,6 +78,58 @@ describe('CLI activity', () => {
     expect(c.steps()[0]).toMatchObject({kind:'search', target:'“total”',state:'done'});
     expect(c.progress).toEqual(['Answer']);
     expect(c.parser.end()).toMatchObject({text:'Answer',error:''});
+  });
+
+  it('keeps room requests ChatGPT wrote before its last message', () => {
+    const c = cli('chatgpt');
+    const ask = (name: string, args: Record<string, unknown>, space = '') =>
+      '<<<TOOL_CALL>>>\n' + JSON.stringify({ name, arguments: args }, null, space) + '\n<<<END_TOOL_CALL>>>';
+    const message = (text: string) => ({ type: 'item.completed', item: { type: 'agent_message', text } });
+    // As in a real run: it asked, kept working while it waited, asked again for one of them, and wrote its answer.
+    c.send(message('I will read both files.\n' + ask('read_file', { path: 'a.ts' }) + '\n' + ask('search_files', { query: 'total' })),
+      { type: 'item.completed', item: { type: 'command_execution', id: 'c', command: 'Get-Content SKILL.md', exit_code: 0 } },
+      message('Those requests are pending. Asking again.\n' + ask('read_file', { path: 'a.ts' }, '  ')),
+      message('The workspace connector was offline, so here is what I could check.'),
+      { type: 'turn.completed', usage: { input_tokens: 9, output_tokens: 3 } });
+    const { text, error } = c.parser.end();
+    expect(error).toBe('');
+    const { cleanText, toolCalls } = parseCliToolCalls(text);
+    expect(cleanText).toBe('The workspace connector was offline, so here is what I could check.');
+    expect(toolCalls.map(call => [call.name, call.arguments])).toEqual([['read_file', { path: 'a.ts' }], ['search_files', { query: 'total' }]]);
+    expect(c.progress.every(line => !line.includes('<<<'))).toBe(true);
+  });
+
+  it('runs a request once when the last message asks for it again', () => {
+    const c = cli('chatgpt');
+    const ask = '<<<TOOL_CALL>>>\n{"name":"read_file","arguments":{"path":"a.ts"}}\n<<<END_TOOL_CALL>>>';
+    c.send({ type: 'item.completed', item: { type: 'agent_message', text: 'Reading.\n' + ask } },
+      { type: 'item.completed', item: { type: 'agent_message', text: 'Still need it.\n' + ask.replace('{"name"', '{ "name"') } },
+      { type: 'turn.completed', usage: {} });
+    expect(parseCliToolCalls(c.parser.end().text).toolCalls).toHaveLength(1);
+    // Other agents' replies are not changed.
+    const other = cli('claude');
+    other.send({ type: 'result', subtype: 'success', result: 'Done.' });
+    expect(other.parser.end().text).toBe('Done.');
+  });
+
+  it('shows ChatGPT using its own connectors by name only', () => {
+    const c = cli('chatgpt');
+    const item = { type: 'mcp_tool_call', id: 'm', server: 'chat_on_steroids', tool: 'read_file', arguments: { path: 'secret.txt' }, status: 'in_progress' };
+    const unnamed = { type: 'mcp_tool_call', id: 'n', status: 'in_progress' };
+    c.send({ type: 'item.started', item }, { type: 'item.updated', item }, { type: 'item.started', item: unnamed },
+      { type: 'item.completed', item: { ...item, status: 'failed', error: { message: 'connector offline' } } },
+      { type: 'item.completed', item: { ...unnamed, status: 'completed', result: { content: 'internal' } } });
+    expect(c.steps().map(s => [s.kind, s.target, s.state])).toEqual([
+      ['command', 'chat_on_steroids · read_file (connector)', 'failed'], ['command', 'Tool (connector)', 'done']]);
+    expect(JSON.stringify(c.steps())).not.toMatch(/secret\.txt|internal|offline/);
+  });
+
+  it('tells CLI agents to end their reply after asking, and to use only the room tools', () => {
+    const prompt = buildCliPrompt({ providerId: 'chatgpt', mode: 'cli', model: 'default', systemPrompt: 'test', messages: [],
+      tools: [{ name: 'read_file', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File' } }, required: ['path'] } }] });
+    expect(prompt).toContain('then end your reply. The room runs them and gives you the results at your next turn.');
+    expect(prompt).toContain('never your own connectors, apps or plugins');
+    expect(prompt).not.toContain('Wait for the results');
   });
 
   it('distinguishes project listings and quoted Windows paths from search terms', () => {
