@@ -188,6 +188,36 @@ describe('Workstream agents working at once', () => {
     expect(proposal).toMatchObject({ status: 'withdrawn', reviewNote: 'It failed its check, so it was not merged.' });
   }, 60_000);
 
+  it('keeps a stopped task’s work and merges it once the task is done', async () => {
+    const root = repo();
+    let stopped = false;
+    const s = team(root, { check: 'node check.js' }, {
+      orchestrator: (req, round) => stopped ? toolResults(req).includes('TASK-1 is marked done') ? reply('Done.\nWORKSTREAM_END: goal met') : reply('Going on', run(1))
+        : round === 1 ? reply('Plan', plan('Two files | write both')) : reply('Go', run(1)),
+      agent: async req => {
+        if (stopped) return worked(req) ? reply('Wrote the second') : reply('Writing', write('second.txt', 'two\n'));
+        if (!worked(req)) return reply('Writing', write('first.txt', 'one\n'));
+        stopped = true;
+        s.engine.abortRoom(s.room.id);
+        throw new Error('Stopped');
+      },
+    });
+    await s.start().catch(() => undefined);
+    const proposal = (file: string) => s.store.getRoom(s.room.id)!.diffProposals.find(p => p.filePath === file)!;
+    expect(fs.existsSync(path.join(root, 'first.txt'))).toBe(false);
+    // Stop answers at once. Saving the work follows, and the next run waits for it.
+    await vi.waitFor(() => expect(proposal('first.txt')).toMatchObject({ status: 'withdrawn', reviewNote: expect.stringContaining('This is kept') }), 10_000);
+    expect(git(root, 'branch', '--list', 'agent-room/*').split('\n')).toHaveLength(1);
+    expect(git(root, 'worktree', 'list').split('\n')).toHaveLength(1);
+
+    await s.start();
+    expect([fs.readFileSync(path.join(root, 'first.txt'), 'utf8'), fs.readFileSync(path.join(root, 'second.txt'), 'utf8')]).toEqual(['one\n', 'two\n']);
+    expect(s.task(1).status).toBe('done');
+    for (const file of ['first.txt', 'second.txt']) expect(proposal(file)).toMatchObject({ status: 'applied', workspaceRoot: root });
+    expect(proposal('first.txt').reviewNote).toBeUndefined();
+    expect(git(root, 'branch', '--list', 'agent-room/*')).toBe('');
+  }, 60_000);
+
   it('sends back the second of two tasks that change the same lines', async () => {
     const root = repo();
     let release!: () => void;
@@ -295,13 +325,84 @@ describe('Git copies', () => {
     await service.addCopy(root, copy, 'agent-room/test/1');
     expect(fs.readFileSync(path.join(copy, 'node_modules', 'pkg', 'index.js'), 'utf8')).toBe('module.exports = 1\n');
     fs.writeFileSync(path.join(copy, 'new.txt'), 'new\n');
-    expect(await service.commitAll(copy, 'Add new.txt')).toBe(true);
+    expect(await service.commitAll(root, copy, 'Add new.txt')).toBe(true);
     expect(git(copy, 'show', '--name-only', '--format=', 'HEAD')).toBe('new.txt');
-    expect(await service.commitAll(copy, 'Nothing')).toBe(false);
+    expect(await service.commitAll(root, copy, 'Nothing')).toBe(false);
     await service.removeCopy(root, copy, 'agent-room/test/1');
     expect(fs.existsSync(copy)).toBe(false);
     expect(fs.readFileSync(path.join(root, 'node_modules', 'pkg', 'index.js'), 'utf8')).toBe('module.exports = 1\n');
     expect(git(root, 'branch', '--list', 'agent-room/*')).toBe('');
+  }, 60_000);
+
+  it('take in what the agent committed itself, never the linked packages, and are not stopped by a commit hook', async () => {
+    const root = repo();
+    fs.mkdirSync(path.join(root, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1\n');
+    fs.writeFileSync(path.join(root, '.git', 'hooks', 'commit-msg'), '#!/bin/sh\necho "Use a conventional commit"\nexit 1\n', { mode: 0o755 });
+    const service = new GitService();
+    const copy = path.join(folder(), 'copy');
+    await service.addCopy(root, copy, 'agent-room/test/1');
+    fs.writeFileSync(path.join(copy, 'new.txt'), 'new\n');
+    git(copy, 'add', '-f', 'new.txt', 'node_modules/pkg/index.js');
+    git(copy, 'commit', '-q', '--no-verify', '-m', 'Mine');
+    expect(await service.commitAll(root, copy, 'TASK-1', 'main')).toBe(true);
+    // Nothing is left to commit, and the task still has work to merge.
+    expect(await service.commitAll(root, copy, 'TASK-1', 'main')).toBe(true);
+    expect(await service.merge(root, 'agent-room/test/1', 'main', 'Merge TASK-1')).toEqual({ merged: true });
+    expect(git(root, 'ls-files').split('\n')).toEqual(['.gitignore', 'a.ts', 'check.js', 'new.txt']);
+    await service.removeCopy(root, copy, 'agent-room/test/1');
+    expect(fs.readFileSync(path.join(root, 'node_modules', 'pkg', 'index.js'), 'utf8')).toBe('module.exports = 1\n');
+  }, 60_000);
+
+  it('work in the same subfolder that is open', async () => {
+    const root = repo();
+    const app = path.join(root, 'packages', 'app');
+    fs.mkdirSync(path.join(app, 'node_modules', 'inner'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'node_modules', 'outer'), { recursive: true });
+    fs.writeFileSync(path.join(app, 'index.ts'), 'app\n');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'App');
+    const service = new GitService();
+    const copy = path.join(folder(), 'copy');
+    const work = await service.addCopy(app, copy, 'agent-room/test/1');
+    expect(work).toBe(path.join(copy, 'packages', 'app'));
+    expect(fs.readFileSync(path.join(work, 'index.ts'), 'utf8')).toBe('app\n');
+    expect([path.join(work, 'node_modules', 'inner'), path.join(copy, 'node_modules', 'outer')].map(dir => fs.existsSync(dir))).toEqual([true, true]);
+    fs.writeFileSync(path.join(work, 'new.ts'), 'new\n');
+    expect(await service.commitAll(app, copy, 'TASK-1', 'main')).toBe(true);
+    expect(await service.merge(app, 'agent-room/test/1', 'main', 'Merge TASK-1')).toEqual({ merged: true });
+    expect(fs.readFileSync(path.join(app, 'new.ts'), 'utf8')).toBe('new\n');
+    await service.removeCopy(app, copy, 'agent-room/test/1');
+    expect([copy, path.join(app, 'node_modules', 'inner'), path.join(root, 'node_modules', 'outer')].map(dir => fs.existsSync(dir))).toEqual([false, true, true]);
+  }, 60_000);
+
+  it('test the copy’s own packages in a workspace, not the original ones', async () => {
+    const root = repo();
+    const junction = (real: string, link: string) => { fs.mkdirSync(path.dirname(link), { recursive: true }); fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir'); };
+    const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
+    put('packages/lib/index.js', 'module.exports = "good"\n');
+    put('packages/tools/index.js', 'module.exports = "tools"\n');
+    put('test.js', 'if (require("lib") + require("@my/tools") + require("dep") !== "goodtoolsdep") throw new Error("broken")\n');
+    put('node_modules/dep/index.js', 'module.exports = "dep"\n');
+    put('node_modules/@other/thing/index.js', 'module.exports = "thing"\n');
+    junction(path.join(root, 'packages', 'lib'), path.join(root, 'node_modules', 'lib'));
+    junction(path.join(root, 'packages', 'tools'), path.join(root, 'node_modules', '@my', 'tools'));
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'Packages');
+    const service = new GitService();
+    const copy = path.join(folder(), 'copy');
+    await service.addCopy(root, copy, 'agent-room/test/1');
+    const check = () => execFileSync(process.execPath, ['test.js'], { cwd: copy, stdio: 'pipe' });
+    check();
+    fs.writeFileSync(path.join(copy, 'packages', 'lib', 'index.js'), 'module.exports = "bad"\n');
+    expect(check).toThrow('broken');
+    expect(fs.existsSync(path.join(copy, 'node_modules', '@other', 'thing', 'index.js'))).toBe(true);
+    expect(await service.commitAll(root, copy, 'TASK-1', 'main')).toBe(true);
+    expect(git(copy, 'show', '--name-only', '--format=', 'HEAD')).toBe('packages/lib/index.js');
+    await service.removeCopy(root, copy, 'agent-room/test/1');
+    expect(fs.existsSync(copy)).toBe(false);
+    for (const file of ['packages/lib/index.js', 'packages/tools/index.js', 'node_modules/dep/index.js', 'node_modules/@other/thing/index.js', 'node_modules/lib/index.js'])
+      expect(fs.existsSync(path.join(root, file)), file).toBe(true);
   }, 60_000);
 
   it('describe a folder', async () => {

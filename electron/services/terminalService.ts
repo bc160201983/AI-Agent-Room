@@ -1,6 +1,14 @@
 import { ChildProcess, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { TerminalResult } from '../../shared/types';
+import { commandEnv, isCommandPrompt, shellFor } from './shell';
+import { ownGroup, stopTree } from './stopProcess';
+
+// How long a command that has ended may keep its output open. A server it started in the background holds on to it.
+const DRAIN_MS = 2000;
+// How long to wait for a command to go after it was stopped.
+const GIVE_UP_MS = 10_000;
 
 export interface RunCommandOptions {
   cwd: string;
@@ -14,6 +22,8 @@ export interface RunCommandOptions {
 export class TerminalService {
   private readonly stopped = new Set<string>();
   private readonly activeProcesses = new Map<string, ChildProcess>();
+  // Lets a stopped command finish even if something it started still holds its output.
+  private readonly endings = new Map<string, () => void>();
 
   runCommand(options: RunCommandOptions): Promise<TerminalResult> {
     options.signal?.throwIfAborted();
@@ -21,17 +31,13 @@ export class TerminalService {
     const start = Date.now();
 
     return new Promise((resolve) => {
-      const isWin = process.platform === 'win32';
-      const shellBin = isWin ? 'powershell.exe' : '/bin/sh';
-      const shellArgs = isWin
-        ? ['-NoProfile', '-NonInteractive', '-Command', options.command]
-        : ['-c', options.command];
-
-      const child = spawn(shellBin, shellArgs, {
+      const shell = shellFor(options.command);
+      const child = spawn(shell.program, shell.args(options.command), {
         cwd: options.cwd,
-        env: process.env,
+        env: commandEnv(),
         windowsHide: true,
-        detached: !isWin,
+        windowsVerbatimArguments: isCommandPrompt(shell),
+        detached: ownGroup,
       });
 
       this.activeProcesses.set(runId, child);
@@ -40,12 +46,28 @@ export class TerminalService {
       let stderr = '';
       let settled = false;
       let killed = false;
+      let waiting: ReturnType<typeof setTimeout> | undefined;
       const onAbort = () => {
         killed = true;
         this.killProcess(runId);
       };
+      const finish = (exitCode: number | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(waiting);
+        options.signal?.removeEventListener('abort', onAbort);
+        this.activeProcesses.delete(runId);
+        this.endings.delete(runId);
+        const stopped = this.stopped.delete(runId) || killed;
+        resolve({ runId, command: options.command, exitCode: stopped ? null : exitCode, stdout, stderr, durationMs: Date.now() - start, killed: stopped });
+      };
+      const finishWithin = (ms: number, exitCode: number | null) => {
+        clearTimeout(waiting);
+        waiting = setTimeout(() => finish(exitCode), ms);
+      };
+      this.endings.set(runId, () => finishWithin(GIVE_UP_MS, null));
       options.signal?.addEventListener('abort', onAbort, { once: true });
-      child.once('close', () => options.signal?.removeEventListener('abort', onAbort));
 
       const timer =
         options.timeoutMs && options.timeoutMs > 0
@@ -55,50 +77,28 @@ export class TerminalService {
             }, options.timeoutMs)
           : undefined;
 
+      // After the end these keep reading, so a background program that still writes isn't blocked. Nothing is kept.
+      const [outText, errText] = [new StringDecoder('utf8'), new StringDecoder('utf8')];
       child.stdout?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
+        const text = outText.write(chunk);
+        if (settled || !text) return;
         stdout = (stdout + text).slice(-100_000);
         options.onChunk?.('stdout', text);
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
+        const text = errText.write(chunk);
+        if (settled || !text) return;
         stderr = (stderr + text).slice(-100_000);
         options.onChunk?.('stderr', text);
       });
 
       child.on('error', (err) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        this.activeProcesses.delete(runId);
         stderr += `\n${err.message}`;
-        resolve({
-          runId,
-          command: options.command,
-          exitCode: 1,
-          stdout,
-          stderr,
-          durationMs: Date.now() - start,
-          killed: this.stopped.delete(runId) || killed,
-        });
+        finish(1);
       });
-
-      child.on('close', (code) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        this.activeProcesses.delete(runId);
-        resolve({
-          runId,
-          command: options.command,
-          exitCode: code,
-          stdout,
-          stderr,
-          durationMs: Date.now() - start,
-          killed: this.stopped.delete(runId) || killed,
-        });
-      });
+      child.on('exit', (code) => finishWithin(DRAIN_MS, code));
+      child.on('close', (code) => finish(code));
     });
   }
 
@@ -106,33 +106,16 @@ export class TerminalService {
     const child = this.activeProcesses.get(runId);
     if (!child || !child.pid) return false;
     this.stopped.add(runId);
-    this.killPidTree(child.pid);
+    stopTree(child);
     this.activeProcesses.delete(runId);
+    this.endings.get(runId)?.();
     return true;
   }
 
   killAll(): void {
     for (const [id, child] of this.activeProcesses.entries()) {
-      if (child.pid) {
-        this.killPidTree(child.pid);
-      }
+      stopTree(child);
       this.activeProcesses.delete(id);
-    }
-  }
-
-  private killPidTree(pid: number): void {
-    if (process.platform === 'win32') {
-      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true });
-    } else {
-      try {
-        process.kill(-pid, 'SIGKILL');
-      } catch {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // ignore
-        }
-      }
     }
   }
 }

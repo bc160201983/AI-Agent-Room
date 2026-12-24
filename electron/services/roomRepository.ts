@@ -3,11 +3,23 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Room, RoomRecovery } from '../../shared/types';
 
+// Windows refuses to replace a file while something else, such as a virus scanner, looks at it. That takes a moment.
+export function swapIn(from: string, to: string) {
+  for (let left = 20; ; left--) {
+    try { return fs.renameSync(from, to); }
+    catch (error) {
+      const busy = ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '');
+      if (process.platform !== 'win32' || !busy || !left) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+}
+
 function writeAtomic(target: string, value: unknown) {
   const tmp = target + '.' + crypto.randomUUID() + '.tmp';
   try {
     fs.writeFileSync(tmp, JSON.stringify(value), 'utf8');
-    fs.renameSync(tmp, target);
+    swapIn(tmp, target);
   } finally {
     if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
   }

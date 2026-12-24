@@ -5,6 +5,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { applyPatch, createTwoFilesPatch } from 'diff';
 import { currentPath } from '../../shared/changes';
+import { imageType, maxImageBytes } from '../../shared/attachments';
+import type { AttachmentStore, ProviderImage } from './attachments';
 import {
   DiffProposal,
   FileTreeNode,
@@ -223,6 +225,32 @@ export class WorkspaceService {
     const cut = slice.length > options.maxChars;
     return { content: 'File: ' + file + ' (lines ' + start + '-' + end + ' of ' + totalLines + ')\n' +
       slice.slice(0, options.maxChars) + (cut ? '\n...[truncated]' : ''), truncated: cut || start > 1 || end < totalLines, totalLines };
+  }
+
+  // Keeps a copy of a picture an agent opened. The engine sets this, because it knows where the app's data is.
+  keepPicture?: AttachmentStore['keepOpened'];
+
+  // The picture in a file, or nothing when the file holds text. Other files can't be shown to an agent.
+  async openPicture(root: string, file: string, roomId: string): Promise<{ image: ProviderImage; size: number } | undefined> {
+    const absolute = projectPath(root, file);
+    const stat = await fs.promises.stat(absolute).catch(() => undefined);
+    if (!stat?.isFile()) return undefined;
+    const handle = await fs.promises.open(absolute, 'r');
+    let start: Buffer;
+    try {
+      const head = Buffer.alloc(Math.min(stat.size, 8192));
+      start = head.subarray(0, (await handle.read(head, 0, head.length, 0)).bytesRead);
+    } finally { await handle.close(); }
+    const mime = imageType(start);
+    if (!mime) {
+      // Text saved as UTF-16 has empty bytes too. It starts with a mark.
+      const wide = (start[0] === 0xff && start[1] === 0xfe) || (start[0] === 0xfe && start[1] === 0xff);
+      if (start.includes(0) && !wide) throw new Error('This file isn’t text, so it can’t be read here. PNG, JPEG and WebP pictures can be opened.');
+      return undefined;
+    }
+    if (stat.size > maxImageBytes) throw new Error('This picture is larger than 5 MB. Open a smaller copy of it.');
+    const bytes = await fs.promises.readFile(absolute);
+    return { size: bytes.length, image: this.keepPicture?.(roomId, bytes, mime) ?? { path: absolute, mime } };
   }
 
   async readSource(root: string, file: string, options: Parameters<WorkspaceService['readFile']>[2], signal: AbortSignal) {

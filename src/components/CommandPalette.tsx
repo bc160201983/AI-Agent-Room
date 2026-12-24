@@ -76,7 +76,7 @@ export function CommandPalette({ items, root, onFile, onClose }: {
   }
   let group = '';
   return <div className="overlay palette-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className="palette" role="dialog" aria-label="Command palette">
+    <section className="palette" role="dialog" aria-modal="true" tabIndex={-1} aria-label="Command palette">
       <div className="palette-search"><Search size={16}/>
         <input autoFocus value={query} onChange={e => setQuery(e.target.value)} onKeyDown={onKeyDown} role="combobox" aria-expanded="true"
           aria-controls="palette-list" aria-label="Search rooms, actions and files" placeholder={'Search rooms, actions' + (root ? ' and files' : '') + '…'}/>

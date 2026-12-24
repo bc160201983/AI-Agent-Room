@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildCliArgs, parseCliToolCalls } from '../electron/providers/cliAdapters';
+import { UNREADABLE_CALL } from '../electron/providers/types';
 
 describe('parseCliToolCalls', () => {
   it('extracts structured tool calls and strips markers from clean text', () => {
@@ -22,11 +23,18 @@ describe('parseCliToolCalls', () => {
     expect(parsed.cleanText).toContain('Waiting for teammate reply.');
   });
 
-  it('ignores malformed JSON blocks without crashing', () => {
-    const raw = 'Before\n<<<TOOL_CALL>>>{not valid json<<<END_TOOL_CALL>>>\nAfter';
-    const parsed = parseCliToolCalls(raw);
-    expect(parsed.toolCalls).toHaveLength(0);
-    expect(parsed.cleanText).toContain('{not valid json');
+  it('tells the agent about a request that cannot be read, so it can send it again', () => {
+    const parsed = parseCliToolCalls('Before\n<<<TOOL_CALL>>>{not valid json<<<END_TOOL_CALL>>>\nAfter');
+    expect(parsed).toMatchObject({ cleanText: 'Before\n\nAfter', toolCalls: [{ name: 'tool', arguments: {}, error: UNREADABLE_CALL }] });
+    // A pattern such as \d is easy to get wrong in JSON written by hand.
+    const edit = '{"name": "propose_file_edit", "arguments": {"path": "a.ts", "new_content": "/\\d+/"}}';
+    expect(parseCliToolCalls('<<<TOOL_CALL>>>' + edit + '<<<END_TOOL_CALL>>>').toolCalls).toMatchObject([{ name: 'propose_file_edit', error: UNREADABLE_CALL }]);
+    // Cut off in the middle, or only without its end.
+    expect(parseCliToolCalls('Editing.\n<<<TOOL_CALL>>>\n' + edit.slice(0, 60))).toMatchObject({ cleanText: 'Editing.', toolCalls: [{ name: 'propose_file_edit', error: UNREADABLE_CALL }] });
+    expect(parseCliToolCalls('<<<TOOL_CALL>>>```json\n{"name":"b"}\n```').toolCalls).toEqual([{ id: expect.any(String), name: 'b', arguments: {} }]);
+    // Talking about the format is not a request.
+    const words = 'Write <<<TOOL_CALL>>> your JSON <<<END_TOOL_CALL>>> to use one, and never leave <<<TOOL_CALL>>> open.';
+    expect(parseCliToolCalls(words)).toEqual({ cleanText: words, toolCalls: [] });
   });
 
   it('builds exact Claude and Codex CLI flags for model selection and xhigh reasoning effort', () => {

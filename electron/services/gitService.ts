@@ -13,6 +13,53 @@ const FALLBACK_IDENTITY = ['-c', 'user.name=AI Agent Room', '-c', 'user.email=ag
 
 export class GitError extends Error {}
 
+const isThere = (file: string) => { try { return !!fs.lstatSync(file); } catch { return false; } };
+const isLink = (file: string) => { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } };
+const link = (real: string, at: string) => fs.symlinkSync(real, at, process.platform === 'win32' && fs.statSync(real).isDirectory() ? 'junction' : undefined);
+// The whole folder is one link, or it holds links that linkPackages made.
+const isLinked = (folder: string) => isLink(folder) || isThere(path.join(folder, LINKED));
+// Marks a folder whose entries are links, so only those are ever removed.
+const LINKED = '.agent-room-links';
+
+// Lets a copy use the packages the project installed. In a workspace, some entries are links to the project's own
+// packages. Those must lead to the copy's versions, or a check there would test the original code.
+function linkPackages(real: string, at: string, realTop: string, copyTop: string) {
+  const own = new Map<string, string>();
+  const top = fs.realpathSync(realTop), installed = fs.realpathSync(real);
+  const names = path.basename(real) !== 'node_modules' ? [] : fs.readdirSync(real).flatMap(name =>
+    name.startsWith('@') && !isLink(path.join(real, name)) ? fs.readdirSync(path.join(real, name)).map(inner => name + '/' + inner) : [name]);
+  for (const name of names) {
+    if (!isLink(path.join(real, name))) continue;
+    let target: string;
+    try { target = fs.realpathSync(path.join(real, name)); } catch { continue; }
+    const within = path.relative(top, target);
+    if (!within.startsWith('..') && !path.isAbsolute(within) && path.relative(installed, target).startsWith('..')) own.set(name, path.join(copyTop, within));
+  }
+  if (!own.size) return link(real, at);
+  fs.mkdirSync(at);
+  fs.writeFileSync(path.join(at, LINKED), '');
+  for (const name of names) {
+    if (name.includes('/')) fs.mkdirSync(path.join(at, path.dirname(name)), { recursive: true });
+    const target = own.get(name) ?? path.join(real, name);
+    // Files need extra rights to link on Windows, and nothing loads the few that are here.
+    if (fs.existsSync(target) && (process.platform !== 'win32' || fs.statSync(target).isDirectory())) link(target, path.join(at, name));
+  }
+}
+
+// Removes what linkPackages made. False when a link could not be removed.
+function unlinkPackages(at: string) {
+  const remove = (file: string) => { try { fs.unlinkSync(file); } catch { /* Checked below. */ } return !isThere(file); };
+  if (isLink(at)) return remove(at);
+  if (!isThere(path.join(at, LINKED))) return true;
+  let gone = true;
+  for (const name of fs.readdirSync(at)) {
+    const entry = path.join(at, name);
+    if (isLink(entry)) gone = remove(entry) && gone;
+    else if (name.startsWith('@')) for (const inner of fs.readdirSync(entry)) if (isLink(path.join(entry, inner))) gone = remove(path.join(entry, inner)) && gone;
+  }
+  return gone;
+}
+
 // Runs git directly, never through a shell, so names and paths are never read as commands.
 export class GitService {
   constructor(private readonly bin = 'git') {}
@@ -80,23 +127,47 @@ export class GitService {
     return email.code === 0 && email.stdout.trim() ? [] : FALLBACK_IDENTITY;
   }
 
-  // A separate copy of the project on its own branch, made from the folder's latest commit.
-  async addCopy(folder: string, dir: string, branch: string) {
-    fs.mkdirSync(path.dirname(dir), { recursive: true });
-    await this.must(folder, ['worktree', 'add', '-b', branch, dir, 'HEAD'], 'Could not make a copy for the task');
-    for (const name of DEPENDENCY_FOLDERS) {
-      const real = path.join(folder, name), link = path.join(dir, name);
-      if (!fs.existsSync(real) || fs.existsSync(link)) continue;
-      // Only folders Git ignores, so a link is never committed.
-      if ((await this.run(folder, ['check-ignore', '-q', name])).code !== 0) continue;
-      try { fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir'); } catch { /* The check runs without it. */ }
-    }
+  // Where the folder is inside its repository, or nothing when it is the repository's own folder.
+  async inside(folder: string) {
+    const prefix = await this.run(folder, ['rev-parse', '--show-prefix']);
+    return prefix.code === 0 ? path.normalize(prefix.stdout.trim().replace(/\/$/, '') || '.') : '.';
   }
 
-  // Commits everything the agent changed in its copy. Returns false when nothing changed.
-  async commitAll(dir: string, message: string) {
+  // The places in a copy where the project's installed packages belong: at its top, and in the folder that is open.
+  private async dependencies(folder: string, dir: string) {
+    const inside = await this.inside(folder);
+    const places = inside === '.' ? [inside] : ['.', inside];
+    const top = path.resolve(folder, path.relative(inside, '.'));
+    return places.flatMap(place => DEPENDENCY_FOLDERS.map(name => ({ name: path.join(place, name).replaceAll('\\', '/'), real: path.join(top, place, name), link: path.join(dir, place, name) })));
+  }
+
+  // A separate copy of the project on its own branch, made from the folder's latest commit. A branch that is still there
+  // holds the task's unfinished work, so the copy continues from it. Returns the folder to work in.
+  async addCopy(folder: string, dir: string, branch: string) {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    const from = await this.branchExists(folder, branch) ? [dir, branch] : ['-b', branch, dir, 'HEAD'];
+    await this.must(folder, ['worktree', 'add', ...from], 'Could not make a copy for the task');
+    const work = path.join(dir, await this.inside(folder));
+    fs.mkdirSync(work, { recursive: true });
+    for (const { real, link } of await this.dependencies(folder, dir)) {
+      if (!fs.existsSync(real) || isThere(link)) continue;
+      // Only folders Git ignores, so a link is never committed.
+      if ((await this.run(folder, ['check-ignore', '-q', path.relative(folder, real)])).code !== 0) continue;
+      try { linkPackages(real, link, path.resolve(real, path.relative(link, dir)), dir); } catch { /* The check runs without it. */ }
+    }
+    return work;
+  }
+
+  // Commits everything the agent changed in its copy. Returns false when the task has changed nothing.
+  // The agent may have committed some of it by itself, so commits that the target doesn't have count too.
+  async commitAll(folder: string, dir: string, message: string, target?: string) {
     await this.must(dir, ['add', '--all'], 'Could not record the changes');
-    if ((await this.run(dir, ['diff', '--cached', '--quiet'])).code === 0) return false;
+    // Git takes a link for a file, so a rule for a folder such as node_modules/ doesn't leave it out.
+    const links = (await this.dependencies(folder, dir)).filter(d => isLinked(d.link)).map(d => ':(top,literal)' + d.name);
+    if (links.length) await this.run(dir, ['rm', '-r', '--cached', '--quiet', '--ignore-unmatch', '--', ...links]);
+    if ((await this.run(dir, ['diff', '--cached', '--quiet'])).code === 0) {
+      return !!target && Number((await this.run(dir, ['rev-list', '--count', 'refs/heads/' + target + '..HEAD'])).stdout) > 0;
+    }
     await this.must(dir, [...await this.identity(dir), 'commit', '--no-verify', '-m', message], 'Could not commit the changes');
     return true;
   }
@@ -106,7 +177,8 @@ export class GitService {
     const now = await this.run(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     const current = now.code === 0 ? now.stdout.trim() : '';
     if (expected && current !== expected) return { merged: false, files: [], reason: 'The folder is on ' + (current || 'a detached commit') + ' now, not ' + expected + '.' };
-    const result = await this.run(folder, [...await this.identity(folder), 'merge', '--no-ff', '--no-edit', '-m', message, branch]);
+    // The user's hooks check commits people write. One that refuses this message would stop every task's finished work.
+    const result = await this.run(folder, [...await this.identity(folder), 'merge', '--no-ff', '--no-edit', '--no-verify', '-m', message, branch]);
     if (result.code === 0) return { merged: true };
     const files = (await this.run(folder, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map(f => f.trim()).filter(Boolean);
     await this.run(folder, ['merge', '--abort']);
@@ -115,16 +187,31 @@ export class GitService {
     return { merged: false, files, reason };
   }
 
-  // Removes a task's copy and its branch. Links are removed first, so the real folders they point to stay.
-  async removeCopy(folder: string, dir: string, branch: string) {
-    for (const name of DEPENDENCY_FOLDERS) {
-      const link = path.join(dir, name);
-      try { if (fs.lstatSync(link).isSymbolicLink()) fs.unlinkSync(link); } catch { /* Not there. */ }
-    }
+  // Removes a task's copy, and its branch unless its work is kept. Links are removed first, so the real folders they point to stay.
+  async removeCopy(folder: string, dir: string, branch: string, keepWork = false) {
+    let held = false;
+    for (const { link } of await this.dependencies(folder, dir)) held = !unlinkPackages(link) || held;
+    // Something still holds a link open. Removing the copy now could reach the real folder, so it waits for the next run.
+    if (held) return;
     await this.run(folder, ['worktree', 'remove', '--force', dir]);
     // A file another program still has open can stop Git. Links were removed above, so nothing outside the copy goes.
     if (fs.existsSync(dir)) try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Removed next time. */ }
     await this.run(folder, ['worktree', 'prune']);
+    if (!keepWork) await this.run(folder, ['branch', '-D', branch]);
+  }
+
+  async branchOf(folder: string) {
+    const branch = await this.run(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    return branch.code === 0 ? branch.stdout.trim() : undefined;
+  }
+
+  // Branches whose names start with this, without it.
+  async branchesUnder(folder: string, start: string) {
+    const result = await this.run(folder, ['for-each-ref', '--format=%(refname)', 'refs/heads/' + start]);
+    return result.stdout.split('\n').map(line => line.trim().slice(('refs/heads/' + start).length)).filter(Boolean);
+  }
+
+  async deleteBranch(folder: string, branch: string) {
     await this.run(folder, ['branch', '-D', branch]);
   }
 }

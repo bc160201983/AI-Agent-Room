@@ -16,8 +16,11 @@ import { SessionImporter } from './services/sessionImport';
 import { useShellPath } from './services/packagedApp';
 import { PhoneRemote } from './services/phoneRemote';
 import { PcLinks } from './services/pcLinks';
+import { onlyInstalledPrograms } from './services/shell';
 import type { Room } from '../shared/types';
 import { AppUpdates, fetchLatestRelease } from './services/appUpdates';
+
+onlyInstalledPrograms();
 
 let mainWindow: BrowserWindow | null = null;
 let store: SecretAndDataStore;
@@ -193,15 +196,23 @@ function start() {
     });
   });
 
+  const stopWork = () => {
+    orchestrator?.abortAll();
+    terminalService?.killAll();
+  };
   app.on('window-all-closed', () => {
+    stopWork();
+    // On a Mac the app stays open without a window, and so do its links to phones and other PCs.
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+  // Quitting from the menu or for an update closes the windows without the event above.
+  app.on('will-quit', () => {
+    stopWork();
     updater?.stop();
     appUpdates?.stop();
     phone?.stopAll();
     pcs?.stopAll();
-    orchestrator?.abortAll();
-    terminalService?.killAll();
-    if (process.platform !== 'darwin') {
-      app.quit();
-    }
   });
 }

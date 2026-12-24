@@ -2,7 +2,7 @@ import { Worker } from 'node:worker_threads';
 import { workerScript } from './packagedApp';
 import { AttachmentStore } from './attachments';
 import { cleanQueues, type QueuedMessage } from '../../shared/attachments';
-import { RoomRepository } from './roomRepository';
+import { RoomRepository, swapIn } from './roomRepository';
 import { recoverGeminiMessage } from './geminiHistory';
 import { RoomPatch, Workstream, WorkstreamBranch, WorkstreamSetup } from '../../shared/types';
 import { setupProblem, streamAgents } from '../../shared/workstream';
@@ -113,7 +113,7 @@ export class SecretAndDataStore {
     const target = this.filePath(name);
     const tmp = `${target}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmp, target);
+    swapIn(tmp, target);
   }
 
   getSettings(): AppSettings {
@@ -175,6 +175,10 @@ export class SecretAndDataStore {
 
   setApiKey(providerId: ProviderId, rawKey: string): void {
     const secrets = this.readSecretsMap();
+    // Saving now would erase the keys that are in there.
+    const file = this.filePath('secrets.enc.json');
+    if (!Object.keys(secrets).length && fs.existsSync(file) && !/^\s*(\{\s*\})?\s*$/.test(fs.readFileSync(file, 'utf8')))
+      throw new Error('The saved API keys could not be read, so nothing was changed. The file is secrets.enc.json.');
     const trimmed = rawKey.trim();
     if (!trimmed) {
       delete secrets[providerId];

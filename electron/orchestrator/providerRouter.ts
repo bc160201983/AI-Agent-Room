@@ -31,7 +31,7 @@ function projectContext(page: ProjectPage, canRead: boolean, nativeReads: boolea
     nativeReads ? 'Use targeted project reads to verify the answer. The path list is a sample, not a checklist.'
       : canRead ? 'Use list_files to locate paths, search_in_files to search all folders, read_project for multiple files and read_file for line ranges. Use returned offsets to continue.'
       : 'Finish with your written answer using the evidence already available.',
-    'Cite the files you actually checked. Skip credentials, generated files and external paths.',
+    'Cite the files you actually checked. Skip credentials, generated files and external paths the user did not name.',
     'Project paths (relative to the workspace)',
     page.paths.join('\n') || '(no files listed)',
     canRead && !nativeReads && page.nextOffset !== undefined ? 'More paths available via list_files with recursive=true and offset=' + page.nextOffset : '',
@@ -103,12 +103,13 @@ export class ProviderRouter {
       for (const call of res.toolCalls) {
         signal.throwIfAborted();
         const key = call.name + JSON.stringify(call.arguments);
+        const shown: Pick<ChatTurnMessage, 'image'> = {};
         const content = call.error ? call.error : fileTools.has(call.name)
-          ? await inspectWorkspace(this.workspace, room, result.providerId, call, log, signal, seen.has(key))
+          ? await inspectWorkspace(this.workspace, room, result.providerId, call, log, signal, seen.has(key), [], shown)
           : extra?.tools.some(t => t.name === call.name) ? extra.run(call)
           : 'Only file inspection is available in this role.';
         seen.add(key);
-        turns.push({role: 'tool', toolName: call.name, toolCallId: call.id, content});
+        turns.push({role: 'tool', toolName: call.name, toolCallId: call.id, content, ...shown});
       }
     }
   }

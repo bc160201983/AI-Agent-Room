@@ -24,6 +24,11 @@ const EFFORT_STEPS: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'
 
 // Auto and the effort levels an agent's model can really use, as the adapters send them. A level
 // left out would be sent as a lower one or, for an agent without an effort setting, not at all.
+// OpenAI's older models don't reason, and their API refuses a request that sets how much they should.
+// Without a chosen model the app asks for gpt-4.1.
+export const withoutEffort = (providerId: ProviderId, model: string) =>
+  providerId === 'chatgpt' && /^(default|(openai\/)?(gpt-[34]|chatgpt-4).*)?$/i.test(model.trim());
+
 export function effortLevels(providerId: ProviderId, cfg: Pick<ProviderConfig, 'mode' | 'model'>, agy = true): ReasoningEffort[] {
   const model = (cfg.model || '').trim().toLowerCase();
   const upTo = (level: ReasoningEffort) => EFFORT_STEPS.slice(0, EFFORT_STEPS.indexOf(level) + 1);
@@ -36,7 +41,7 @@ export function effortLevels(providerId: ProviderId, cfg: Pick<ProviderConfig, '
     if (cfg.mode === 'api' && claudeVersion(claudeApiModel(model)) === 406) levels = without('xhigh');
   } else if (providerId === 'chatgpt' || providerId === 'openrouter') {
     // The API adapter sends max as xhigh. Codex takes every level.
-    if (cfg.mode !== 'cli') levels = upTo('xhigh');
+    if (cfg.mode !== 'cli') levels = withoutEffort(providerId, model) ? [] : upTo('xhigh');
   } else if (cfg.mode === 'cli') {
     if (!agy) levels = []; // The app gives Gemini CLI no effort option.
     // Antigravity model names that end in an effort level are rewritten for the levels they lack.

@@ -8,6 +8,7 @@ import { PROVIDER_META } from '../../shared/pricing';
 import type { AppSettings, ProviderConfig, ProviderId } from '../../shared/types';
 import { commandLine, resolveProviderCliBinary } from '../providers/cliAdapters';
 import type { ProgramResult } from './agentCliUpdates';
+import { ownGroup, stopTree } from './stopProcess';
 
 export interface RpcCall { method: string; params?: unknown }
 export interface AccountDeps {
@@ -26,14 +27,12 @@ const isAgy = (binary: string) => /^agy(\.|$)/i.test(path.basename(binary));
 function start(binary: string, args: string[]) {
   const line = commandLine(binary, args);
   return spawn(line.command, line.args, {
-    windowsHide: true, windowsVerbatimArguments: line.verbatim, stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true, windowsVerbatimArguments: line.verbatim, stdio: ['pipe', 'pipe', 'pipe'], detached: ownGroup,
     env: { ...process.env, NO_COLOR: '1', CI: '1' },
   });
 }
 function stop(child: ReturnType<typeof spawn>) {
-  if (child.exitCode !== null || !child.pid) return;
-  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-  else child.kill('SIGKILL');
+  if (child.exitCode === null) stopTree(child);
 }
 
 function defaults(): Omit<AccountDeps, 'apiModels' | 'hasKey'> {

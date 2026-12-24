@@ -108,19 +108,20 @@ export class Collaboration {
       messages.push({role:'assistant', content:response.text, toolCalls:response.toolCalls, replay:response.replay});
       for (const call of response.toolCalls) {
         signal.throwIfAborted();
+        const shown: Pick<ChatTurnMessage, 'image'> = {};
         let content = 'This tool is unavailable in Council. Use the available evidence.';
         const key = call.name + JSON.stringify(call.arguments);
         if (call.error) content = call.error;
         else if (++toolCount > maxSteps * 2) content = 'Tool limit reached. Finish the answer.';
         else if (fileTools.has(call.name)) {
           content = await inspectWorkspace(this.workspace, room, entry.providerId, call, log, signal, seen.has(key),
-            this.waiting(this.store.getRoom(room.id) ?? room, entry));
+            this.waiting(this.store.getRoom(room.id) ?? room, entry), shown);
         } else if (changeTools.has(call.name)) {
           content = this.propose(room, msg, entry, call, log);
           seen.clear();
         }
         seen.add(key);
-        messages.push({role:'tool', toolCallId:call.id, toolName:call.name, content});
+        messages.push({role:'tool', toolCallId:call.id, toolName:call.name, content, ...shown});
       }
       signal.throwIfAborted();
       this.update(room, msg);

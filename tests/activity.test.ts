@@ -106,10 +106,27 @@ describe('CLI activity', () => {
       { type: 'item.completed', item: { type: 'agent_message', text: 'Still need it.\n' + ask.replace('{"name"', '{ "name"') } },
       { type: 'turn.completed', usage: {} });
     expect(parseCliToolCalls(c.parser.end().text).toolCalls).toHaveLength(1);
-    // Other agents' replies are not changed.
     const other = cli('claude');
     other.send({ type: 'result', subtype: 'success', result: 'Done.' });
     expect(other.parser.end().text).toBe('Done.');
+  });
+
+  it('keeps room requests Claude and Gemini wrote before their last message', () => {
+    const ask = '<<<TOOL_CALL>>>\n{"name":"propose_file_edit","arguments":{"path":"a.ts"}}\n<<<END_TOOL_CALL>>>';
+    const say = (text: string) => ({ type: 'stream_event', event: { delta: { type: 'text_delta', text } } });
+    const next = { type: 'stream_event', event: { type: 'message_start' } };
+    const claude = cli('claude');
+    claude.send(next, say('Editing.\n' + ask), next, say('I made the edit.'), { type: 'result', subtype: 'success', result: 'I made the edit.' });
+    const gemini = cli('gemini');
+    gemini.send({ type: 'message', role: 'assistant', content: 'Editing.\n' + ask, delta: true }, { type: 'tool_use', tool_id: 'r', tool_name: 'read_file', parameters: {} },
+      { type: 'message', role: 'assistant', content: 'I made the edit.', delta: true }, { type: 'result', status: 'success' });
+    const agy = cli('gemini');
+    const step = (index: number, text: string) => ({ event: 'step_update', step_update: { step_type: 'agent_response', step_index: index, text_delta: text } });
+    agy.send(step(1, 'Editing.\n' + ask), step(2, 'I made the edit.'), { event: 'result', result: { status: 'SUCCESS', response: 'I made the edit.' } });
+    for (const agent of [claude, gemini, agy]) {
+      const { text, error } = agent.parser.end();
+      expect([error, parseCliToolCalls(text)]).toMatchObject(['', { cleanText: 'I made the edit.', toolCalls: [{ name: 'propose_file_edit', arguments: { path: 'a.ts' } }] }]);
+    }
   });
 
   it('shows ChatGPT using its own connectors by name only', () => {

@@ -21,6 +21,8 @@ export interface ChatTurnMessage {
   toolName?: string;
   toolCalls?: ParsedToolCall[];
   replay?: ProviderReplay;
+  // The picture a tool result shows.
+  image?: ProviderImage;
   // A message the user sent while the agent worked. Attached images stay on the request itself.
   note?: boolean;
   // Set on the message that holds the summary of shortened steps: its text before that, and the summary's lines.

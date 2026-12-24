@@ -7,6 +7,7 @@ import { PROVIDER_META } from '../../shared/pricing';
 import type { AppSettings, ProviderId, StreamEvent } from '../../shared/types';
 import { commandLine, resolveBinaryPath, resolveProviderCliBinary } from '../providers/cliAdapters';
 import { holdCli, runningClis, whenIdle } from '../providers/cliGate';
+import { ownGroup, stopTree } from './stopProcess';
 
 export const AGENT_CLIS = ['claude', 'chatgpt', 'gemini'] as const;
 type AgentCli = typeof AGENT_CLIS[number];
@@ -99,7 +100,7 @@ function defaultDeps(): UpdaterDeps {
         let output = '';
         let timedOut = false;
         const child = spawn(line.command, line.args, {
-          windowsHide: true, windowsVerbatimArguments: line.verbatim, stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true, windowsVerbatimArguments: line.verbatim, stdio: ['ignore', 'pipe', 'pipe'], detached: ownGroup,
           env: { ...process.env, NO_COLOR: '1', npm_config_update_notifier: 'false', npm_config_fund: 'false' },
         });
         const take = (chunk: Buffer) => {
@@ -111,8 +112,7 @@ function defaultDeps(): UpdaterDeps {
         child.stderr?.on('data', take);
         const timer = setTimeout(() => {
           timedOut = true;
-          if (child.pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-          else child.kill('SIGKILL');
+          stopTree(child);
         }, timeoutMs);
         child.on('error', error => {
           clearTimeout(timer);

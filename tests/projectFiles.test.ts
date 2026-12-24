@@ -113,9 +113,10 @@ it('keeps common private files and generated folders out of project pages and se
   const {root,put} = fixture();
   put('src/main.ts', 'public');
   put('.env.example', 'example');
-  for (const file of ['.env','.env.local','credentials.json','tls.key','.ssh/id_rsa','.git/config','node_modules/lib/a.js','dist/b.js'])
+  put('config.env.ts', 'source');
+  for (const file of ['.env','.env.local','prod.env','db.env.local','credentials.json','tls.key','.ssh/id_rsa','.git/config','node_modules/lib/a.js','dist/b.js'])
     put(file,'excluded');
-  expect(projectPage(root,{recursive:true},true).paths.sort()).toEqual(['.env.example','src/main.ts']);
+  expect(projectPage(root,{recursive:true},true).paths.sort()).toEqual(['.env.example','config.env.ts','src/main.ts']);
   expect(projectSearch(root,'excluded').matches).toHaveLength(0);
   const workspace = new WorkspaceService();
   expect(() => workspace.readFile(root,'.env')).toThrow(/Private/);

@@ -41,6 +41,8 @@ button, select, input, textarea { font: inherit; }
 button, select { cursor: pointer; transition: color .12s, background .12s, border-color .12s, opacity .12s; }
 button:disabled, select:disabled { cursor: default; opacity: .45; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid #c9c9cf; outline-offset: 2px; }
+/* A window takes the focus when it opens. Only what is inside it shows a ring. */
+[role=dialog]:focus { outline: none; }
 button svg, .brand svg { flex-shrink: 0; }
 input::placeholder, textarea::placeholder { color: var(--faint); }
 pre, code, kbd { font-family: var(--mono); font-weight: 350; }

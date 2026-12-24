@@ -48,7 +48,9 @@ export interface SendOptions {
 
 // Keep common local credentials out of model requests, including explicit reads.
 export function isPrivateName(name: string) {
-  if (/^\.env(?:\.|$)/i.test(name)) return !/^\.env\.(example|sample|template)$/i.test(name);
+  // Also prod.env and prod.env.local, but not a source file such as config.env.ts.
+  if (/^\.env(?:\.|$)|\.env(?:\.(?:local|dev(?:elopment)?|prod(?:uction)?|staging|test))?$/i.test(name))
+    return !/^\.env\.(example|sample|template)$|^(?:.+\.)?(?:example|sample|template)\.env$/i.test(name);
   return /^(?:\.git|\.aws|\.ssh|\.gnupg|\.kube|\.azure|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.docker|id_(?:rsa|dsa|ecdsa|ed25519)|(?:credentials|secrets?|service[-_]?account)(?:\.(?:json|ya?ml|ini|txt|toml|xml|conf))?)$/i.test(name)
     || /\.(?:pem|p12|pfx|key|keystore|jks|kdbx)$/i.test(name);
 }

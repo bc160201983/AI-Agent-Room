@@ -155,7 +155,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (!models.length) setFailure('No models returned. Check this connection.');
       if (models.length > 0) {
         setFetchedModels((prev) => ({ ...prev, [id]: models }));
-        if (!models.includes(draft.providers[id].model)) {
+        // A program picks its own model with "default". Listing the others doesn't change that.
+        const { model, mode } = draft.providers[id];
+        if (!models.includes(model) && !(mode === 'cli' && model === 'default')) {
           updateProvider(id, { model: models[0] });
         }
       }
@@ -166,7 +168,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 settings-overlay">
-      <div className="settings" role="dialog" aria-modal="true" aria-label="Settings">
+      <div className="settings" role="dialog" aria-modal="true" tabIndex={-1} aria-label="Settings">
         <nav className="settings-nav" aria-label="Settings sections">
           {sections.map(({ id, title, icon: Icon }) => <button key={id} aria-current={activeSection === id ? 'page' : undefined} onClick={() => setActiveSection(id)}>
             <Icon/>{title}{id === 'clis' && updates.some(updateReady) && <i aria-label="Update available"/>}</button>)}

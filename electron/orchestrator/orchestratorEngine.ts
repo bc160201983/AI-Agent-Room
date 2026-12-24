@@ -163,6 +163,7 @@ export class OrchestratorEngine {
     git: GitService = new GitService()
   ) {
     this.costTracker = new CostTracker(store);
+    workspace.keepPicture = (...picture) => store.attachments.keepOpened(...picture);
     this.runs = new RunManager(event => {
       if (event.type === 'run_complete') {
         // Messages nobody read stay in the room's queue and send as the next message.
@@ -977,13 +978,14 @@ export class OrchestratorEngine {
           const repeated = visits > 1 || (lines && turn.read.has(lines) ? 'You already read lines ' + lines.first + '–' + lines.last + ' of ' + lines.path +
             ' for this. That text is above in this conversation, so use it instead of reading it again.' : false);
           if (repeated) turn.repeats++;
-          const content = await inspectWorkspace(this.workspace, here(room), activeProviderId, tc, log, signal, repeated, waiting());
+          const shown: Pick<ChatTurnMessage, 'image'> = {};
+          const content = await inspectWorkspace(this.workspace, here(room), activeProviderId, tc, log, signal, repeated, waiting(), shown);
           signal.throwIfAborted();
           // Only lines it really got count as read: not an error, and not an excerpt cut short.
           if (!repeated && lines && !content.endsWith('...[truncated]') && !/^(Workspace error|No workspace|You deleted)/.test(content)) turn.read.add(lines);
           attemptedSteps.push(tc.name + ' ' + (tc.arguments.path || tc.arguments.query || tc.arguments.directory || '.'));
           if (visits === 1) latestEvidence = content.slice(0, 2400);
-          loopMessages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content });
+          loopMessages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content, ...shown });
         } else if (task && !tools.some(t => t.name === tc.name)) {
           loopMessages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: 'This tool is not available for a task. Finish with your report and say what you need.' });
         } else if (tc.name === 'consult_model') {
@@ -1128,6 +1130,7 @@ export class OrchestratorEngine {
 
           if (succeeded) {
             madeConcreteFixThisStep = true;
+            room = this.dropDeadEnds(room, cmd);
           } else {
             // Auto-record failing command summary into dead-ends so teammates don't repeat it
             room = this.appendDeadEnd(
@@ -1372,7 +1375,7 @@ export class OrchestratorEngine {
         report: 'Not run. The user declined this command. Do not retry it or work around it. Continue without it, or explain why it is needed.' };
     }
     ran.progress?.(automatic ? 'Running without asking' : 'Running');
-    const result = await this.runCommand(room, cmd, signal, 300_000, folder);
+    const result = await this.runCommand(room, cmd, signal, 900_000, folder);
     const output = `${result.stdout}\n${result.stderr}`.trim();
     const passed = result.exitCode === 0 && !result.killed;
     ran(result.killed ? 'Stopped' : 'Exit ' + result.exitCode, result.killed ? 'stopped' : passed ? 'done' : 'failed',
@@ -1529,6 +1532,16 @@ export class OrchestratorEngine {
       );
       return updated;
     });
+  }
+
+  // A command that works again is no longer a dead end.
+  private dropDeadEnds(room: Room, command: string): Room {
+    const deadEnds = room.memory.deadEnds.filter(d => !d.startsWith('Command "' + command + '" failed (exit '));
+    if (deadEnds.length === room.memory.deadEnds.length) return room;
+    const memory: MemoryState = { ...room.memory, deadEnds, updatedAt: Date.now() };
+    const saved = this.store.saveRoom({ ...room, memory });
+    this.emit({ type: 'memory_updated', roomId: room.id, memory });
+    return saved;
   }
 
   private appendDeadEnd(room: Room, deadEnd: string): Room {

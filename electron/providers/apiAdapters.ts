@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { openedPictures, pictureData, pictureGone } from './pictures';
 import { readStream } from './stream';
 import crypto from 'node:crypto';
-import { claudeApiModel, claudeVersion, geminiApiModel, modelOutputLimit, ModelRate } from '../../shared/pricing';
+import { claudeApiModel, claudeVersion, geminiApiModel, modelOutputLimit, ModelRate, withoutEffort } from '../../shared/pricing';
 import {
   CompletionRequest,
   CompletionResponse,
@@ -15,7 +15,13 @@ import {
 // Attach images once, to the current user turn, even during multi-step tool calls.
 function turnImages(req: CompletionRequest, message: CompletionRequest['messages'][number]) {
   if (!req.images?.length || req.messages.slice().reverse().find(m => m.role === 'user' && !m.note) !== message) return [];
-  return req.images.map(image => ({mimeType: image.mime, data: readFileSync(image.path).toString('base64')}));
+  return req.images.map(pictureData);
+}
+
+// A tool result's words, and the picture it shows.
+function toolResult(message: CompletionRequest['messages'][number], opened: ReturnType<typeof openedPictures>) {
+  const image = opened.get(message);
+  return { text: message.content + (message.image && !image ? pictureGone : ''), picture: image && pictureData(image) };
 }
 
 function estimateTokensFromText(text: string): number {
@@ -127,10 +133,13 @@ export async function runClaudeApi(req: CompletionRequest): Promise<CompletionRe
   const prefix = (messages: unknown[]) =>
     crypto.createHash('sha256').update(JSON.stringify([body.system, body.tools, messages])).digest('hex');
   const messages: Array<{ role: 'user' | 'assistant'; content: string | unknown[] }> = [];
+  const opened = openedPictures(req);
   let afterTool = false;
   for (const m of req.messages) {
     if (m.role === 'tool') {
-      const result = { type: 'tool_result', tool_use_id: m.toolCallId || 'tool-call', content: m.content };
+      const { text, picture } = toolResult(m, opened);
+      const result = { type: 'tool_result', tool_use_id: m.toolCallId || 'tool-call', content: picture ? [{ type: 'text', text },
+        { type: 'image', source: { type: 'base64', media_type: picture.mimeType, data: picture.data } }] : text };
       // Results for one set of tool calls belong in a single message.
       if (afterTool) (messages.at(-1)!.content as unknown[]).push(result);
       else messages.push({ role: 'user', content: [result] });
@@ -247,7 +256,15 @@ export async function runOpenAiCompatibleApi(
     { role: 'system', content: req.systemPrompt },
   ];
 
+  const opened = openedPictures(req);
+  // Tool results can't hold pictures here, so they follow once all results of the step are in.
+  let pictures: unknown[] = [];
+  const showPictures = () => {
+    if (pictures.length) openAiMessages.push({role:'user', content:[{type:'text', text:'The pictures you opened, in order:'}, ...pictures]});
+    pictures = [];
+  };
   for (const m of req.messages) {
+    if (m.role !== 'tool') showPictures();
     if (m.role === 'user') {
       const images = turnImages(req, m);
       openAiMessages.push({role:'user', content:images.length ? [
@@ -271,13 +288,16 @@ export async function runOpenAiCompatibleApi(
       }
       openAiMessages.push(msg);
     } else if (m.role === 'tool') {
+      const { text, picture } = toolResult(m, opened);
       openAiMessages.push({
         role: 'tool',
         tool_call_id: m.toolCallId || 'tool-call',
-        content: m.content,
+        content: text,
       });
+      if (picture) pictures.push({type:'image_url', image_url:{url:'data:' + picture.mimeType + ';base64,' + picture.data}});
     }
   }
+  showPictures();
 
   const body: Record<string, unknown> = {
     model: req.model && req.model !== 'default' ? req.model : 'gpt-4.1',
@@ -285,7 +305,7 @@ export async function runOpenAiCompatibleApi(
     ...(req.onProgress ? { stream: true, stream_options: { include_usage: true } } : {}),
   };
 
-  if (req.reasoningEffort && req.reasoningEffort !== 'default') {
+  if (req.reasoningEffort && req.reasoningEffort !== 'default' && !withoutEffort(req.providerId, req.model || '')) {
     body.reasoning_effort = req.reasoningEffort === 'max' ? 'xhigh' : req.reasoningEffort;
   }
 
@@ -421,6 +441,7 @@ export async function runGeminiApi(req: CompletionRequest): Promise<CompletionRe
   const current = Number(/gemini-(\d+)/i.exec(model)?.[1] ?? 3) >= 3;
   const contents: Array<{ role: 'user' | 'model'; parts: unknown[] }> = [];
   const ids = new Set<string>();
+  const opened = openedPictures(req);
   let afterTool = false;
 
   for (const m of req.messages) {
@@ -448,11 +469,12 @@ export async function runGeminiApi(req: CompletionRequest): Promise<CompletionRe
       }
       contents.push({ role: 'model', parts: parts.length ? parts : [{ text: '' }] });
     } else if (m.role === 'tool') {
+      const { text, picture } = toolResult(m, opened);
       let responseObj: Record<string, unknown>;
       try {
-        responseObj = JSON.parse(m.content) as Record<string, unknown>;
+        responseObj = JSON.parse(text) as Record<string, unknown>;
       } catch {
-        responseObj = { result: m.content };
+        responseObj = { result: text };
       }
       const part = {
         functionResponse: {
@@ -462,8 +484,9 @@ export async function runGeminiApi(req: CompletionRequest): Promise<CompletionRe
         },
       };
       // Results for one set of calls belong together.
-      if (grouped) contents.at(-1)!.parts.push(part);
-      else contents.push({ role: 'user', parts: [part] });
+      const parts = picture ? [part, { inlineData: picture }] : [part];
+      if (grouped) contents.at(-1)!.parts.push(...parts);
+      else contents.push({ role: 'user', parts });
     }
   }
 
@@ -552,6 +575,15 @@ export async function runGeminiApi(req: CompletionRequest): Promise<CompletionRe
   };
 }
 
+// Ollama drops the oldest messages without a word when a request is larger than its context, which is small by default.
+// The size grows in large steps because a new one makes Ollama load the model again.
+function ollamaContext(req: CompletionRequest) {
+  const size = (req.systemPrompt + JSON.stringify(req.messages) + JSON.stringify(req.tools || [])).length;
+  let context = 8192;
+  while (context < size / 3 + 4096 && context < 131_072) context *= 2;
+  return context;
+}
+
 export async function runOllamaApi(req: CompletionRequest): Promise<CompletionResponse> {
   const baseUrl = (req.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const messages: Array<Record<string, unknown>> = [
@@ -563,7 +595,8 @@ export async function runOllamaApi(req: CompletionRequest): Promise<CompletionRe
       messages.push({ role: 'user', content: `Tool (${m.toolName || 'tool'}) output:\n${m.content}` });
     } else {
       const images = m.role === 'user' ? turnImages(req, m) : [];
-      messages.push({role:m.role, content:m.content, ...(images.length ? {images:images.map(img => img.data)} : {})});
+      messages.push({role:m.role, content:m.content, ...(images.length ? {images:images.map(img => img.data)} : {}),
+        ...(m.toolCalls?.length ? {tool_calls:m.toolCalls.map(call => ({function:{name:call.name, arguments:call.arguments}}))} : {})});
     }
   }
 
@@ -571,6 +604,7 @@ export async function runOllamaApi(req: CompletionRequest): Promise<CompletionRe
     model: req.model || 'llama3.2',
     messages,
     stream: Boolean(req.onProgress),
+    options: { num_ctx: ollamaContext(req) },
   };
 
   if (req.tools?.length) {

@@ -36,6 +36,11 @@ const riskyPrograms = new Set([
   'svn', 'hg', 'psql', 'mysql', 'mongo', 'mongosh', 'redis-cli', 'sqlite3', 'dropdb', 'createdb',
   'bash', 'sh', 'zsh', 'cmd', 'powershell', 'pwsh', 'wsl', 'eval', 'exec', 'source', 'iex', 'invoke-expression', 'start', 'start-process', 'xargs', 'env', 'nohup', 'osascript', 'cscript', 'wscript', 'mshta', 'rundll32', 'regsvr32', 'forfiles', 'for', 'if', 'while', 'call', 'time', 'timeout', 'command', 'nice', 'busybox', 'watch',
 ]);
+// PowerShell names say what they do. These change files, settings, programs or other computers, and so do their short names.
+const riskyVerb = /^(remove|move|rename|clear|set|stop|restart|invoke|start|add|copy|export|install|uninstall|update|register|unregister|enable|disable|enter|send|publish|save|mount|dismount|reset|new|tee)-[a-z]+$/;
+const harmlessCmdlets = new Set(['new-item', 'new-guid', 'new-timespan', 'set-location', 'start-sleep']);
+const riskyAliases = new Set(['mi', 'mp', 'rni', 'rnp', 'rp', 'sp', 'si', 'clc', 'cli', 'clp', 'ac', 'cpi', 'cpp', 'epcsv', 'spps', 'saps', 'sajb', 'sasv', 'spsv', 'icm', 'ii', 'nsn', 'etsn']);
+const searchPrograms = new Set(['rg', 'grep', 'findstr', 'select-string', 'sls', 'ag', 'ack']);
 // Git can rewrite or discard work in many ways, so only commands that read or stage are fine.
 const safeGit = new Set(['status', 'diff', 'log', 'show', 'add', 'blame', 'grep', 'ls-files', 'rev-parse', 'describe', 'shortlog']);
 // Ways to pass code on the command line, such as node -e or python -c. The code can follow without a space.
@@ -43,11 +48,16 @@ const inlineCode: Record<string, RegExp> = {
   node: /^(-[a-z]*[epr]|--(eval|print|require|import|loader)(=|$))/, bun: /^(-e|-p|--eval|--print)/, deno: /^eval$/,
   python: /^-[a-z]*c/i, ruby: /^-[a-z]*e/, perl: /^-[a-z0-9]*[ei]/i, php: /^-[a-z]*r/, sed: /^(-[a-z]*i|--in-place)/i,
 };
-const riskyScripts = /(^|[:_-])(publish|unpublish|push|upload|config|deploy|release|ship|migrate|migration|seed|reset|drop|clean|purge|destroy|delete|remove|login|logout|adduser|owner|token|deprecate|link|version)($|[:_-])/;
+// Tests that empty the folder they are given, or start another program.
+const riskyTestOption = /^(--basetemp|--?(tool)?exec)(=|$)/;
+const riskyScripts = /(^|[:_-])(publish|unpublish|push|upload|config|deploy|release|ship|migrate|migration|seed|reset|drop|clean|purge|flush|wipe|rollback|destroy|delete|remove|login|logout|adduser|owner|token|deprecate|link|version)($|[:_-])/;
 
 function programOf(token: string) {
   return token.split(/[\\/]/).at(-1)!.replace(/\.(exe|cmd|bat|ps1|sh)$/i, '').toLowerCase();
 }
+
+const languageOf = (program: string) => /^(tsx|ts-node|vite-node|jiti)$/.test(program) ? 'node'
+  : program.replace(/^(python|ruby|perl|php|node)[\d.]*$|^py$/, (_, name) => name ?? 'python');
 
 // Windows also accepts forms like del/f and del,file, so look at every part of the name.
 const namesRiskyProgram = (token: string) => token.toLowerCase().split(/[^\w-]+/).some(name => riskyPrograms.has(name));
@@ -63,12 +73,14 @@ function launched(program: string, rest: string[]) {
 // Paths that leave the project folder, or could once a variable is filled in.
 function reachesOutside(token: string) {
   const value = token.replace(/^-{1,2}[\w-]+=/, '');
-  return /(^|[\\/])\.\.([\\/]|$)/.test(value) || /^[a-z]:/i.test(value) || /^(~|\\\\|\/(?!dev\/null$))/.test(value);
+  // Besides C: there are PowerShell's own drives, such as HKCU: for the registry and Env: for secrets.
+  return /(^|[\\/])\.\.([\\/]|$)/.test(value) || /^([a-z]|hk[a-z]+|env|cert|wsman|alias|function|variable|temp|file):/i.test(value) || /::/.test(value)
+    || /^(~|\\|\/(?!dev\/null$))/.test(value);
 }
 
 function isRoutine(command: string) {
   if (!/^[\w@.,:=/\\ +~-]+$/.test(command)) return false;
-  return !command.split(' ').some(reachesOutside) && routine.some(rule => rule.test(command));
+  return !command.split(' ').some(t => reachesOutside(t) || riskyTestOption.test(t)) && routine.some(rule => rule.test(command));
 }
 
 // A best effort. It can't know what a project's own scripts do, so say so wherever this choice is offered.
@@ -81,16 +93,24 @@ function looksRisky(command: string) {
     const tokens = part.replace(/["']/g, '').split(/\s+/);
     const program = programOf(tokens[0]);
     const rest = tokens.slice(1);
-    if (/^\w+=/.test(tokens[0]) || namesRiskyProgram(tokens[0]) || tokens.some(reachesOutside)) return true;
+    // What a search looks for can start with a backslash, as in \bword.
+    const wanted = searchPrograms.has(program) ? rest.find(t => !t.startsWith('-')) : undefined;
+    if (/^\w+=/.test(tokens[0]) || namesRiskyProgram(tokens[0]) || tokens.some(t => reachesOutside(t) && !(t === wanted && /^\\[a-z.(]/i.test(t)))) return true;
+    if ((riskyVerb.test(program) && !harmlessCmdlets.has(program)) || riskyAliases.has(program)) return true;
+    // A PowerShell block or expression, whose first word isn't a program.
+    if (/^\[/.test(tokens[0]) || tokens.some(t => t.startsWith('{'))) return true;
     const inner = launched(program, rest);
     if (inner.some(t => namesRiskyProgram(t) || /^(-c|--call|--shell-mode)/.test(t) || /(^|[-/@])(del|rm|rimraf|trash|delete|remove)([-@]|$)/i.test(t)) && !/^(npm|pnpm|yarn|bun) run (start|format)$/.test(part)) return true;
-    const language = program.replace(/^(python|ruby|perl|php|node)[\d.]*$|^py$/, (_, name) => name ?? 'python');
+    const language = languageOf(program);
     if (Object.hasOwn(inlineCode, language) && rest.some(t => t === '-' || inlineCode[language].test(t))) return true;
+    const at = inner.findIndex(t => !t.startsWith('-'));
+    const innerLanguage = at < 0 ? '' : languageOf(programOf(inner[at]));
+    if (Object.hasOwn(inlineCode, innerLanguage) && inner.slice(at + 1).some(t => t === '-' || inlineCode[innerLanguage].test(t))) return true;
     if (program === 'git') return !safeGit.has(rest.find(t => !t.startsWith('-')) ?? '') || rest.some(t => /^(-c|-C|--exec-path|--git-dir|--work-tree|--output|--ext-diff)/.test(t));
     // These install for the whole user account, not just the project.
     if ((/^(pip[\d.]*|gem|cargo|go)$/.test(program) || (language === 'python' && rest.some(t => /^pip/.test(t)))) && rest.some(t => /^(un)?install$/.test(t))) return true;
     if (program === 'find' || program === 'fd') return rest.some(t => /^(-delete|-exec|-execdir|-ok|-fprint.*|-x|-X)$/.test(t));
-    if (rest.some(t => /^(-g|--global|--system)$/.test(t))) return true;
+    if (rest.some(t => /^(-g|--global|--system|--location(=global)?)$/.test(t) || riskyTestOption.test(t)) || (/^(npm|pnpm|yarn|bun)$/.test(program) && rest.includes('global'))) return true;
     return rest.some(t => riskyScripts.test(t) && !/[\\/.]/.test(t));
   });
 }

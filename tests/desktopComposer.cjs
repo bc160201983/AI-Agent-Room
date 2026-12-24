@@ -241,6 +241,23 @@ module.exports = async function composer({win, db, root, evaluate, click, pick, 
   await type('Stop from anywhere');
   await key('Enter');
   await until(working);
+  // A window in front of the room keeps the keyboard: typing stays out of the box and Escape only closes the window.
+  await type('Half a thought');
+  const inFront = "!!document.querySelector('.overlay, .settings-overlay')";
+  for (const shortcut of [',', '/', 'k']) {
+    await key(shortcut, ['control']);
+    await until(inFront + " && !!document.activeElement.closest('[role=dialog]')");
+    await win.webContents.insertText('zz');
+    await key('Tab');
+    assert.ok(await evaluate("!document.activeElement.closest('.rail, .stage, .inspector')"), 'Tab stays out of the room behind the window');
+    await key('Escape');
+    await until('!(' + inFront + ')');
+    assert.equal(await value(), 'Half a thought');
+    assert.ok(await evaluate(`document.activeElement === document.querySelector('${box}')`), 'Closing the window goes back to the box');
+  }
+  assert.ok(await evaluate(working), 'Escape in a window leaves the agents working');
+  await evaluate(`document.querySelector('${box}').select()`);
+  await key('Backspace');
   await evaluate('document.activeElement.blur()');
   await key('Escape');
   await until(idle);

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Attachment, checkAttachment, imageType, maxFiles, maxImageBytes, maxText, RawAttachment } from '../../shared/attachments';
 import type { Room } from '../../shared/types';
 import { projectPath, toRelativeWorkspacePath } from './projectFiles';
@@ -60,6 +60,8 @@ export interface ProviderImage {
   mime: 'image/png' | 'image/jpeg' | 'image/webp';
 }
 
+const week = 7 * 24 * 60 * 60_000;
+
 // Keep images out of room JSON and give the CLI access only to this message's copies.
 export class AttachmentStore {
   constructor(private base: string) {}
@@ -75,6 +77,26 @@ export class AttachmentStore {
       fs.writeFileSync(file, image.data, {encoding:'base64', mode:0o600, flag:'wx'});
     });
     return id;
+  }
+
+  // A copy of a picture an agent opened. A command-line agent needs the picture's folder, and this one holds only
+  // what was opened in the same room, never the user's other files.
+  keepOpened(roomId: string, bytes: Uint8Array, mime: ProviderImage['mime']): ProviderImage {
+    const all = path.join(this.base, 'attachments', 'opened');
+    const dir = path.join(all, createHash('sha256').update(roomId).digest('hex').slice(0, 32));
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    const file = path.join(dir, createHash('sha256').update(bytes).digest('hex').slice(0, 32) + '.' + mime.slice(6));
+    const now = new Date();
+    if (fs.existsSync(file)) fs.utimesSync(file, now, now);
+    else fs.writeFileSync(file, bytes, {mode: 0o600});
+    // Copies are only needed while agents work, so old ones go.
+    for (const room of fs.readdirSync(all)) {
+      for (const name of fs.readdirSync(path.join(all, room))) {
+        const old = path.join(all, room, name);
+        try { if (now.getTime() - fs.statSync(old).mtimeMs > week) fs.rmSync(old); } catch { /* Another run removed it. */ }
+      }
+    }
+    return {path: file, mime};
   }
 
   imagesFor(room: Room, before?: string): ProviderImage[] | undefined {

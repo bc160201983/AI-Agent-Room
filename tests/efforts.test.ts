@@ -64,7 +64,7 @@ describe('Effort levels shown for each agent and model', () => {
   const apiCases: Array<[ProviderId, string]> = [
     ['claude', 'default'], ['claude', 'claude-opus-5-6'], ['claude', 'claude-sonnet-5-6'], ['claude', 'claude-opus-5-5'],
     ['claude', 'claude-haiku-5-5'], ['claude', 'fable'], ['claude', 'claude-opus-4-8'], ['claude', 'claude-opus-4-6'], ['claude', 'claude-sonnet-4-6'],
-    ['chatgpt', 'default'], ['chatgpt', 'gpt-6.3-astra'], ['openrouter', 'anthropic/claude-sonnet-5.5'],
+    ['chatgpt', 'default'], ['chatgpt', 'gpt-4o'], ['chatgpt', 'gpt-6.3-astra'], ['openrouter', 'anthropic/claude-sonnet-5.5'],
     ['gemini', 'default'], ['gemini', 'gemini-4-neon'], ['gemini', 'gemini-4-carbon'], ['gemini', 'gemini-2.5-flash-lite'],
     ['ollama', 'llama3.2'],
   ];
@@ -105,6 +105,8 @@ describe('Effort levels shown for each agent and model', () => {
     expect(shown('claude', 'cli', 'claude-opus-4-6')).toBe(all);
     expect(shown('chatgpt', 'cli', 'gpt-6.3-astra')).toBe(all);
     expect(shown('chatgpt', 'api', 'gpt-6.3-astra')).toBe('default low medium high xhigh');
+    // OpenAI refuses an effort for its older models, which is also what the API uses when none is chosen.
+    for (const model of ['default', '', 'gpt-4.1', 'gpt-4o']) expect(shown('chatgpt', 'api', model)).toBe('default');
     expect(shown('gemini', 'cli', 'default')).toBe(all);
     expect(shown('gemini', 'cli', 'default', false)).toBe('default');
     expect(shown('ollama', 'api', 'llama3.2')).toBe('default');
@@ -113,14 +115,14 @@ describe('Effort levels shown for each agent and model', () => {
 
   it('keeps the saved choice and shows the level it runs at', () => {
     expect(effectiveEffort('claude', { mode: 'api', model: 'claude-opus-4-6', reasoningEffort: 'xhigh' })).toBe('high');
-    expect(effectiveEffort('chatgpt', { mode: 'api', model: 'default', reasoningEffort: 'max' })).toBe('xhigh');
+    expect(effectiveEffort('chatgpt', { mode: 'api', model: 'gpt-6', reasoningEffort: 'max' })).toBe('xhigh');
     expect(effectiveEffort('chatgpt', { mode: 'cli', model: 'default', reasoningEffort: 'max' })).toBe('max');
     expect(effectiveEffort('ollama', { mode: 'api', model: 'llama3.2', reasoningEffort: 'high' })).toBe('default');
     expect(effectiveEffort('claude', { mode: 'api', model: 'default', reasoningEffort: 'bogus' as ReasoningEffort })).toBe('default');
     // The workstream label follows the same rule once it knows the agent's mode.
     const settings = createDefaultSettings();
     settings.providers.chatgpt.mode = 'api';
-    const choice = { providerId: 'chatgpt' as const, model: 'default', reasoningEffort: 'max' as const };
+    const choice = { providerId: 'chatgpt' as const, model: 'gpt-6', reasoningEffort: 'max' as const };
     expect([effortName(choice), effortName(choice, settings)]).toEqual(['Max', 'XHigh']);
     expect(usesAgy({ path: 'C:\\tools\\agy.exe' })).toBe(true);
     expect(usesAgy({ path: '/usr/bin/gemini' })).toBe(false);

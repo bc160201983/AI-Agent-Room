@@ -1,4 +1,5 @@
 import { ToolDefinition } from '../providers/types';
+import { shellName } from '../services/shell';
 
 export const COLLAB_TOOLS: ToolDefinition[] = [
   {
@@ -90,11 +91,11 @@ export const COLLAB_TOOLS: ToolDefinition[] = [
   {
     name: 'read_file',
     description:
-      'Read a file (or specific line slice) from the attached workspace. Pass start_line and end_line for large files to keep context clean.',
+      'Read a file (or specific line slice) from the attached workspace. Pass start_line and end_line for large files to keep context clean. Opening a PNG, JPEG or WebP file shows you the picture itself. A file outside the workspace opens only when the user wrote its full path in this room.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Relative path inside workspace' },
+        path: { type: 'string', description: 'Relative path inside workspace, or the full path of a file the user named' },
         start_line: { type: 'number', description: 'Optional 1-based start line' },
         end_line: { type: 'number', description: 'Optional 1-based end line' },
       },
@@ -159,7 +160,7 @@ export const COLLAB_TOOLS: ToolDefinition[] = [
   {
     name: 'run_command',
     description:
-      'Run a build, test, or shell command inside the attached workspace. The user sees the exact command and must approve it first, so request only commands you need. Repeated failures trigger automatic escalation to teammates.',
+      'Run a build, test, or shell command inside the attached workspace. The user sees the exact command and must approve it first, so request only commands you need. Repeated failures trigger automatic escalation to teammates. The shell is ' + shellName() + '.',
     parameters: {
       type: 'object',
       properties: {

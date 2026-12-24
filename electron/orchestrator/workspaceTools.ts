@@ -1,6 +1,9 @@
 import type { DiffProposal, ProviderId, Room } from '../../shared/types';
 import { currentPath } from '../../shared/changes';
-import { fileTools, type ParsedToolCall } from '../providers/types';
+import { PROVIDER_META } from '../../shared/pricing';
+import { seesPictures } from '../providers/pictures';
+import { fileTools, type ChatTurnMessage, type ParsedToolCall } from '../providers/types';
+import { findFile } from '../services/namedFiles';
 import type { WorkspaceService } from '../services/workspaceService';
 import type { FinishStep, WorkLog } from './workLog';
 import { pageOffset } from '../services/projectFiles';
@@ -41,9 +44,10 @@ export class ReadRanges {
   clear() { this.files.clear(); }
 }
 
+// `shown` gets the picture when the file is one. It goes with the tool result, so the agent really sees it.
 export async function inspectWorkspace(
   workspace: WorkspaceService, room: Room, provider: ProviderId, call: ParsedToolCall,
-  log: WorkLog | undefined, signal: AbortSignal, repeated: boolean | string = false, waiting: DiffProposal[] = []
+  log: WorkLog | undefined, signal: AbortSignal, repeated: boolean | string = false, waiting: DiffProposal[] = [], shown: Pick<ChatTurnMessage, 'image'> = {}
 ) {
   const args = call.arguments;
   const dir = typeof args.directory === 'string' ? args.directory : '';
@@ -109,9 +113,21 @@ export async function inspectWorkspace(
       finish('Deleted in this answer', 'skipped');
       return 'You deleted this file in this answer. The change is waiting for the user.';
     }
+    const from = draft ? undefined : findFile(room, root, path);
+    const picture = from && await workspace.openPicture(from.root, from.file, room.id);
+    signal.throwIfAborted();
+    if (picture) {
+      if (!seesPictures(provider)) {
+        finish('This agent can’t see pictures', 'skipped');
+        return path + ' is a picture. ' + PROVIDER_META[provider].shortLabel + ' can’t be shown pictures here. Ask Claude, ChatGPT or Gemini to look at it.';
+      }
+      shown.image = picture.image;
+      finish('Picture · ' + Math.max(1, Math.round(picture.size / 1024)) + ' KB');
+      return 'The picture ' + path + ' is attached to this result. Look at the picture itself before you say what it shows.';
+    }
     const result = draft?.newContent !== undefined
       ? workspace.readDraft(path, draft.newContent, { startLine, endLine, maxChars: 12000 })
-      : await workspace.readSource(root, path, { startLine, endLine, maxChars: 12000 }, signal);
+      : await workspace.readSource(from!.root, from!.file, { startLine, endLine, maxChars: 12000 }, signal);
     signal.throwIfAborted();
     const first = startLine || 1;
     const last = Math.min(endLine ?? (startLine ? first + 249 : result.totalLines), result.totalLines);

@@ -317,6 +317,11 @@ describe('Lead time limit', () => {
       { stoppedAt: undefined, value: 'done', timedOut: false, writing: 30 });
   });
 
+  it('stops as soon as the writing ends when the time is up', async () => {
+    expect(await attempt([40, true], [10, true], [2, false], [100])).toMatchObject({ stoppedAt: 55, timedOut: true, writing: 10 });
+    expect(await attempt([44, true], [2, false], [100])).toMatchObject({ stoppedAt: 46, timedOut: true, writing: 0 });
+  });
+
   it('stops at once with the run, even while writing', async () => {
     const parent = new AbortController();
     await expect(runWithTimeBox(parent.signal, 45_000, async (signal, writing) => {

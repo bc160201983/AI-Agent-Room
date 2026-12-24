@@ -1,6 +1,6 @@
 import { ConnectionMode, CostSummary, ProviderId, ProviderConfig } from '../../shared/types';
 import { estimateCostUsd, modelOutputLimit, ModelRate, modelRate } from '../../shared/pricing';
-import type { ProviderReplay } from '../providers/types';
+import type { CompletionRequest } from '../providers/types';
 import { SecretAndDataStore } from '../services/secretStore';
 
 export class BudgetExceededError extends Error {
@@ -17,10 +17,20 @@ const REASONING_TOKENS = { default: 16_384, low: 4096, medium: 8192, high: 16_38
 const MIN_TOKENS = 4096;
 const MIN_REASONING = { default: 0, low: 2048, medium: 8192, high: 16_384, xhigh: 32_768, max: 49_152 };
 
-// A replayed turn repeats its text and tool calls, so only its reasoning adds to the request.
-function requestBytes(request: unknown) {
-  return Buffer.byteLength(JSON.stringify(request, (key, value) => key === 'replay' && value
-    ? (value as ProviderReplay).content.filter(block => /thinking/.test(block.type)) : value), 'utf8');
+type Sized = Partial<Pick<CompletionRequest, 'systemPrompt' | 'messages' | 'tools' | 'closedTools' | 'images'>>;
+
+// About how many tokens a request is. Code runs at three to four characters for each, so this counts a little
+// too many. Counting every character as a token stopped runs long before their budget was used.
+function requestTokens({ systemPrompt = '', messages = [], tools = [], closedTools = [], images = [] }: Sized) {
+  let size = systemPrompt.length;
+  for (const m of messages) {
+    size += m.content.length + 40;
+    for (const call of m.toolCalls ?? []) size += call.name.length + JSON.stringify(call.arguments).length;
+    // A replayed turn repeats its text and tool calls, so only its reasoning adds to the request.
+    for (const block of m.replay?.content ?? []) if (/thinking/.test(block.type)) size += JSON.stringify(block).length;
+  }
+  for (const tool of [...tools, ...closedTools]) size += tool.name.length + tool.description.length + JSON.stringify(tool.parameters).length;
+  return Math.ceil(size / 3) + 256 + (images.length + messages.filter(m => m.image).length) * 2048;
 }
 
 export class CostTracker {
@@ -28,14 +38,13 @@ export class CostTracker {
 
   private readonly reservations = new Map<symbol, { roomId: string; amount: number }>();
 
-  reserve(roomId: string, cfg: ProviderConfig, request: unknown, rate?: ModelRate) {
+  reserve(roomId: string, cfg: ProviderConfig, request: Sized, rate?: ModelRate) {
     const free = cfg.mode === 'cli' || cfg.id === 'ollama';
     if (free) return { maxOutputTokens: undefined, release: () => {} };
     this.assertWithinBudget(roomId, cfg.id, cfg.mode);
     const costs = this.store.getCosts();
-    // Include tool definitions and framing. Reserve before yielding to concurrent providers.
-    const images = (request as {images?: unknown[]} | undefined)?.images;
-    const input = requestBytes(request) + 256 + (images?.length || 0) * 2048;
+    // Reserve before yielding to concurrent providers.
+    const input = requestTokens(request);
     const price = (output: number) => estimateCostUsd(cfg.id, cfg.model, cfg.mode, input, output, rate);
     let session = costs.totalCostUsd, task = this.getTaskCost(roomId);
     for (const item of this.reservations.values()) {

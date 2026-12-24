@@ -15,7 +15,10 @@ import {
   ParsedToolCall,
   ProviderError,
   ToolDefinition,
+  UNREADABLE_CALL,
 } from './types';
+import { openedPictures, pictureFolders, pictureGone } from './pictures';
+import { ownGroup, stopTree } from '../services/stopProcess';
 
 const execFileAsync = promisify(execFile);
 
@@ -27,34 +30,36 @@ export function parseCliToolCalls(rawOutput: string): {
   toolCalls: ParsedToolCall[];
 } {
   const toolCalls: ParsedToolCall[] = [];
-  const pattern = /<<<TOOL_CALL>>>([\s\S]*?)<<<END_TOOL_CALL>>>/g;
+  // The end can be missing when a reply was cut off.
+  const pattern = /<<<TOOL_CALL>>>([\s\S]*?)(?:<<<END_TOOL_CALL>>>|$)/g;
 
   const cleanText = rawOutput
-    .replace(pattern, (_match, inner: string) => {
-      const trimmed = inner.trim();
-      try {
-        const parsed = JSON.parse(trimmed) as {
-          name?: string;
-          arguments?: Record<string, unknown>;
-        };
-        if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
-          toolCalls.push({
-            id: crypto.randomUUID(),
-            name: parsed.name.trim(),
-            arguments:
-              parsed.arguments && typeof parsed.arguments === 'object' ? parsed.arguments : {},
-          });
-          return '';
-        }
-      } catch {
-        // Leave malformed block intact so user/model sees it
-      }
-      return _match;
+    .replace(pattern, (match, inner: string) => {
+      const call = readToolCall(inner);
+      if (call) toolCalls.push(call);
+      return call ? '' : match;
     })
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
   return { cleanText, toolCalls };
+}
+
+// A request that can't be read goes back to the agent as an error, so it can send it again.
+function readToolCall(text: string): ParsedToolCall | undefined {
+  // Models like to wrap JSON in a code block.
+  const body = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)`*$/, '$1').trim();
+  // An agent that only explains the format isn't asking for anything.
+  if (!body.startsWith('{')) return undefined;
+  const id = crypto.randomUUID();
+  try {
+    const parsed = JSON.parse(body) as { name?: unknown; arguments?: unknown };
+    if (typeof parsed.name === 'string' && parsed.name.trim()) {
+      const { arguments: args } = parsed;
+      return { id, name: parsed.name.trim(), arguments: args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {} };
+    }
+  } catch { /* Not JSON. The name can still be found. */ }
+  return { id, name: body.match(/"name"\s*:\s*"([\w-]{1,64})"/)?.[1] ?? 'tool', arguments: {}, error: UNREADABLE_CALL };
 }
 
 export function buildCliPrompt(req: CompletionRequest): string {
@@ -65,6 +70,8 @@ export function buildCliPrompt(req: CompletionRequest): string {
     parts.push(formatToolsForCli(req.tools));
   }
 
+  const opened = openedPictures(req);
+  const order = [...req.images ?? [], ...opened.values()];
   parts.push('=== CONVERSATION ===');
   for (const m of req.messages) {
     if (m.role === 'user') {
@@ -77,7 +84,11 @@ export function buildCliPrompt(req: CompletionRequest): string {
         }
       }
     } else if (m.role === 'tool') {
-      parts.push(`[TOOL RESULT: ${m.toolName || 'tool'}]\n${m.content}`);
+      const image = opened.get(m);
+      // Codex gets the pictures themselves, in this order. The others open the app's copy.
+      const where = !m.image ? '' : !image ? pictureGone : req.providerId === 'chatgpt' ? `\n[It is attached image ${order.indexOf(image) + 1}.]`
+        : `\n[Open this copy with your own native file reader to see it: ${image.path}]`;
+      parts.push(`[TOOL RESULT: ${m.toolName || 'tool'}]\n${m.content}${where}`);
     }
   }
 
@@ -184,6 +195,7 @@ function spawnBinary(
       shell: false,
       windowsHide: true,
       windowsVerbatimArguments,
+      detached: ownGroup,
     });
 
     let stdout = '';
@@ -192,13 +204,7 @@ function spawnBinary(
     let timedOut = false;
     let finished = false;
 
-    const killTree = () => {
-      if (child.pid && process.platform === 'win32') {
-        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-      } else {
-        child.kill('SIGKILL');
-      }
-    };
+    const killTree = () => stopTree(child);
 
     if (options.signal) {
       if (options.signal.aborted) {
@@ -393,13 +399,13 @@ export function buildCliArgs(
   binaryPath?: string
 ): string[] {
   const args: string[] = [];
-  const imageDir = req.images?.length ? path.dirname(req.images[0].path) : undefined;
+  const imageDirs = pictureFolders(req);
   const effort = req.reasoningEffort && req.reasoningEffort !== 'default' ? req.reasoningEffort : undefined;
 
   if (req.providerId === 'claude') {
     args.push('-p', '--output-format', req.onWork ? 'stream-json' : 'text', '--no-session-persistence');
     if (req.onWork) args.push('--verbose', '--include-partial-messages');
-    if (imageDir) args.push('--add-dir', imageDir);
+    for (const dir of imageDirs) args.push('--add-dir', dir);
     if (req.readOnly) {
       // Claude Code's to-do tools keep its own list and change no files. Allow them only when the
       // room shows that list as a plan. In a real run, version 2.1.356 offered the Task tools and
@@ -431,10 +437,10 @@ export function buildCliArgs(
     if (effort) {
       args.push('-c', `model_reasoning_effort="${effort}"`);
     }
-    for (const image of req.images || []) args.push('--image', image.path);
+    for (const image of [...req.images ?? [], ...openedPictures(req).values()]) args.push('--image', image.path);
     args.push('-');
   } else if (req.providerId === 'gemini') {
-    if (imageDir) args.push(isAgyBinary(binaryPath) ? '--add-dir' : '--include-directories', imageDir);
+    for (const dir of imageDirs) args.push(isAgyBinary(binaryPath) ? '--add-dir' : '--include-directories', dir);
     if (isAgyBinary(binaryPath)) {
       // Use stream-json stdin/stdout so prompts of unlimited length (e.g. 50KB+ Council judging) are never truncated by Windows CLI arg limits
       args.push('--input-format', 'stream-json', '--output-format', 'stream-json');
@@ -587,7 +593,7 @@ export async function runCliProvider(req: CompletionRequest): Promise<Completion
     const errText = (reported || result.stderr.trim() || parsed?.error || `Exited with code ${result.exitCode}`).trim();
     const tail = errText.slice(-500);
     const hint = /not supported when using Codex/i.test(errText)
-      ? ' Tip: Set ChatGPT model to "default" in Accounts to use your Codex account\'s latest model.'
+      ? ' Tip: Set ChatGPT model to "default" in Settings to use your Codex account\'s latest model.'
       : /no longer supported for Gemini Code Assist/i.test(errText)
         ? ' Tip: Install Antigravity CLI (`irm https://antigravity.google/cli/install.ps1 | iex` then `agy login`) for $0 Google account CLI access, or use Google AI Studio free-tier API key.'
         : '';

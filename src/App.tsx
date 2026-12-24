@@ -15,6 +15,7 @@ import type { LinkedPc } from '../shared/pcs';
 import { ProjectPreview } from './components/MarkdownView';
 import type { LineRange } from './references';
 import { useAttachments } from './useAttachments';
+import { useOpenWindow } from './useOpenWindow';
 import { prepareFile } from './attachments';
 import { Attachment, maxFiles, maxFileBytes } from '../shared/attachments';
 import { Composer, Draft, Queued, RoomActions } from './components/Composer';
@@ -91,6 +92,9 @@ function App() {
   const [openPanel,setPanel] = useState<InspectorTab|null>(null);
   const [asking,setAsking] = useState<Record<string,boolean>>({});
   const [modal,setModal] = useState<'settings'|'help'|'archive'|'new-stream'|'stream'|'to-stream'|'palette'|'shortcuts'|null>(null);
+  const shell = useRef<HTMLDivElement>(null);
+  // The workstream windows keep the keyboard themselves.
+  useOpenWindow(shell,modal?.includes('stream') ? null : modal);
   const [section,setSection] = useState<SettingsSection>('providers');
   // The agent Manage agents opens on, when it was opened for one.
   const [focusAgent,setFocusAgent] = useState<ProviderId>();
@@ -617,7 +621,7 @@ function App() {
     onFiles={files.browse} onPreview={file=>{previewVersion.current++;setPreview({file,attached:true});}} pending={files.pending} onPaste={files.paste}
     geminiAgy={usesAgy(clis.gemini)} onEffort={(p,effort)=>void save({...settings,providers:{...settings.providers,[p]:{...settings.providers[p],reasoningEffort:effort}}}).catch(notify)}
     onStop={()=>void api.orchestrator.abort(id).catch(notify)} status={run ? run.status + ' · ' + duration(Math.max(0, now-run.start)) : 'Starting…'}/>;
-  return <div className="shell" {...files.dropHandlers}>
+  return <div className="shell" ref={shell} {...files.dropHandlers}>
     {left && <Sidebar key={id+root+refresh} rooms={rooms} room={room} settings={settings} team={team}
       busy={Object.fromEntries(Object.keys(activity).map(id=>[id,true]))}
       waiting={new Set(commands.map(c=>c.roomId))} live={activity}
@@ -714,7 +718,7 @@ function App() {
     {preview && <FilePreviewModal file={preview.file} lines={preview.lines} onClose={closePreview}
       onAttach={preview.attached || preview.lines ? undefined : ()=>files.attachPrepared([preview.file])}/>} 
     <HelpModal isOpen={modal==='help'} onClose={()=>setModal(null)}/>
-    {modal==='archive' && <div className="overlay"><section className="archive-dialog" role="dialog" aria-label="Archived rooms">
+    {modal==='archive' && <div className="overlay"><section className="archive-dialog" role="dialog" aria-modal="true" tabIndex={-1} aria-label="Archived rooms">
       <header>Archive &amp; checkpoints<button aria-label="Close" onClick={()=>setModal(null)}><X size={18}/></button></header>
       {archiveIssue && <div className="archive-issue" role="alert"><span>{archiveIssue}</span>
         <button onClick={()=>void recover().then(openArchive)}>Restore backup</button></div>}
@@ -732,7 +736,7 @@ function App() {
     </section></div>}
     {modal==='palette' && <CommandPalette items={palette} root={root || undefined} onClose={()=>setModal(null)} onFile={path=>void previewProjectFile(path)}/>}
     {modal==='shortcuts' && <div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setModal(null);}}>
-      <section className="archive-dialog" role="dialog" aria-label="Keyboard shortcuts">
+      <section className="archive-dialog" role="dialog" aria-modal="true" tabIndex={-1} aria-label="Keyboard shortcuts">
         <header>Keyboard shortcuts<button aria-label="Close" onClick={()=>setModal(null)}><X size={18}/></button></header>
         <dl className="shortcuts">{SHORTCUTS.map(([keys,text])=><div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{text}</dd></div>)}</dl>
       </section></div>}

@@ -66,6 +66,28 @@ function setup(orchestrator: Script, agent: Script, { summary = () => reply('Not
     steps: () => current().messages.flatMap(m => m.steps ?? []) };
 }
 
+it('shows the orchestrator and its agents the pictures they open, and the files the user named', async () => {
+  const place = folder();
+  const notes = path.join(place, 'notes.md'), shot = path.join(place, 'shot.png');
+  fs.writeFileSync(notes, 'Earlier findings');
+  fs.writeFileSync(shot, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(30, 1)]));
+  const got: Record<string, CompletionRequest['messages']> = {};
+  const look = (req: Req, part: string, ...then: ParsedToolCall[]) => {
+    const results = req.messages.filter(m => m.role === 'tool' && m.toolName === 'read_file');
+    if (results.length) got[part] ??= results;
+    return results.length ? undefined : reply('', call('read_file', { path: notes }), call('read_file', { path: shot }), call('read_file', { path: path.join(place, 'other.md') }), ...then);
+  };
+  const s = setup((req, round) => look(req, 'orchestrator', add('One')) ?? (round === 2 ? reply('', run(1)) : reply('Done.\n' + ends.goal)),
+    req => look(req, 'agent') ?? reply('Looked.'), { goal: 'Read ' + notes + ' and look at `' + shot + '`.' });
+  fs.writeFileSync(path.join(place, 'other.md'), 'Never named');
+  await s.start();
+  for (const part of ['orchestrator', 'agent']) {
+    expect(got[part].map(m => m.content)).toEqual(['Earlier findings', expect.stringContaining('is attached to this result'), expect.stringContaining('outside the project folder')]);
+    expect(got[part].map(m => m.image?.mime)).toEqual([undefined, 'image/png', undefined]);
+  }
+  expect(s.steps().filter(step => step.target === shot).map(step => step.detail)).toEqual(['Picture · 1 KB', 'Picture · 1 KB']);
+});
+
 describe('A run goes on until the goal is met', () => {
   it('has no limit on steps while agents finish their turns', async () => {
     expect(RUN.stepsWithoutWork).toBe(80);

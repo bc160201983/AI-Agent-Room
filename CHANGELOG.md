@@ -12,6 +12,18 @@ Each section below is also the notes for that version's GitHub release.
 ### Fixes
 
 - The phone app notices a connection that went dead without closing, and loads the open room again when it is back. Commands and finished work from the time it was offline now give an alert.
+- **A stopped task keeps its work.** When a task in its own copy is stopped, fails or runs out of steps, what the agent made is kept on the task's branch, and its next run goes on from there. It used to be thrown away.
+- Tasks in their own copies also work when the open folder is a part of a larger repository, when packages in a workspace use each other, when the project has a rule for commit messages, and when the agent commits by itself.
+- Commands for agents: `&&` works in Windows PowerShell, text in other languages arrives as it was written, a server left running in the background no longer holds up the task, and long builds get 15 minutes instead of 5.
+- When an agent writes a request the app can't read, the agent is told, so it can ask again. Before, the request was lost without a word.
+- **Escape** closes Settings and other windows instead of stopping the agents behind them, and what you type no longer goes to the room behind the window.
+- Quitting from the menu, or for an update, stops the agents and their commands too.
+- A message sent from a phone or another PC is no longer lost when the agents finish before they read it: it starts the next run, or the room says that it was not read. Rooms you make, rename or archive show up on your other devices right away.
+- On the phone, **Back** on the first screen leaves the app open in the background instead of closing its connections, and new alerts no longer replace older ones.
+- When the lead's time is up while it is still writing, its teammates are called in as soon as it stops writing, not up to 15 seconds later.
+- Pictures and files that agents name in a message open when you choose them, and agents can look at pictures in the project.
+- Ollama models no longer lose the start of a long task. ChatGPT by API works with an effort chosen while its model is an older one, such as `gpt-4.1`.
+- More files with passwords are kept from agents, such as `prod.env`. Saved API keys that can't be read are never overwritten.
 
 ## 1.0.1 — 2026-12-24
 

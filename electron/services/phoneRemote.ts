@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { gzip } from 'node:zlib';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { CommandRequest, Room, RoomMessage, StreamEvent } from '../../shared/types';
 import type { FullRoom, PairedPhone, PhoneEvent, PhoneMessage, PhoneRoom, PhoneRoomSummary, PhoneStatus, PhoneWork } from '../../shared/phone';
@@ -26,6 +27,8 @@ interface Saved { enabled: boolean; port: number; phones: StoredPhone[] }
 // A full stream also gets each reply as it is written. Other PCs ask for one.
 interface Stream { phoneId: string; res: http.ServerResponse; full: boolean }
 type Progress = Extract<StreamEvent, { type: 'progress' }>;
+// A message from a device to agents at work.
+interface Note { id: string; text: string; from: string }
 
 export const defaultPort = 47821;
 const codeLetters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -37,9 +40,21 @@ const longMessage = 12000;
 // Another PC gets this many of a room's latest messages, whole.
 const fullMessages = 200;
 const fullText = 200_000;
+// Answers shorter than this aren't worth packing.
+const smallAnswer = 1024;
+// Reply text isn't sent to a device that still has this much waiting. Newer text follows it anyway.
+const slowBytes = 64 * 1024;
+// A device this far behind stopped reading. It is cut off, and connects again when it is back.
+const goneBytes = 16 * 1024 * 1024;
+// A phone gets the text being written in the rooms it opened last: the one on screen, and others it only looked into.
+const openedRooms = 4;
+// Messages waiting on this PC go first, so a device's unread message waits this long after a run.
+const passOnMs = 500;
+const unreadKept = 20;
 
-// Tailscale gives each device an address in 100.64.0.0/10.
-export function tailscaleAddress(interfaces = os.networkInterfaces()): string | undefined {
+// Tailscale gives each device an address in 100.64.0.0/10. Mobile networks and other VPNs use the same range, and nothing
+// may listen there, so its network must have Tailscale's name. A Mac names every VPN utun and a number.
+export function tailscaleAddress(interfaces = os.networkInterfaces(), platform: string = process.platform): string | undefined {
   const found: { name: string; address: string }[] = [];
   for (const [name, rows] of Object.entries(interfaces)) {
     for (const row of rows ?? []) {
@@ -48,7 +63,7 @@ export function tailscaleAddress(interfaces = os.networkInterfaces()): string | 
       if (a === 100 && b >= 64 && b <= 127) found.push({ name, address: row.address });
     }
   }
-  return (found.find(row => /tailscale/i.test(row.name)) ?? found[0])?.address;
+  return (found.find(row => /tailscale/i.test(row.name)) ?? (platform === 'darwin' ? found.find(row => /^utun\d/.test(row.name)) : undefined))?.address;
 }
 
 const hash = (key: string) => createHash('sha256').update(key).digest('hex');
@@ -62,11 +77,22 @@ export class PhoneRemote {
   private code?: { value: string; expiresAt: number; triesLeft: number };
   private streams = new Set<Stream>();
   private live = new Map<string, LiveRun>();
-  // Reply text waiting to go to other PCs, at most five times a second.
+  // Runs that ended with a problem, which was told already.
+  private failed = new Set<string>();
+  // The rooms each phone opened last, newest first.
+  private opened = new Map<string, string[]>();
+  // Messages passed to agents at work that none of them has read yet, by room.
+  private notes = new Map<string, Note[]>();
+  private passing = new Map<string, NodeJS.Timeout>();
+  // Messages nobody read because the work stopped. The room shows them where that happened, so they aren't lost.
+  private unread = new Map<string, RoomMessage[]>();
+  // Reply text waiting to go to devices, at most five times a second.
   private pending = new Map<string, Progress>();
   private flushing?: NodeJS.Timeout;
   private watch?: NodeJS.Timeout;
   private beat?: NodeJS.Timeout;
+  private on = false;
+  private binding: Promise<void> = Promise.resolve();
   private file: string;
 
   constructor(dataDir: string, private host: PhoneHost, private find: () => string | undefined = tailscaleAddress) {
@@ -105,7 +131,7 @@ export class PhoneRemote {
     };
   }
 
-  // Starts listening if phones are allowed. Call once at startup.
+  // Starts listening if phones are allowed. Call at startup, and again after stopAll if the app goes on.
   start() {
     if (this.saved.enabled) void this.listen();
     return this.status();
@@ -133,6 +159,7 @@ export class PhoneRemote {
 
   removePhone(id: string) {
     this.saved.phones = this.saved.phones.filter(phone => phone.id !== id);
+    this.opened.delete(id);
     this.write();
     for (const stream of [...this.streams]) {
       if (stream.phoneId !== id) continue;
@@ -144,11 +171,17 @@ export class PhoneRemote {
   }
 
   stopAll() {
-    clearInterval(this.watch);
+    for (const roomId of [...this.passing.keys()]) this.putUnread(roomId);
     void this.close();
   }
 
+  // Rooms were made, renamed, restored or put away on this PC. No event says so.
+  roomsChanged(roomId: string) {
+    this.broadcast({ type: 'room', roomId, reason: 'rooms_changed' });
+  }
+
   private async listen() {
+    this.on = true;
     clearInterval(this.watch);
     // Tailscale may start after the app, or its address may change.
     this.watch = setInterval(() => {
@@ -158,10 +191,16 @@ export class PhoneRemote {
     await this.bind();
   }
 
-  private async bind() {
+  // One at a time, so that two tries never want the port at once.
+  private bind() {
+    return this.binding = this.binding.catch(() => undefined).then(() => this.move());
+  }
+
+  private async move() {
+    if (!this.on) return;
     const address = this.find();
     if (this.server?.listening && address === this.address) return;
-    await this.close(false);
+    await this.hangUp();
     this.address = address;
     this.error = undefined;
     if (!address) return;
@@ -176,15 +215,21 @@ export class PhoneRemote {
       });
       server.listen(this.saved.port, address, () => resolve());
     });
-    if (server.listening) {
-      this.server = server;
-      clearInterval(this.beat);
-      this.beat = setInterval(() => { for (const stream of this.streams) stream.res.write(': still here\n\n'); }, 25_000);
-    }
+    if (!server.listening) return;
+    // Turned off meanwhile.
+    if (!this.on) return void server.close();
+    this.server = server;
+    clearInterval(this.beat);
+    this.beat = setInterval(() => { for (const stream of this.streams) this.put(stream, ': still here\n\n'); }, 25_000);
   }
 
-  private async close(stopWatching = true) {
-    if (stopWatching) clearInterval(this.watch);
+  private async close() {
+    this.on = false;
+    clearInterval(this.watch);
+    await this.hangUp();
+  }
+
+  private async hangUp() {
     clearInterval(this.beat);
     this.flush();
     for (const stream of this.streams) stream.res.end();
@@ -203,15 +248,21 @@ export class PhoneRemote {
     const live = this.live.get(roomId);
     switch (event.type) {
       case 'run_start':
+        this.failed.delete(roomId);
         this.live.set(roomId, { id: event.runId, start: event.startedAt, status: 'Starting…', agent: event.leadProvider, text: '', streams: {} });
         return this.broadcast({ type: 'run', roomId, state: 'started' });
-      case 'run_complete':
+      case 'run_complete': {
         this.flush();
         this.live.delete(roomId);
-        return this.broadcast({ type: 'run', roomId, state: event.stopped ? 'stopped' : 'finished' });
+        const failed = this.failed.delete(roomId);
+        if (failed || event.stopped) this.putUnread(roomId);
+        else if (this.notes.has(roomId)) this.passOnSoon(roomId);
+        // A run that failed said so already, and saying that it finished would be wrong.
+        return this.broadcast(failed ? { type: 'room', roomId, reason: 'run_ended' } : { type: 'run', roomId, state: event.stopped ? 'stopped' : 'finished' });
+      }
       case 'run_error':
         this.flush();
-        this.live.delete(roomId);
+        if (live) this.failed.add(roomId);
         return this.broadcast({ type: 'run', roomId, state: 'failed', error: event.error });
       case 'status':
         if (!live) return;
@@ -222,18 +273,25 @@ export class PhoneRemote {
       case 'progress': {
         if (!live) return;
         this.live.set(roomId, nextProgress(live, { ...event, text: tail(event.text, fullText) }));
-        if ([...this.streams].some(stream => stream.full)) {
+        if (this.streams.size) {
           this.pending.set(roomId + ' ' + (event.messageId ?? '') + ' ' + event.providerId, event);
           this.flushing ??= setTimeout(() => this.flush(), 200);
         }
-        return this.broadcast({ type: 'live', roomId, agent: event.providerId, text: tail(event.text, 600) });
+        return;
       }
       case 'command_requested':
         return this.broadcast({ type: 'command', request: event.request });
       case 'command_resolved':
         return this.broadcast({ type: 'command_done', roomId, requestId: event.requestId });
-      case 'message_added': case 'message_updated': case 'work_step': case 'workstream_updated':
-      case 'room_updated': case 'note_read': case 'plan_updated': case 'council_entry':
+      case 'note_read':
+        this.keepNotes(roomId, (this.notes.get(roomId) ?? []).filter(note => !event.noteIds.includes(note.id)));
+        return this.broadcast({ type: 'room', roomId, reason: event.type });
+      case 'message_updated':
+        // What was being written is in the reply now, and nothing older may arrive after it.
+        this.flush();
+        return this.broadcast({ type: 'room', roomId, reason: event.type });
+      case 'message_added': case 'work_step': case 'workstream_updated':
+      case 'room_updated': case 'plan_updated': case 'council_entry':
         return this.broadcast({ type: 'room', roomId, reason: event.type });
     }
   }
@@ -248,11 +306,71 @@ export class PhoneRemote {
     this.flushing = undefined;
     const events = [...this.pending.values()];
     this.pending.clear();
-    for (const event of events) this.broadcast({ type: 'stream', roomId: event.roomId, event: { ...event, text: tail(event.text, fullText) } }, true);
+    const ready = [...this.streams].filter(stream => stream.res.writableLength < slowBytes);
+    for (const event of events) {
+      const { roomId, providerId: agent, text } = event;
+      for (const stream of ready) {
+        if (stream.full) this.push(stream, { type: 'stream', roomId, event: { ...event, text: tail(text, fullText) } });
+        else if (this.opened.get(stream.phoneId)?.includes(roomId)) this.push(stream, { type: 'live', roomId, agent, text: tail(text, 600) });
+      }
+    }
   }
 
   private push(stream: Stream, event: PhoneEvent) {
-    stream.res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+    this.put(stream, 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+  }
+
+  private put(stream: Stream, text: string) {
+    if (stream.res.writableLength < goneBytes) return void stream.res.write(text);
+    this.streams.delete(stream);
+    stream.res.destroy();
+  }
+
+  private keepNotes(roomId: string, notes: Note[]) {
+    if (notes.length) this.notes.set(roomId, notes);
+    else this.notes.delete(roomId);
+  }
+
+  private takeNotes(roomId: string) {
+    clearTimeout(this.passing.get(roomId));
+    this.passing.delete(roomId);
+    const notes = this.notes.get(roomId) ?? [];
+    this.notes.delete(roomId);
+    return notes;
+  }
+
+  // The agents finished before they read these messages, so they start the next run.
+  private passOnSoon(roomId: string) {
+    clearTimeout(this.passing.get(roomId));
+    this.passing.set(roomId, setTimeout(() => this.passOn(roomId), passOnMs));
+  }
+
+  private passOn(roomId: string) {
+    if (this.host.busy(roomId)) {
+      // Other work started first. Its agents read them, once they can.
+      const taken = (this.notes.get(roomId) ?? []).every(note => this.host.note(roomId, note));
+      this.passing.delete(roomId);
+      if (!taken) this.passOnSoon(roomId);
+      return;
+    }
+    const notes = this.takeNotes(roomId);
+    if (notes.length && this.host.room(roomId)) this.begin(roomId, notes.map(note => note.text).join('\n\n'));
+  }
+
+  private putUnread(roomId: string) {
+    const lost = this.takeNotes(roomId).map((note): RoomMessage => ({ id: 'unread-' + note.id, role: 'system', timestamp: Date.now(),
+      content: 'The work stopped before the agents read this message from ' + note.from + '. Send it again if you still need it: ' + note.text }));
+    if (lost.length) this.unread.set(roomId, [...this.unread.get(roomId) ?? [], ...lost].slice(-unreadKept));
+  }
+
+  private messages(room: Room) {
+    const messages = [...room.messages];
+    for (const note of this.unread.get(room.id) ?? []) {
+      let at = messages.length;
+      while (at > 0 && messages[at - 1].timestamp > note.timestamp) at--;
+      messages.splice(at, 0, note);
+    }
+    return messages;
   }
 
   private phone(req: http.IncomingMessage) {
@@ -269,8 +387,14 @@ export class PhoneRemote {
   private async handle(req: http.IncomingMessage, res: http.ServerResponse) {
     const reply = (status: number, body: unknown) => {
       if (res.headersSent) return;
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify(body));
+      const text = JSON.stringify(body);
+      const send = (data: string | Buffer, packed: boolean) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...(packed && { 'Content-Encoding': 'gzip' }) });
+        res.end(data);
+      };
+      // A long room is mostly text, which packs to a fraction of its size.
+      if (text.length < smallAnswer || !/\bgzip\b(?!\s*;\s*q=0(\.0+)?\s*(,|$))/i.test(String(req.headers['accept-encoding'] ?? ''))) return send(text, false);
+      gzip(text, (err, packed) => err ? send(text, false) : send(packed, true));
     };
     try {
       const url = new URL(req.url ?? '/', 'http://phone');
@@ -291,9 +415,10 @@ export class PhoneRemote {
       if (parts[1] === 'rooms' && parts[2]) {
         const room = this.host.room(parts[2]);
         if (!room) return reply(404, { error: 'This room no longer exists.' });
+        this.opened.set(phone.id, [room.id, ...(this.opened.get(phone.id) ?? []).filter(id => id !== room.id)].slice(0, openedRooms));
         if (req.method === 'GET' && parts.length === 3) return reply(200, this.detail(room));
         if (req.method === 'GET' && parts[3] === 'full') return reply(200, this.full(room));
-        if (req.method === 'POST' && parts[3] === 'messages') return reply(...this.message(room, await body(req)));
+        if (req.method === 'POST' && parts[3] === 'messages') return reply(...this.message(phone, room, await body(req)));
         if (req.method === 'POST' && parts[3] === 'stop') { this.host.stop(room.id); return reply(200, { ok: true }); }
         if (req.method === 'POST' && parts[3] === 'continue') return reply(...this.carryOn(room));
       }
@@ -367,7 +492,8 @@ export class PhoneRemote {
   private detail(room: Room): PhoneRoom {
     const live = this.live.get(room.id);
     const busy = this.host.busy(room.id);
-    const shown = room.messages.filter(m => m.role !== 'system' || m.content.trim()).slice(-shownMessages);
+    const messages = this.messages(room);
+    const shown = messages.filter(m => m.role !== 'system' || m.content.trim()).slice(-shownMessages);
     const stream = room.workstream;
     return {
       ...this.summary(room),
@@ -386,7 +512,7 @@ export class PhoneRemote {
         stoppedPartway: task.status === 'todo' && task.stoppedAt !== undefined,
       })),
       messages: shown.map(message),
-      earlier: Math.max(0, room.messages.length - shown.length),
+      earlier: Math.max(0, messages.length - shown.length),
       commands: this.host.commands().filter(request => request.roomId === room.id),
       canContinue: !busy && (stream ? stream.tasks.some(t => t.status === 'todo' || t.status === 'doing') : room.messages.length > 0),
     };
@@ -395,16 +521,20 @@ export class PhoneRemote {
   // Another PC shows the room with the same view as its own rooms, so it gets the room as it is, recent messages whole.
   private full(room: Room): FullRoom {
     const busy = this.host.busy(room.id);
-    const shown = room.messages.slice(-fullMessages);
+    const messages = this.messages(room);
+    const shown = messages.slice(-fullMessages);
+    // A change holds whole files, so only those the shown messages link to go along.
+    const linked = new Set(shown.flatMap(m => [...m.diffProposalIds ?? [], ...m.council?.entries.flatMap(entry => entry.diffProposalIds ?? []) ?? [],
+      ...m.steps?.map(step => step.proposalId) ?? []]));
     return {
-      room: { ...room, messages: shown },
+      room: { ...room, messages: shown, diffProposals: room.diffProposals.filter(change => linked.has(change.id)) },
       run: busy ? this.live.get(room.id) : undefined,
       commands: this.host.commands().filter(request => request.roomId === room.id),
-      busy, earlier: room.messages.length - shown.length, clock: Date.now(),
+      busy, earlier: messages.length - shown.length, clock: Date.now(),
     };
   }
 
-  private message(room: Room, input: Record<string, unknown>): [number, unknown] {
+  private message(phone: StoredPhone, room: Room, input: Record<string, unknown>): [number, unknown] {
     const text = typeof input.text === 'string' ? input.text.trim() : '';
     if (!text) return [400, { error: 'Write a message first.' }];
     if (text.length > 20000) return [400, { error: 'This message is too long for the phone. Send it from the PC.' }];
@@ -412,10 +542,13 @@ export class PhoneRemote {
       // Starting a new run would stop the agents at work, so a message sent now goes to them as a note.
       if (input.now !== true) return [409, { error: 'Agents are working. Send it now, and they read it at their next step, or wait until they finish.', busy: true }];
       const id = randomUUID();
-      if (!this.host.note(room.id, { id, text })) return [409, { error: 'The agents can\'t read messages at this moment. Wait until they finish, then send it.', busy: true }];
-      return [200, { ok: true, note: id }];
+      // The agents may finish without another step, so it is kept until one of them reads it, which can be at once.
+      this.keepNotes(room.id, [...this.notes.get(room.id) ?? [], { id, text, from: phone.name }]);
+      if (this.host.note(room.id, { id, text })) return [200, { ok: true, note: id }];
+      this.keepNotes(room.id, (this.notes.get(room.id) ?? []).filter(note => note.id !== id));
+      return [409, { error: 'The agents can\'t read messages at this moment. Wait until they finish, then send it.', busy: true }];
     }
-    this.begin(room.id, text);
+    this.begin(room.id, [...this.takeNotes(room.id).map(note => note.text), text].join('\n\n'));
     return [202, { ok: true }];
   }
 

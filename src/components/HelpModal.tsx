@@ -18,7 +18,7 @@ const guide = [
 export function HelpModal({isOpen, onClose}: {isOpen: boolean; onClose: () => void}) {
   if (!isOpen) return null;
   return <div className="overlay" onMouseDown={e => {if (e.target === e.currentTarget) onClose();}}>
-    <section className="guide" role="dialog" aria-modal="true" aria-label="Quick guide">
+    <section className="guide" role="dialog" aria-modal="true" tabIndex={-1} aria-label="Quick guide">
       <header><h2>Quick guide</h2><button autoFocus className="icon-button" aria-label="Close guide" onClick={onClose}><X size={18}/></button></header>
       {guide.map(({icon: Icon, title, body}) => <article key={title}>
         <Icon size={18}/><div><h3>{title}</h3><p>{body}</p></div>

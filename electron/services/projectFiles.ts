@@ -23,7 +23,6 @@ const IGNORED_EXACT_DIRS = new Set([
   'build',
   'out',
   'obj',
-  'bin',
   'x64',
   'Debug',
   'Release',
@@ -39,7 +38,7 @@ const IGNORED_DIR_PATTERNS = [
   /^target-/i,
   /^wt-/i,
   /^scratch-/i,
-  /^pkg(-|$)/i,
+  /^pkg-/i,
   /-build(-|$)/i,
   /-captures$/i,
   /-logs$/i,
@@ -157,6 +156,8 @@ export function pageOffset(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
+const pictureEndings = ['.png', '.jpg', '.jpeg', '.webp'];
+
 // Breadth first, with stable ordering so an offset can resume even in wide and deep repositories.
 function* entries(root: string, options: ProjectPageOptions, status: {partial: boolean}) {
   const dirs = [projectPath(root, options.directory || '')];
@@ -174,7 +175,12 @@ function* entries(root: string, options: ProjectPageOptions, status: {partial: b
       if (directory) {
         if (isIgnoredDirectoryName(item.name)) continue;
         if (options.recursive) dirs.push(absolute);
-      } else if (!item.isFile() || BINARY_EXTENSIONS.has(path.extname(item.name).toLowerCase())) continue;
+      } else {
+        const ending = path.extname(item.name).toLowerCase();
+        // Pictures are listed only when they are asked for by their ending, because a project can have thousands.
+        const wanted = pictureEndings.includes(ending) && !!filter?.endsWith(ending);
+        if (!item.isFile() || (BINARY_EXTENSIONS.has(ending) && !wanted)) continue;
+      }
       const relative = toRelativeWorkspacePath(root, absolute) + (directory ? '/' : '');
       if (!filter || relative.toLowerCase().includes(filter)) yield {absolute, relative, directory};
     }

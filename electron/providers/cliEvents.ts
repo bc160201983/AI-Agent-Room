@@ -43,9 +43,9 @@ export class CliEvents {
   // Claude Code's Task tools change one task at a time. Keep the list in creation order.
   private claudeTasks = new Map<string, PlanStep>();
   private lastPlan = '';
-  // Room tool requests from ChatGPT's earlier messages in this run. Codex can ask in one message and keep
-  // working in the next ones. Only the last message is the reply, so without these the requests were lost
-  // and the agent waited for results that never came, then called the room's tools offline.
+  // Room tool requests from earlier messages in this run. An agent can ask in one message and keep working in
+  // the next ones. Only the last message is the reply, so without these the requests were lost and the agent
+  // waited for results that never came, or said it made an edit that was never made.
   private asked: string[] = [];
 
   private agyConversation = '';
@@ -66,13 +66,14 @@ export class CliEvents {
     // Stay in this conversation if a native review nevertheless asks for
     // another room tool. A new CLI process would lose all the native reads.
     const requestedTool = this.req.nativeReview && !this.error &&
-      this.text.includes('<<<TOOL_CALL>>>') && this.text.includes('<<<END_TOOL_CALL>>>');
+      ((this.text.includes('<<<TOOL_CALL>>>') && this.text.includes('<<<END_TOOL_CALL>>>')) || (!this.text.trim() && !!this.asked.length));
     if (!this.completed || (!this.blockedRead && !requestedTool) || this.followingUp || this.req.signal?.aborted) return false;
     this.interruptPending();
     this.followingUp = true;
     this.completed = false;
     this.error = '';
     this.text = '';
+    this.asked = [];
     this.agyStep = undefined;
     this.start('agy-summary', 'review', this.blockedRead ? 'available evidence after a blocked read' : 'available project evidence');
     return true;
@@ -92,6 +93,14 @@ export class CliEvents {
       else if (typeof event.event === 'string') this.antigravity(event);
       else this.gemini(event);
     }
+  }
+
+  // Starts the next part of the reply. Requests in the part before it still count.
+  private replace(text: string) {
+    for (const request of this.text.match(roomRequest) ?? []) {
+      if (!this.asked.some(earlier => sameRequest(earlier, request))) this.asked.push(request);
+    }
+    this.text = text;
   }
 
   private preview(text: string) {
@@ -149,7 +158,7 @@ export class CliEvents {
     if (e.type === 'stream_event') {
       const event = obj(e.event);
       const delta = obj(event.delta);
-      if (event.type === 'message_start') this.text = '';
+      if (event.type === 'message_start') this.replace('');
       if (delta.type === 'text_delta') this.preview(this.text + field(delta.text));
     } else if (e.type === 'assistant' || e.type === 'user') {
       const message = obj(e.message);
@@ -171,7 +180,7 @@ export class CliEvents {
     } else if (e.type === 'result') {
       this.completed = true;
       if (e.is_error || e.subtype !== 'success') this.error = field(e.result) || 'Claude stopped before completing the response.';
-      else this.text = field(e.result);
+      else this.replace(field(e.result));
       this.usage(obj(e.usage));
     }
   }
@@ -201,9 +210,7 @@ export class CliEvents {
         if (e.type === 'item.completed') this.finish(id, item.status === 'failed' || !!item.error);
       }
       if (item.type === 'agent_message' && e.type === 'item.completed') {
-        for (const request of this.text.match(roomRequest) ?? []) {
-          if (!this.asked.some(earlier => sameRequest(earlier, request))) this.asked.push(request);
-        }
+        this.replace('');
         this.preview(field(item.text));
       }
     }
@@ -226,10 +233,10 @@ export class CliEvents {
       this.completed = true;
       this.usage(obj(data.usage));
       const result = field(data.response);
-      if (result.trim()) this.text = result;
+      if (result.trim()) this.replace(result);
       if (data.error || (data.status && field(data.status).toUpperCase() !== 'SUCCESS')) {
         this.error = field(data.error) || field(obj(data.error).message) || 'Gemini could not complete the response.';
-      } else if (!this.text.trim()) {
+      } else if (!this.text.trim() && (!this.asked.length || this.followingUp)) {
         const denied = Array.isArray(data.denied_actions) ? data.denied_actions : [];
         this.blockedRead ||= field(data.status).toUpperCase() === 'SUCCESS' && denied.some(item => /^(read_file|view_file)\b/i.test(field(obj(item).action)));
         this.error = this.followingUp && this.blockedRead
@@ -242,7 +249,7 @@ export class CliEvents {
     if (e.event !== 'step_update') return;
     const index = typeof data.step_index === 'number' ? data.step_index : undefined;
     if (data.step_type === 'agent_response' || (!data.step_type && data.text_delta)) {
-      if (index !== undefined && this.agyStep !== index) this.text = '';
+      if (index !== undefined && this.agyStep !== index) this.replace('');
       this.agyStep = index;
       const delta = field(data.text_delta);
       if (delta) this.preview(this.text + delta);
@@ -256,7 +263,7 @@ export class CliEvents {
     const name = field(data.tool_name) || field(info.name);
     const file = field(args.Path) || field(args.AbsolutePath) || field(args.DirectoryPath) || field(args.path);
     if (!this.pending.has(id)) {
-      this.text = '';
+      this.replace('');
       switch (name) {
         case 'view_file': case 'read_file': this.start(id, 'read', file || 'Project files'); break;
         case 'list_dir': this.start(id, 'list', file || 'Project folder'); break;
@@ -285,7 +292,8 @@ export class CliEvents {
   private gemini(e: Fields) {
     if (e.type === 'init') this.model = field(e.model);
     if (e.type === 'message' && e.role === 'assistant') {
-      this.preview((e.delta ? this.text : '') + field(e.content));
+      if (!e.delta) this.replace('');
+      this.preview(this.text + field(e.content));
     }
     if (e.type === 'tool_use') {
       this.tool(field(e.tool_id), field(e.tool_name), obj(e.parameters));
@@ -294,7 +302,7 @@ export class CliEvents {
         this.planCalls.set(field(e.tool_id), { name: 'write_todos', steps: todos.map(obj).map(todo =>
           ({ text: field(todo.description), status: todo.status as PlanStep['status'] })) });
       }
-      this.text = '';
+      this.replace('');
     }
     if (e.type === 'tool_result') {
       this.finish(field(e.tool_id), e.status === 'error');

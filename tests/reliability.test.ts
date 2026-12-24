@@ -164,6 +164,18 @@ describe('Workspace and routing', () => {
     costs.reserve('two', cfg, {}).release();
   });
 
+  it('does not stop a long conversation that the budget can pay', () => {
+    const db = new SecretAndDataStore(temp());
+    const settings = db.getSettings();
+    db.saveSettings({...settings, sessionBudgetUsd: 10, taskBudgetUsd: 2});
+    for (const [id, model] of [['claude', 'claude-fable-5-2'], ['chatgpt', 'gpt-6.3-astra']] as const) {
+      const cfg = {...settings.providers[id], model, mode: 'api' as const};
+      const long = { systemPrompt: 'x'.repeat(20_000), messages: [{ role: 'user' as const, content: 'x'.repeat(280_000) }] };
+      const held = new CostTracker(db).reserve('room', cfg, long);
+      expect(held.maxOutputTokens, model).toBeGreaterThan(4096);
+    }
+  });
+
   it('charges what the provider reports and prices a more specific model name by the one requested', () => {
     const db = new SecretAndDataStore(temp());
     const costs = new CostTracker(db);

@@ -28,6 +28,8 @@ interface Link {
   retry?: NodeJS.Timeout;
   quiet?: NodeJS.Timeout;
   refresh?: NodeJS.Timeout;
+  // Something changed after the room list was last asked for.
+  stale?: boolean;
   stopped?: boolean;
 }
 
@@ -105,9 +107,12 @@ export class PcLinks {
     this.emit({ type: 'pcs', pcs: this.list() });
   }
 
-  // Connects to every saved PC. Call once at startup.
+  // Connects to every saved PC. Call at startup, and again after stopAll if the app goes on.
   start() {
-    for (const pc of this.saved) void this.connect(pc.id);
+    for (const pc of this.saved) {
+      Object.assign(this.link(pc.id), { state: 'connecting', error: undefined, attempt: 0, stopped: false });
+      void this.connect(pc.id);
+    }
     return this.list();
   }
 
@@ -122,6 +127,7 @@ export class PcLinks {
     clearTimeout(link.retry);
     clearTimeout(link.quiet);
     clearTimeout(link.refresh);
+    link.refresh = undefined;
     link.abort?.abort();
   }
 
@@ -142,21 +148,28 @@ export class PcLinks {
     const data = await res.json().catch(() => ({})) as { key?: string; pc?: string; error?: string; app?: string };
     if (!res.ok || typeof data.key !== 'string') throw new Error(data.error || 'The other PC did not pair (' + res.status + ').');
     // Pairing again with the same PC replaces the old pairing.
-    for (const old of this.saved.filter(pc => pc.address === address)) { this.halt(old.id); this.links.delete(old.id); }
+    const replaced = this.saved.filter(pc => pc.address === address);
+    for (const old of replaced) { this.halt(old.id); this.links.delete(old.id); }
     const pc: StoredPc = { id: randomUUID(), name: (data.pc || address).slice(0, 60), address, addedAt: Date.now(), key: this.seal(data.key) };
     this.saved = [...this.saved.filter(row => row.address !== address), pc];
     this.write();
     void this.connect(pc.id);
     this.changed();
+    // The old key would stay valid otherwise, and the other PC would list this one twice.
+    for (const old of replaced) void this.goodbye(old);
     return this.list();
+  }
+
+  // Tells the other PC to forget a pairing. If it can't be reached, Remove there does the same.
+  private goodbye(pc: StoredPc) {
+    return this.call(pc, 'POST', '/api/unpair', {}, AbortSignal.timeout(3000)).catch(() => undefined);
   }
 
   async remove(id: string) {
     const pc = this.saved.find(row => row.id === id);
     if (!pc) return this.list();
     this.halt(id);
-    // Tell the other PC to forget this one too. If it can't be reached, Remove there does the same.
-    await this.call(pc, 'POST', '/api/unpair', {}, AbortSignal.timeout(3000)).catch(() => undefined);
+    await this.goodbye(pc);
     this.links.delete(id);
     this.saved = this.saved.filter(row => row.id !== id);
     this.write();
@@ -164,8 +177,10 @@ export class PcLinks {
     return this.list();
   }
 
-  room(pcId: string, roomId: string): Promise<FullRoom> {
-    return this.json(pcId, 'GET', '/api/rooms/' + encodeURIComponent(roomId) + '/full') as unknown as Promise<FullRoom>;
+  async room(pcId: string, roomId: string): Promise<FullRoom> {
+    const full = await this.json(pcId, 'GET', '/api/rooms/' + encodeURIComponent(roomId) + '/full') as Partial<FullRoom> | null;
+    if (!Array.isArray(full?.room?.messages) || !Array.isArray(full.commands)) throw new Error('This room can\'t be shown here. Update the app on both PCs.');
+    return full as FullRoom;
   }
 
   // While agents work there, a message goes to them at their next step, as Send now does here.
@@ -194,13 +209,18 @@ export class PcLinks {
   private async json(pcId: string, method: string, route: string, body?: unknown) {
     const pc = this.saved.find(row => row.id === pcId);
     if (!pc) throw new Error('That PC was removed.');
+    const unreachable = () => new Error('Can\'t reach ' + pc.name + '. It may be off, asleep or not connected to Tailscale.');
     let res: Response;
     try {
       res = await this.call(pc, method, route, body);
     } catch {
-      throw new Error('Can\'t reach ' + pc.name + '. It may be off, asleep or not connected to Tailscale.');
+      throw unreachable();
     }
-    const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+    const data = await res.json().catch(() => {
+      // The line broke in the middle of the answer, or it took too long.
+      if (res.ok) throw unreachable();
+      return {};
+    }) as Record<string, unknown>;
     if (res.status === 401) {
       this.unpaired(pc);
       throw new Error(pc.name + ' no longer accepts this PC. Remove it in Settings and pair again.');
@@ -247,6 +267,7 @@ export class PcLinks {
       link.seenAt = Date.now();
       hush();
       await this.refresh(pc);
+      abort.signal.throwIfAborted();
       if (link.state !== 'unpaired') this.set(id, 'online');
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -269,9 +290,11 @@ export class PcLinks {
       }
       throw new Error('The connection to ' + pc.name + ' closed.');
     } catch (err) {
+      // A newer try took over.
+      if (link.abort !== abort) return;
       clearTimeout(link.quiet);
-      // The PC was removed or shut this one out, or a newer try took over.
-      if (link.stopped || link.state === 'unpaired' || link.abort !== abort) return;
+      // The PC was removed or shut this one out.
+      if (link.stopped || link.state === 'unpaired') return;
       const wait = retrySeconds[Math.min(link.attempt, retrySeconds.length - 1)];
       link.attempt++;
       const quiet = abort.signal.aborted;
@@ -288,16 +311,29 @@ export class PcLinks {
     if (event.type === 'stream') return this.emit({ type: 'stream', pcId: pc.id, roomId: event.roomId, event: event.event });
     const roomId = event.type === 'command' ? event.request.roomId : event.roomId;
     this.emit({ type: 'room', pcId: pc.id, roomId });
-    // Many events come together while agents work, so the room list is fetched once they settle.
+    this.refreshSoon(pc);
+  }
+
+  // Many events come together while agents work, so the room list is asked for once for all of them, and never twice at a time.
+  private refreshSoon(pc: StoredPc, wait = 300) {
     const link = this.link(pc.id);
-    clearTimeout(link.refresh);
-    link.refresh = setTimeout(() => void this.refresh(pc).catch(() => undefined), 300);
+    link.stale = true;
+    link.refresh ??= setTimeout(async () => {
+      link.stale = false;
+      const arrived = await this.refresh(pc).then(() => true, () => false);
+      link.refresh = undefined;
+      // Connecting again asks for the list too.
+      if (link.stopped || link.state !== 'online') return;
+      if (!arrived) this.refreshSoon(pc, 5000);
+      else if (link.stale) this.refreshSoon(pc);
+    }, wait);
   }
 
   private async refresh(pc: StoredPc) {
     const rooms = await this.json(pc.id, 'GET', '/api/rooms') as unknown as PhoneRoomSummary[];
+    if (!Array.isArray(rooms)) throw new Error(pc.name + ' sent an answer this app can\'t read. Update the app on both PCs.');
     const link = this.link(pc.id);
-    link.rooms = Array.isArray(rooms) ? rooms : [];
+    link.rooms = rooms;
     if (link.rooms[0]?.clock) link.skew = link.rooms[0].clock - Date.now();
     this.changed();
   }

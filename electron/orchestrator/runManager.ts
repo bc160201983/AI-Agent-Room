@@ -73,11 +73,18 @@ export async function runWithTimeBox<T>(
   let timedOut = false;
   let writingMs = 0;
   let lastOutput = 0;
+  let ended = false;
 
   const writing = (active = true) => {
     const now = Date.now();
     if (active && lastOutput && now - lastOutput < WRITING_PAUSE_MS) writingMs += now - lastOutput;
+    const turned = !active && lastOutput > 0;
     lastOutput = active ? now : 0;
+    // The time may be up already, and only the writing kept the attempt going.
+    if (turned && !timedOut && !ended) {
+      clearTimeout(timer);
+      check();
+    }
   };
 
   const onParentAbort = () => attemptCtrl.abort();
@@ -110,6 +117,7 @@ export async function runWithTimeBox<T>(
     }
     throw err;
   } finally {
+    ended = true;
     clearTimeout(timer!);
     parentSignal.removeEventListener('abort', onParentAbort);
   }

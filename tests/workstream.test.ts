@@ -580,7 +580,8 @@ describe('Autonomy', () => {
     expect(runsWithoutAsking('low', command)).toBe(false);
     expect(runsWithoutAsking('medium', command)).toBe(true);
   });
-  it.each(['npm install left-pad', 'npx tsc --noEmit', 'npm run dev', 'npm test && echo done', 'git add .', 'eslint src', 'node scripts/check.js', 'python manage.py test', 'python -m http.server', 'cargo run', 'go run ./cmd', 'npm ci', 'npm run format', 'mkdir src/x', 'cat src/a.ts', 'npm run start', 'npx vitest run', 'echo "hello"', 'npm test 2>&1'])
+  it.each(['npm install left-pad', 'npx tsc --noEmit', 'npm run dev', 'npm test && echo done', 'git add .', 'eslint src', 'node scripts/check.js', 'python manage.py test', 'python -m http.server', 'cargo run', 'go run ./cmd', 'npm ci', 'npm run format', 'mkdir src/x', 'cat src/a.ts', 'npm run start', 'npx vitest run', 'echo "hello"', 'npm test 2>&1',
+    'Get-ChildItem src', 'Get-Content src/a.ts | Select-String total', 'Set-Location src', 'New-Item src/x', 'rg "\\bword" src', 'npx tsx scripts/a.ts', 'pnpm exec tsc --noEmit', 'Write-Output done'])
   ('lets only High run "%s"', command => {
     expect([runsWithoutAsking('medium', command), runsWithoutAsking('high', command)]).toEqual([false, true]);
   });
@@ -594,6 +595,7 @@ describe('Autonomy', () => {
     'npx --call=node', 'npx -ccalc', 'npx del-cli dist', 'npx trash-cli a', 'dotnet nuget push a.nupkg', 'gem push a.gem', 'pip install requests', 'python -m pip install x', 'cargo install x', 'go install ./cmd',
     'npm config set registry x', 'git rm a', 'git mv a b', 'git apply x', 'git pull', 'git init', 'git stash', 'svn commit', 'git --git-dir=x status', '{rm,-rf,a}', '\\rm -rf a', 'rd/s/q src', 'type nul > a.ts',
     '(rm a)', 'cp a b', 'mv a b', ' ', 'sudo npm test',
+    '& { Remove-Item victim -Recurse }', '[IO.Directory]::Delete("src", 1)', 'Get-ChildItem | ForEach-Object {del x}', 'Rename-Item a.txt b.txt', 'mi a b', 'rni a b', 'clc a.ts', 'Restart-Computer', 'Stop-Computer', 'Clear-RecycleBin', 'Add-Content a.ts x', 'Invoke-Command x', 'Get-Content \\Users\\me\\.ssh\\config', 'Set-ItemProperty HKCU:\\Software\\x a 1', 'Get-ItemProperty HKCU:\\Software', 'Get-ChildItem Env:', 'Get-Item Registry::HKEY_USERS', 'yarn global add x', 'npm install --location=global x', 'npx tsx -e "x"', 'pnpm exec node -e "x"', 'uv run python -c "x"', 'tsx --eval x', 'python manage.py flush --noinput', 'pytest --basetemp=src', 'pytest -q --basetemp src', 'go test -exec=rm ./...', 'rg x \\Users\\me',
   ])('always asks about %j', command => {
     expect(runsWithoutAsking('medium', command)).toBe(false);
     expect(runsWithoutAsking('high', command)).toBe(false);

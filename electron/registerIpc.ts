@@ -53,41 +53,49 @@ export function registerIpcHandlers(services: Services) {
     if (runId) terminalService.killProcess(runId);
   }
 
+  // Phones and other PCs list the rooms too, and no event says that one was made, renamed or put away.
+  const listed = <T extends { id: string }>(room: T) => {
+    phone?.roomsChanged(room.id);
+    return room;
+  };
+
   // Rooms
   ipcMain.handle('rooms:list', () => store.loadHistory());
   ipcMain.handle(
     'rooms:create',
     (_e, name: string, workspacePath?: string | null, readOnlyWorkspace?: boolean) =>
-      store.createRoom(name, workspacePath ?? null, Boolean(readOnlyWorkspace))
+      listed(store.createRoom(name, workspacePath ?? null, Boolean(readOnlyWorkspace)))
   );
-  ipcMain.handle('rooms:createWorkstream', (_e, setup: WorkstreamSetup) => store.createWorkstream(setup));
+  ipcMain.handle('rooms:createWorkstream', (_e, setup: WorkstreamSetup) => listed(store.createWorkstream(setup)));
   ipcMain.handle('rooms:toWorkstream', (_e, id: string, setup: WorkstreamSetup) => {
     if (orchestrator.isRunning(id)) throw new Error('Wait for the agents to finish, then turn the room into a workstream.');
-    return store.toWorkstream(id, setup);
+    return listed(store.toWorkstream(id, setup));
   });
   ipcMain.handle('rooms:freshSprint', (_e, sourceRoomId: string, title?: string) =>
-    store.createFreshSprintFromRoom(sourceRoomId, title)
+    listed(store.createFreshSprintFromRoom(sourceRoomId, title))
   );
   ipcMain.handle('rooms:update', (_e, id: string, patch: RoomPatch) => {
     if (patch.workspacePath !== undefined || patch.readOnlyWorkspace === true) stopRoom(id);
-    return store.patchRoom(id, patch);
+    return listed(store.patchRoom(id, patch));
   });
   ipcMain.handle('rooms:archived', () => store.loadHistory(true));
   ipcMain.handle('rooms:fork', (_e, id: string, messageId: string) => {
     if (orchestrator.isRunning(id)) throw new Error('Wait for the agents to finish, then fork.');
-    return store.forkRoom(id, messageId);
+    return listed(store.forkRoom(id, messageId));
   });
   ipcMain.handle('rooms:purge', (_e, id: string) => {
     store.purgeArchived(id);
     return store.loadHistory(true);
   });
   ipcMain.handle('rooms:checkpoint', (_e, id: string) => store.createCheckpoint(id));
-  ipcMain.handle('rooms:restore', (_e, id: string) => store.restoreRoom(id));
+  ipcMain.handle('rooms:restore', (_e, id: string) => listed(store.restoreRoom(id)));
   ipcMain.handle('rooms:recover', () => store.recoverRooms());
   ipcMain.handle('rooms:damaged', (_e, archive?: boolean) => store.damagedRooms(Boolean(archive)));
   ipcMain.handle('rooms:delete', (_e, id: string) => {
     stopRoom(id);
-    return store.deleteRoom(id);
+    const rest = store.deleteRoom(id);
+    phone?.roomsChanged(id);
+    return rest;
   });
 
   // Settings & Secrets
@@ -140,7 +148,7 @@ export function registerIpcHandlers(services: Services) {
   ipcMain.handle('agents:import', (_e, from: string, file: string) => {
     if (!importer) throw new Error('Importing is not available.');
     const kind = source(from);
-    return store.importSession(kind, importer.read(kind, String(file)));
+    return listed(store.importSession(kind, importer.read(kind, String(file))));
   });
 
   // Notifications
