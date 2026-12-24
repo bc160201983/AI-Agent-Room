@@ -12,7 +12,8 @@ const line = Color(0xFF232327);
 const edge = Color(0xFF2E2E34);
 const textColor = Color(0xFFECECEF);
 const soft = Color(0xFFB9B9C0);
-const muted = Color(0xFF8F8F98);
+const muted = Color(0xFF93939C);
+const faint = Color(0xFF66666F);
 const paper = Color(0xFFF2F2F4);
 const ink = Color(0xFF111113);
 // Color only marks what is live, what needs you and what went wrong.
@@ -37,15 +38,32 @@ ThemeData appTheme() {
     error: danger,
   );
   const plain = TextStyle(letterSpacing: 0);
-  final rounded = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+  final rounded = RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
+  const label = TextStyle(fontFamily: 'Inter', letterSpacing: -0.1, fontSize: 15.5, fontWeight: FontWeight.w600);
   return ThemeData(
     colorScheme: scheme,
+    fontFamily: 'Inter',
     scaffoldBackgroundColor: canvas,
     textTheme: const TextTheme(
-      headlineSmall: plain, titleLarge: plain, titleMedium: plain, titleSmall: plain, bodyLarge: plain, bodyMedium: plain,
-      bodySmall: plain, labelLarge: TextStyle(letterSpacing: 0, fontSize: 15, fontWeight: FontWeight.w500), labelMedium: plain, labelSmall: plain,
+      headlineSmall: plain,
+      titleLarge: plain,
+      titleMedium: plain,
+      titleSmall: plain,
+      bodyLarge: plain,
+      bodyMedium: plain,
+      bodySmall: plain,
+      labelLarge: label,
+      labelMedium: plain,
+      labelSmall: plain,
     ),
-    appBarTheme: const AppBarTheme(backgroundColor: canvas, foregroundColor: textColor, elevation: 0, scrolledUnderElevation: 0),
+    appBarTheme: const AppBarTheme(
+      backgroundColor: canvas,
+      foregroundColor: textColor,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      iconTheme: IconThemeData(color: soft, size: 24),
+      titleTextStyle: TextStyle(fontFamily: 'Inter', color: textColor, fontSize: 18, fontWeight: FontWeight.w600, letterSpacing: -0.3),
+    ),
     dividerColor: line,
     progressIndicatorTheme: const ProgressIndicatorThemeData(color: liveColor),
     filledButtonTheme: FilledButtonThemeData(
@@ -54,33 +72,43 @@ ThemeData appTheme() {
         foregroundColor: ink,
         disabledBackgroundColor: raised,
         disabledForegroundColor: muted,
-        minimumSize: const Size(0, 46),
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        minimumSize: const Size(0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        textStyle: label,
         shape: rounded,
       ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(foregroundColor: textColor, textStyle: label, shape: rounded),
     ),
     inputDecorationTheme: const InputDecorationTheme(
       filled: true,
       fillColor: card,
       floatingLabelBehavior: FloatingLabelBehavior.always,
-      contentPadding: EdgeInsets.fromLTRB(16, 11, 16, 12),
-      border: FieldBorder(borderSide: BorderSide(color: edge)),
-      enabledBorder: FieldBorder(borderSide: BorderSide(color: edge)),
-      focusedBorder: FieldBorder(borderSide: BorderSide(color: muted)),
-      hintStyle: TextStyle(color: muted),
+      contentPadding: EdgeInsets.fromLTRB(16, 12, 16, 13),
+      border: FieldBorder(borderSide: BorderSide(color: Colors.transparent)),
+      enabledBorder: FieldBorder(borderSide: BorderSide(color: Colors.transparent)),
+      focusedBorder: FieldBorder(borderSide: BorderSide(color: muted, width: 1.5)),
+      hintStyle: TextStyle(color: faint),
       labelStyle: TextStyle(color: muted),
       floatingLabelStyle: TextStyle(color: muted),
-      helperStyle: TextStyle(color: muted, fontSize: 12.5),
+      helperStyle: TextStyle(color: muted, fontSize: 13),
     ),
     textSelectionTheme: TextSelectionThemeData(cursorColor: paper, selectionColor: liveColor.withValues(alpha: 0.3), selectionHandleColor: liveColor),
     popupMenuTheme: PopupMenuThemeData(
-      color: card,
+      color: raised,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: edge)),
+      textStyle: const TextStyle(fontFamily: 'Inter', color: textColor, fontSize: 15.5),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? ink : soft),
+      trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? paper : raised),
+      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
     ),
     snackBarTheme: SnackBarThemeData(
       backgroundColor: raised,
-      contentTextStyle: const TextStyle(color: textColor, fontSize: 14),
+      contentTextStyle: const TextStyle(fontFamily: 'Inter', color: textColor, fontSize: 14.5, height: 1.4),
       behavior: SnackBarBehavior.floating,
       shape: rounded,
     ),
@@ -90,23 +118,37 @@ ThemeData appTheme() {
 // The second choice next to a white or amber button.
 final quietButton = FilledButton.styleFrom(backgroundColor: raised, foregroundColor: textColor);
 
+// The space at both sides of every page.
+const side = 18.0;
+
+const headline = TextStyle(color: textColor, fontSize: 29, height: 1.14, fontWeight: FontWeight.w600, letterSpacing: -0.9);
+const sectionTitle = TextStyle(color: textColor, fontSize: 17, height: 1.3, fontWeight: FontWeight.w600, letterSpacing: -0.3);
+
 // Two buttons side by side, or one above the other when large text would break their words.
 class Choices extends StatelessWidget {
   const Choices({super.key, required this.no, required this.yes});
   final Widget no;
   final Widget yes;
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
-        if (box.maxWidth / MediaQuery.textScalerOf(context).scale(1) < 250) {
-          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [yes, const SizedBox(height: 8), no]);
-        }
-        return Row(children: [Expanded(flex: 4, child: no), const SizedBox(width: 10), Expanded(flex: 5, child: yes)]);
-      });
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      if (box.maxWidth / MediaQuery.textScalerOf(context).scale(1) < 250) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [yes, const SizedBox(height: 8), no]);
+      }
+      return Row(
+        children: [
+          Expanded(flex: 4, child: no),
+          const SizedBox(width: 10),
+          Expanded(flex: 5, child: yes),
+        ],
+      );
+    },
+  );
 }
 
 // A box with the label inside, above the value.
 class FieldBorder extends OutlineInputBorder {
-  const FieldBorder({super.borderSide}) : super(borderRadius: const BorderRadius.all(Radius.circular(14)));
+  const FieldBorder({super.borderSide}) : super(borderRadius: const BorderRadius.all(Radius.circular(16)));
   @override
   bool get isOutline => false;
   @override
@@ -132,19 +174,29 @@ Future<bool> confirm(BuildContext context, {required String title, required Stri
     builder: (context) => Dialog(
       backgroundColor: card,
       insetPadding: const EdgeInsets.symmetric(horizontal: 26, vertical: 24),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: edge)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Semantics(header: true, child: Text(title, style: const TextStyle(color: textColor, fontSize: 19, fontWeight: FontWeight.w500))),
-          const SizedBox(height: 10),
-          Text(body, style: const TextStyle(color: soft, fontSize: 15, height: 1.45)),
-          const SizedBox(height: 20),
-          Choices(
-            no: FilledButton(style: quietButton, onPressed: () => Navigator.pop(context, false), child: Text(no)),
-            yes: FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
-          ),
-        ]),
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: const TextStyle(color: textColor, fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: -0.4),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(body, style: const TextStyle(color: soft, fontSize: 15.5, height: 1.5)),
+            const SizedBox(height: 22),
+            Choices(
+              no: FilledButton(style: quietButton, onPressed: () => Navigator.pop(context, false), child: Text(no)),
+              yes: FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -169,7 +221,11 @@ const _verbs = {
 
 String stepVerb(String kind, String state) {
   final verbs = _verbs[kind] ?? ['Working on', 'Worked on'];
-  return state == 'running' ? verbs[0] : state == 'done' ? verbs[1] : '${verbs[0]} ($state)';
+  return state == 'running'
+      ? verbs[0]
+      : state == 'done'
+      ? verbs[1]
+      : '${verbs[0]} ($state)';
 }
 
 String stepText(String kind, String state, String target) => '${stepVerb(kind, state)} $target';
@@ -182,7 +238,14 @@ String elapsed(Duration gap) {
   final ms = gap.inMilliseconds;
   if (ms < 1000) return '<1s';
   if (ms < 60000) return '${gap.inSeconds}s';
+  if (gap.inHours > 0) return '${gap.inHours}h ${gap.inMinutes % 60}m';
   return '${gap.inMinutes}m ${gap.inSeconds % 60}s';
+}
+
+String since(DateTime now, DateTime? time) {
+  if (time == null) return '';
+  final gap = now.difference(time);
+  return elapsed(gap.isNegative ? Duration.zero : gap);
 }
 
 // Rebuilds every second, for timers that count up.
@@ -254,6 +317,15 @@ class _LogoPainter extends CustomPainter {
   bool shouldRepaint(_LogoPainter old) => false;
 }
 
+// The color of each agent's mark. Everything else about an agent stays grey.
+Color agentColor(String? agent) => switch (agent) {
+  'claude' => const Color(0xFFF08A64),
+  'chatgpt' => const Color(0xFF4FD6A1),
+  'gemini' => const Color(0xFF7DA7FF),
+  'openrouter' => const Color(0xFFB79CFF),
+  _ => soft,
+};
+
 // Each agent's own mark, the same shapes as on the PC. Screen readers hear its name.
 class AgentMark extends StatelessWidget {
   const AgentMark(this.agent, {super.key, this.size = 15, this.quiet = false});
@@ -263,14 +335,14 @@ class AgentMark extends StatelessWidget {
   final bool quiet;
   @override
   Widget build(BuildContext context) => Semantics(
-        label: agentName(agent),
-        child: switch (agent) {
-          'claude' || 'chatgpt' || 'gemini' => CustomPaint(size: Size.square(size), painter: _MarkPainter(agent!, quiet)),
-          'ollama' => Icon(Icons.view_in_ar_outlined, size: size, color: muted),
-          'openrouter' => Icon(Icons.hub_outlined, size: size, color: muted),
-          _ => Icon(Icons.circle_outlined, size: size, color: muted),
-        },
-      );
+    label: agentName(agent),
+    child: switch (agent) {
+      'claude' || 'chatgpt' || 'gemini' => CustomPaint(size: Size.square(size), painter: _MarkPainter(agent!, quiet)),
+      'ollama' => Icon(Icons.view_in_ar_outlined, size: size, color: quiet ? muted : agentColor(agent)),
+      'openrouter' => Icon(Icons.hub_outlined, size: size, color: quiet ? muted : agentColor(agent)),
+      _ => Icon(Icons.circle_outlined, size: size, color: muted),
+    },
+  );
 }
 
 class _MarkPainter extends CustomPainter {
@@ -280,14 +352,7 @@ class _MarkPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.scale(size.width / 36);
-    final paint = Paint()
-      ..color = quiet
-          ? muted
-          : switch (agent) {
-              'claude' => const Color(0xFFF08A64),
-              'chatgpt' => const Color(0xFF4FD6A1),
-              _ => const Color(0xFF7DA7FF),
-            };
+    final paint = Paint()..color = quiet ? muted : agentColor(agent);
     void turned(int count, void Function(int i) draw) {
       for (var i = 0; i < count; i++) {
         canvas.save();
@@ -301,7 +366,9 @@ class _MarkPainter extends CustomPainter {
 
     if (agent == 'claude') {
       turned(13, (i) {
-        final ray = i.isOdd ? const [Offset(16.1, 18), Offset(16, 2), Offset(19, 1.5), Offset(19.8, 18)] : const [Offset(16.1, 18), Offset(16.6, 3), Offset(20, 3.4), Offset(19.8, 18)];
+        final ray = i.isOdd
+            ? const [Offset(16.1, 18), Offset(16, 2), Offset(19, 1.5), Offset(19.8, 18)]
+            : const [Offset(16.1, 18), Offset(16.6, 3), Offset(20, 3.4), Offset(19.8, 18)];
         canvas.drawPath(Path()..addPolygon(ray, true), paint);
       });
     } else if (agent == 'chatgpt') {
@@ -332,19 +399,23 @@ class _MarkPainter extends CustomPainter {
   bool shouldRepaint(_MarkPainter old) => old.agent != agent || old.quiet != quiet;
 }
 
-// An agent's mark on a small tile, beside its messages.
+// An agent's mark on a tile in a dark shade of its own color.
 class MarkTile extends StatelessWidget {
-  const MarkTile(this.agent, {super.key, this.size = 32});
+  const MarkTile(this.agent, {super.key, this.size = 32, this.quiet = false});
   final String? agent;
   final double size;
+  final bool quiet;
   @override
   Widget build(BuildContext context) => Container(
-        width: size,
-        height: size,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(color: card, borderRadius: BorderRadius.circular(size * 0.28), border: Border.all(color: edge)),
-        child: AgentMark(agent, size: size * 0.55),
-      );
+    width: size,
+    height: size,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: quiet ? raised : Color.alphaBlend(agentColor(agent).withValues(alpha: 0.17), card),
+      borderRadius: BorderRadius.circular(size * 0.32),
+    ),
+    child: AgentMark(agent, size: size * 0.58, quiet: quiet),
+  );
 }
 
 // Shown wherever an agent is working.
@@ -353,53 +424,148 @@ class Ring extends StatelessWidget {
   final double size;
   @override
   Widget build(BuildContext context) => SizedBox(
-        width: size,
-        height: size,
-        child: CircularProgressIndicator(strokeWidth: 1.8, color: liveColor, backgroundColor: liveColor.withValues(alpha: 0.22)),
-      );
+    width: size,
+    height: size,
+    child: CircularProgressIndicator(strokeWidth: 1.8, color: liveColor, backgroundColor: liveColor.withValues(alpha: 0.22)),
+  );
 }
 
-// A white line that fills as tasks are done.
+// One piece for each task, filled as they are done. Many tasks share one line.
 class TaskBar extends StatelessWidget {
-  const TaskBar({super.key, required this.done, required this.total});
+  const TaskBar({super.key, required this.done, required this.total, this.color = paper, this.height = 5});
   final int done;
   final int total;
+  final Color color;
+  final double height;
   @override
-  Widget build(BuildContext context) => ClipRRect(
-        borderRadius: BorderRadius.circular(2),
-        child: LinearProgressIndicator(value: total > 0 ? done / total : 0, minHeight: 3, backgroundColor: edge, color: paper),
-      );
+  Widget build(BuildContext context) => CustomPaint(size: Size(double.infinity, height), painter: _TaskBarPainter(done, total, color));
 }
 
-// Message text: code fences in a monospace box, the rest as selectable text.
-class MessageText extends StatelessWidget {
-  const MessageText(this.text, {super.key, this.color = textColor});
-  final String text;
+class _TaskBarPainter extends CustomPainter {
+  const _TaskBarPainter(this.done, this.total, this.color);
+  final int done;
+  final int total;
   final Color color;
   @override
-  Widget build(BuildContext context) {
-    final parts = text.split('```');
-    final children = <Widget>[];
-    for (var i = 0; i < parts.length; i++) {
-      var part = parts[i];
-      if (i.isOdd) {
-        final newline = part.indexOf('\n');
-        if (newline >= 0 && !part.substring(0, newline).contains(' ')) part = part.substring(newline + 1);
-        children.add(Container(
-          width: double.infinity,
-          margin: const EdgeInsets.symmetric(vertical: 8),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: well, borderRadius: BorderRadius.circular(10)),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SelectableText(part.trimRight(), style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, color: soft, height: 1.45)),
-          ),
-        ));
-      } else if (part.trim().isNotEmpty) {
-        children.add(SelectableText(part.trim(), style: TextStyle(color: color, fontSize: 15, height: 1.45)));
-      }
+  void paint(Canvas canvas, Size size) {
+    final round = Radius.circular(size.height / 2);
+    void piece(double from, double to, Color color) => canvas.drawRRect(RRect.fromLTRBR(from, 0, to, size.height, round), Paint()..color = color);
+    const gap = 4.0;
+    if (total <= 0) return;
+    final width = (size.width - gap * (total - 1)) / total;
+    if (width < size.height * 1.6) {
+      piece(0, size.width, edge);
+      if (done > 0) piece(0, size.width * done / total, color);
+      return;
     }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: children);
+    for (var i = 0; i < total; i++) {
+      piece(i * (width + gap), i * (width + gap) + width, i < done ? color : edge);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TaskBarPainter old) => old.done != done || old.total != total || old.color != color;
+}
+
+// How many of a workstream's tasks are done, as a ring that closes.
+class TaskRing extends StatelessWidget {
+  const TaskRing({super.key, required this.done, required this.total, this.size = 34});
+  final int done;
+  final int total;
+  final double size;
+  @override
+  Widget build(BuildContext context) => CustomPaint(size: Size.square(size), painter: _TaskRingPainter(total > 0 ? done / total : 0));
+}
+
+class _TaskRingPainter extends CustomPainter {
+  const _TaskRingPainter(this.share);
+  final double share;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final stroke = size.width * 0.1;
+    final box = (Offset.zero & size).deflate(stroke / 2);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = stroke;
+    canvas.drawOval(box, paint..color = edge);
+    if (share > 0) canvas.drawArc(box, -pi / 2, 2 * pi * share, false, paint..color = share >= 1 ? soft : paper);
+    if (share >= 1) {
+      final w = size.width;
+      canvas.drawPath(Path()..addPolygon([Offset(w * .32, w * .52), Offset(w * .45, w * .64), Offset(w * .69, w * .38)], false), paint..color = soft);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TaskRingPainter old) => old.share != share;
+}
+
+// Fades in and out while the line to a PC is being opened, unless the phone asks for less motion.
+class Breathing extends StatefulWidget {
+  const Breathing({super.key, required this.child});
+  final Widget child;
+  @override
+  State<Breathing> createState() => _BreathingState();
+}
+
+class _BreathingState extends State<Breathing> with SingleTickerProviderStateMixin {
+  late final _beat = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100), lowerBound: 0.45);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _beat.value = 1;
+    } else if (!_beat.isAnimating) {
+      _beat.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _beat.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(opacity: _beat, child: widget.child);
+}
+
+// A plain note in the page: what is wrong, and what to do about it.
+class Note extends StatelessWidget {
+  const Note({super.key, required this.text, this.color = soft, this.action, this.onAction});
+  final String text;
+  final Color color;
+  final String? action;
+  final VoidCallback? onAction;
+  @override
+  Widget build(BuildContext context) {
+    final words = Text(text, style: TextStyle(color: color, fontSize: 14.5, height: 1.45));
+    final button = action == null ? null : TextButton(onPressed: onAction, child: Text(action!));
+    // With large text the button goes below, so the words keep the full width.
+    final below = button != null && MediaQuery.textScalerOf(context).scale(1) > 1.5;
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(16, 14, button == null || below ? 16 : 6, below ? 6 : 14),
+      decoration: BoxDecoration(color: card, borderRadius: BorderRadius.circular(18)),
+      child: button == null
+          ? words
+          : below
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                words,
+                Transform.translate(offset: const Offset(-12, 0), child: button),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: words),
+                button,
+              ],
+            ),
+    );
   }
 }
 

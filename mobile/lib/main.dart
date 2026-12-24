@@ -1,9 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'notify.dart';
+import 'screens/home.dart';
 import 'screens/pair.dart';
 import 'screens/room.dart';
-import 'screens/rooms.dart';
 import 'state.dart';
 import 'ui.dart';
 
@@ -17,18 +17,25 @@ Future<void> main() async {
   } catch (_) {
     // The app works without alerts.
   }
-  Notifier.instance.onOpen = (roomId) => openRoom(app, roomId);
+  Notifier.instance.onOpen = (pcId, roomId) => openRoom(app, pcId, roomId);
   runApp(AgentRoomApp(app: app));
   await app.load();
   final launched = await Notifier.instance.launchRoom();
-  if (launched != null) openRoom(app, launched);
+  if (launched != null) openRoom(app, launched.$1, launched.$2);
 }
 
-void openRoom(AppState app, String roomId) {
+// Opens the room an alert was about.
+void openRoom(AppState app, String pcId, String roomId) {
   final nav = navigator.currentState;
-  if (nav == null || app.connection == null) return;
+  final pc = app.pcs.where((pc) => pc.id == pcId).firstOrNull;
+  if (nav == null || pc == null) return;
   nav.popUntil((route) => route.isFirst);
-  nav.push(MaterialPageRoute(builder: (_) => RoomScreen(app: app, roomId: roomId, name: app.roomName(roomId))));
+  final name = pc.rooms.where((room) => room.id == roomId).firstOrNull?.name ?? 'Room';
+  nav.push(
+    MaterialPageRoute<void>(
+      builder: (_) => RoomScreen(app: app, pc: pc, roomId: roomId, name: name),
+    ),
+  );
 }
 
 class AgentRoomApp extends StatelessWidget {
@@ -45,8 +52,8 @@ class AgentRoomApp extends StatelessWidget {
       home: ListenableBuilder(
         listenable: app,
         builder: (context, _) {
-          if (!app.loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-          return app.connection == null ? PairScreen(app: app) : RoomsScreen(app: app);
+          if (!app.loaded) return const Scaffold();
+          return app.pcs.isEmpty ? PairScreen(app: app) : HomeScreen(app: app);
         },
       ),
     );

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'package:http/http.dart' as http;
 
@@ -18,15 +19,34 @@ class ApiError implements Exception {
   String toString() => message;
 }
 
-// Where the PC is and the key it gave this phone.
+// One paired PC: where it is, the key it gave this phone, and what to call it.
 class Connection {
-  Connection({required this.host, required this.key, required this.pc});
+  Connection({required this.id, required this.host, required this.key, required this.pc, this.name});
+  final String id;
   final String host;
   final String key;
+  // The name the PC gave.
   final String pc;
-  Map<String, dynamic> toJson() => {'host': host, 'key': key, 'pc': pc};
-  static Connection? fromJson(Map<String, dynamic> j) =>
-      j['host'] is String && j['key'] is String ? Connection(host: j['host'], key: j['key'], pc: j['pc'] is String ? j['pc'] : 'PC') : null;
+  // The name chosen on this phone, if any.
+  final String? name;
+  String get label => name ?? pc;
+  Connection renamed(String? next) => Connection(id: id, host: host, key: key, pc: pc, name: next);
+  Map<String, dynamic> toJson() => {'id': id, 'host': host, 'key': key, 'pc': pc, 'name': ?name};
+  static Connection? fromJson(Map<String, dynamic> j) => j['host'] is String && j['key'] is String
+      ? Connection(
+          // Pairings from before the app followed several PCs have no id.
+          id: j['id'] is String ? j['id'] : newId(),
+          host: j['host'],
+          key: j['key'],
+          pc: j['pc'] is String ? j['pc'] : 'PC',
+          name: j['name'] is String ? j['name'] : null,
+        )
+      : null;
+}
+
+String newId() {
+  final random = Random.secure();
+  return List.generate(12, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
 }
 
 // "100.101.5.7", "100.101.5.7:47821" or "my-pc:47821" become host:port.
@@ -40,9 +60,11 @@ String normalizeAddress(String input) {
 
 String _message(Object err) {
   if (err is ApiError) return err.message;
-  if (err is TimeoutException) return 'The PC did not answer. Check that Tailscale is on, on this phone and on the PC.';
+  if (err is TimeoutException) return 'The PC did not answer. Check that it is on, and that Tailscale is on, on this phone and on the PC.';
   final text = '$err';
-  if (text.contains('Connection refused')) return 'The PC refused the connection. In AI Agent Room on the PC, open Settings → General and turn on Let phones and other PCs connect.';
+  if (text.contains('Connection refused')) {
+    return 'The PC is on, but AI Agent Room isn\'t open there, or its Settings, General, Let phones and other PCs connect is off.';
+  }
   if (text.contains('No route to host') || text.contains('Network is unreachable') || text.contains('Failed host lookup')) {
     return 'This phone can\'t reach the PC. Turn on Tailscale on the phone and check the address.';
   }
@@ -71,17 +93,20 @@ dynamic _decode(http.Response res) {
   throw ApiError(error, status: res.statusCode, busy: body is Map && body['busy'] == true);
 }
 
+// The PC says something at least every 25 seconds, so a longer silence means the line is gone.
+const quietTime = Duration(seconds: 70);
+
 const _json = {'Content-Type': 'application/json'};
 
 Future<Connection> pair(String address, String code, String device) => _guard(() async {
-      final host = normalizeAddress(address);
-      if (host.isEmpty) throw ApiError('Enter the address shown on the PC.');
-      final res = await http
-          .post(Uri.parse('http://$host/api/pair'), headers: _json, body: jsonEncode({'code': code, 'device': device}))
-          .timeout(const Duration(seconds: 15));
-      final body = _decode(res) as Map;
-      return Connection(host: host, key: body['key'] as String, pc: body['pc'] is String ? body['pc'] as String : 'PC');
-    });
+  final host = normalizeAddress(address);
+  if (host.isEmpty) throw ApiError('Enter the address shown on the PC.');
+  final res = await http
+      .post(Uri.parse('http://$host/api/pair'), headers: _json, body: jsonEncode({'code': code, 'device': device}))
+      .timeout(const Duration(seconds: 15));
+  final body = _decode(res) as Map;
+  return Connection(id: newId(), host: host, key: body['key'] as String, pc: body['pc'] is String ? body['pc'] as String : 'PC');
+});
 
 class Remote {
   Remote(this.connection);
@@ -91,26 +116,28 @@ class Remote {
   Uri _uri(String path) => Uri.parse('http://${connection.host}/api$path');
   Map<String, String> get _auth => {'Authorization': 'Bearer ${connection.key}'};
 
-  Future<dynamic> _get(String path) =>
-      _guard(() async => _decode(await _client.get(_uri(path), headers: _auth).timeout(const Duration(seconds: 20))));
+  Future<dynamic> _get(String path) => _guard(() async => _decode(await _client.get(_uri(path), headers: _auth).timeout(const Duration(seconds: 20))));
 
-  Future<dynamic> _post(String path, [Map<String, dynamic> body = const {}]) => _guard(() async =>
-      _decode(await _client.post(_uri(path), headers: {..._auth, ..._json}, body: jsonEncode(body)).timeout(const Duration(seconds: 20))));
+  Future<dynamic> _post(String path, [Map<String, dynamic> body = const {}]) =>
+      _guard(() async => _decode(await _client.post(_uri(path), headers: {..._auth, ..._json}, body: jsonEncode(body)).timeout(const Duration(seconds: 20))));
 
   Future<List<RoomSummary>> rooms() async =>
       ((await _get('/rooms')) as List).whereType<Map>().map((j) => RoomSummary.fromJson(Map<String, dynamic>.from(j))).toList();
 
-  Future<RoomDetail> room(String id) async =>
-      RoomDetail.fromJson(Map<String, dynamic>.from(await _get('/rooms/${Uri.encodeComponent(id)}') as Map));
+  Future<RoomDetail> room(String id) async => RoomDetail.fromJson(Map<String, dynamic>.from(await _get('/rooms/${Uri.encodeComponent(id)}') as Map));
 
-  Future<void> send(String roomId, String text, {bool now = false}) =>
-      _post('/rooms/${Uri.encodeComponent(roomId)}/messages', {'text': text, 'now': now});
+  Future<void> send(String roomId, String text, {bool now = false}) => _post('/rooms/${Uri.encodeComponent(roomId)}/messages', {'text': text, 'now': now});
 
   Future<void> stop(String roomId) => _post('/rooms/${Uri.encodeComponent(roomId)}/stop');
 
   Future<void> carryOn(String roomId) => _post('/rooms/${Uri.encodeComponent(roomId)}/continue');
 
   Future<void> answer(String requestId, bool approved) => _post('/commands/${Uri.encodeComponent(requestId)}', {'approved': approved});
+
+  // Tells the PC to forget this phone. An older PC app, or one that is off, may not hear it.
+  Future<void> unpair() async {
+    await _client.post(_uri('/unpair'), headers: {..._auth, ..._json}, body: '{}').timeout(const Duration(seconds: 3));
+  }
 
   // Server-sent events. The stream ends when the connection drops; the caller connects again.
   // Cancelling it closes the connection at once.
@@ -140,30 +167,34 @@ class Remote {
           out.add(RemoteEvent('connected', const {}));
           var type = 'message';
           final data = StringBuffer();
-          lines = res.stream.transform(utf8.decoder).transform(const LineSplitter()).listen(
-            (line) {
-              if (line.isEmpty) {
-                if (data.isNotEmpty) {
-                  try {
-                    final parsed = jsonDecode(data.toString());
-                    if (parsed is Map) out.add(RemoteEvent(type, Map<String, dynamic>.from(parsed)));
-                  } catch (_) {}
-                }
-                type = 'message';
-                data.clear();
-              } else if (line.startsWith('event:')) {
-                type = line.substring(6).trim();
-              } else if (line.startsWith('data:')) {
-                if (data.isNotEmpty) data.write('\n');
-                data.write(line.substring(5).trimLeft());
-              }
-            },
-            onError: fail,
-            onDone: () {
-              if (!cancelled) out.close();
-            },
-            cancelOnError: true,
-          );
+          lines = res.stream
+              .timeout(quietTime)
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())
+              .listen(
+                (line) {
+                  if (line.isEmpty) {
+                    if (data.isNotEmpty) {
+                      try {
+                        final parsed = jsonDecode(data.toString());
+                        if (parsed is Map) out.add(RemoteEvent(type, Map<String, dynamic>.from(parsed)));
+                      } catch (_) {}
+                    }
+                    type = 'message';
+                    data.clear();
+                  } else if (line.startsWith('event:')) {
+                    type = line.substring(6).trim();
+                  } else if (line.startsWith('data:')) {
+                    if (data.isNotEmpty) data.write('\n');
+                    data.write(line.substring(5).trimLeft());
+                  }
+                },
+                onError: fail,
+                onDone: () {
+                  if (!cancelled) out.close();
+                },
+                cancelOnError: true,
+              );
         } catch (err) {
           await fail(err);
         }

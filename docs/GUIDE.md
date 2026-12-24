@@ -165,19 +165,22 @@ The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions short
 
 ## Phone
 
-The Android app in `mobile/` controls this app from your phone, wherever you are. The agents keep running on the PC. On the phone you can:
+The Android app in `mobile/` controls this app from your phone, wherever you are, on as many PCs as you pair. The agents keep running on the PCs. On the phone you can:
 
-- See every room, whether agents are working and what each one is doing, with the same plan, live line and timers as the PC.
-- Read the conversation and a workstream's goal and tasks.
+- See all your PCs on one screen: the commands waiting for your OK first, then the rooms where agents work now on any PC, then each PC's other rooms.
+- See what each agent is doing, with the same plan, live line and timers as the PC.
+- Read the conversation in **Chat** and a workstream's goal and tasks in **Tasks**.
 - Send a message. While agents work, it goes to them as **Send now**, and they read it at their next step.
-- Approve or decline a command an agent wants to run.
+- Approve or decline a command an agent wants to run, from the first screen or in its room.
 - **Stop** the work, or **Continue** a workstream.
 
-The phone reaches the PC through [Tailscale](https://tailscale.com/). Install it on the PC and the phone, and sign in to both with the same account. Then:
+The phone reaches each PC through [Tailscale](https://tailscale.com/). Install it on the PC and the phone, and sign in to both with the same account. Then:
 
 1. On the PC, open **Settings → General**. Under **Phone and other PCs**, turn on **Let phones and other PCs connect**. The card shows the PC's Tailscale address and port, 47821 by default. If Tailscale isn't connected, the card says so and checks again every 30 seconds. Windows may ask whether to let the app through its firewall the first time. Allow it on private networks.
 2. Choose **Pair a phone or PC**. An 8-letter code appears. It works once, for 10 minutes, and 5 wrong tries end it.
-3. In the phone app, enter the address and the code, and name the phone.
+3. In the phone app, enter the address and the code. The first time, also name the phone.
+
+To follow another PC, do the same on that PC, then tap **Add a PC** on the phone. Each PC has its own connection, so one that is off doesn't affect the others: it shows as offline, and connects again by itself when it is back. Tap a PC to see all its rooms. Its menu renames it on this phone, pairs it again, or removes it, which also takes the phone off that PC's list.
 
 The phone appears under **Paired phones and PCs**, with when it last connected. **Remove** shuts it out at once. Turning off **Let phones and other PCs connect** stops listening. These changes take effect at once, without **Save Settings**.
 
@@ -185,7 +188,7 @@ The app listens only on the Tailscale address, never on your local network or th
 
 The phone shows the last 60 messages of a room, and cuts very long replies, with a note that the full text is on the PC. Files and new rooms stay on the PC.
 
-The phone app alerts you when a command needs approval or work finishes or stops. By default that works while the app is open. Turn on **Stay connected in the background** in its menu to keep the connection while it is in the background, with a quiet notification. Android may still delay alerts while the phone is idle, and closing the app from Recents disconnects it.
+The phone app alerts you when a command needs approval or work finishes or stops. By default that works while the app is open. The alert says which room and PC it is about, and opens that room. Turn on **Stay connected in the background** in the phone app's settings to keep all PCs connected while it is in the background, with a quiet notification. Android may still delay alerts while the phone is idle, and closing the app from Recents disconnects it.
 
 ## Other PCs
 

@@ -1,20 +1,22 @@
 # AI Agent Room for Android
 
-Follow and steer AI Agent Room on your PC from your phone, wherever you are. The agents keep running on the PC. The phone shows each room and what every agent is doing, the conversation and a workstream's tasks. It sends messages, approves or declines commands, and stops or continues work.
+Follow and steer AI Agent Room on all your PCs from your phone, wherever you are. The agents keep running on the PCs. The first screen shows every PC, the commands waiting for your OK and what each agent is doing. A room shows the conversation and a workstream's tasks. The phone sends messages, approves or declines commands, and stops or continues work.
 
-The phone reaches the PC through [Tailscale](https://tailscale.com/), and pairs with a code shown on the PC. See [Phone](../docs/GUIDE.md#phone) in the guide for how the PC side works.
+The phone reaches each PC through [Tailscale](https://tailscale.com/), and pairs with a code shown on that PC. See [Phone](../docs/GUIDE.md#phone) in the guide for how the PC side works.
 
-## Pair the phone
+## Pair your PCs
 
 1. Install Tailscale on the PC and on the phone, and sign in to both with the same account.
 2. On the PC, open AI Agent Room → **Settings → General**, turn on **Let phones and other PCs connect**, and choose **Pair a phone or PC**.
 3. Install the app on the phone, and enter the address and code the PC shows. The code works once, for 10 minutes.
 
-The app keeps the PC's address and its key in Android's encrypted storage. **Unpair this phone** in the menu forgets them. **Remove** on the PC shuts the phone out at once.
+For another PC, do the same there, then tap **Add a PC** on the phone. A phone paired before the app followed several PCs keeps its pairing.
+
+The app keeps each PC's address and key in Android's encrypted storage. Open a PC and choose **Remove from this phone** in its menu to forget them, which also takes the phone off that PC's list. **Remove** on the PC shuts the phone out at once.
 
 ## Alerts
 
-The app alerts you when an agent wants to run a command and when work finishes or stops in a room you aren't looking at. Tapping an alert opens the room. By default this works while the app is open. **Stay connected in the background** in the menu keeps the app running in the background with a quiet notification, so alerts still arrive. Android may delay them while the phone is idle, and closing the app from Recents disconnects it.
+The app alerts you when an agent wants to run a command and when work finishes or stops in a room you aren't looking at. The alert says which PC the room is on, and tapping it opens the room. By default this works while the app is open. **Stay connected in the background** in the app's settings keeps the app running in the background with a quiet notification, so alerts still arrive. Android may delay them while the phone is idle, and closing the app from Recents disconnects it.
 
 ## Build
 
@@ -35,14 +37,25 @@ flutter analyze
 flutter test
 ```
 
-`test/widget_test.dart` checks the pairing screen, the room list and how rooms from the PC are read. `test/api_test.dart` also talks to the PC app's real phone server. Run the server from `electron/services/phoneRemote.ts` with a fake app behind it on this computer, then set `PHONE_E2E` to its address, such as `127.0.0.1:47999`, and `PHONE_CODE` to the pairing code it shows. Without them that test is skipped.
+| Test | What it checks |
+| --- | --- |
+| `test/widget_test.dart` | The screens with made-up PCs, also on small phones, with large text and with the keyboard open |
+| `test/state_test.dart` | Several PCs at once, against stand-in PCs on this computer: one going off and coming back, alerts, removing, renaming and pairing again |
+| `test/markdown_test.dart` | How replies are formatted |
+| `test/api_test.dart`, `test/pcs_e2e_test.dart` | The PC app's real phone server, with one PC and with several |
+| `test/pictures_test.dart` | Draws the screens to PNG files in the folder named by `PHONE_PICTURES` |
+
+The real phone server is `electron/services/phoneRemote.ts`. Run it with a fake app behind it on this computer, then set `PHONE_E2E` to its address, such as `127.0.0.1:47999`, and `PHONE_CODE` to the pairing code it shows. For several, set `PHONE_E2E_PCS` to `address=code` for each, separated by commas. Without them those tests are skipped, and so are the pictures.
 
 ## Layout
 
 | File | What's in it |
 | --- | --- |
 | `lib/api.dart` | Pairing, requests to the PC and its event stream |
-| `lib/state.dart` | The connection, reconnecting, the room list and approvals |
-| `lib/screens/` | Pairing, the room list and a room |
+| `lib/state.dart` | The paired PCs, each with its connection, rooms and approvals |
+| `lib/screens/` | Home, a PC, a room, settings and pairing |
+| `lib/widgets.dart` | The PC screens, work cards, room rows and approval cards |
+| `lib/markdown.dart` | Formats the agents' replies |
+| `lib/ui.dart` | Colours, text styles and small shared pieces |
 | `lib/notify.dart` | Alerts and the background connection |
 | `android/app/src/main/kotlin/` | The service that keeps the app connected in the background |

@@ -26,22 +26,22 @@ class CommandRequest {
   final String agent;
   final String command;
   final String cwd;
-  factory CommandRequest.fromJson(Map<String, dynamic> j) => CommandRequest(
-      id: _s(j['id']), roomId: _s(j['roomId']), agent: _s(j['providerId']), command: _s(j['command']), cwd: _s(j['cwd']));
+  factory CommandRequest.fromJson(Map<String, dynamic> j) =>
+      CommandRequest(id: _s(j['id']), roomId: _s(j['roomId']), agent: _s(j['providerId']), command: _s(j['command']), cwd: _s(j['cwd']));
 }
 
 class RoomSummary {
   RoomSummary.fromJson(Map<String, dynamic> j)
-      : id = _s(j['id']),
-        name = _s(j['name']),
-        workstream = j['workstream'] == true,
-        busy = j['busy'] == true,
-        work = _list(j['work'], (w) => Work.fromJson(w, _offset(j))),
-        asking = _i(j['asking']),
-        tasksDone = j['tasks'] is Map ? _i(j['tasks']['done']) : null,
-        tasksTotal = j['tasks'] is Map ? _i(j['tasks']['total']) : null,
-        preview = _s(j['preview']),
-        updatedAt = DateTime.fromMillisecondsSinceEpoch(_i(j['updatedAt']));
+    : id = _s(j['id']),
+      name = _s(j['name']),
+      workstream = j['workstream'] == true,
+      busy = j['busy'] == true,
+      work = _list(j['work'], (w) => Work.fromJson(w, _offset(j))),
+      asking = _i(j['asking']),
+      tasksDone = j['tasks'] is Map ? _i(j['tasks']['done']) : null,
+      tasksTotal = j['tasks'] is Map ? _i(j['tasks']['total']) : null,
+      preview = _s(j['preview']),
+      updatedAt = DateTime.fromMillisecondsSinceEpoch(_i(j['updatedAt']));
   final String id;
   final String name;
   final bool workstream;
@@ -55,11 +55,7 @@ class RoomSummary {
 }
 
 class Step {
-  Step.fromJson(Map<String, dynamic> j)
-      : agent = _s(j['agent']),
-        kind = _s(j['kind']),
-        target = _s(j['target']),
-        state = _s(j['state']);
+  Step.fromJson(Map<String, dynamic> j) : agent = _s(j['agent']), kind = _s(j['kind']), target = _s(j['target']), state = _s(j['state']);
   final String agent;
   final String kind;
   final String target;
@@ -68,15 +64,15 @@ class Step {
 
 class Message {
   Message.fromJson(Map<String, dynamic> j)
-      : id = _s(j['id']),
-        role = _s(j['role']),
-        agent = j['agent'] is String ? j['agent'] as String : null,
-        task = j['task'] is String ? j['task'] as String : null,
-        content = _s(j['content']),
-        shortened = j['shortened'] == true,
-        time = DateTime.fromMillisecondsSinceEpoch(_i(j['timestamp'])),
-        steps = _list(j['steps'], Step.fromJson),
-        notes = j['notes'] is List ? (j['notes'] as List).whereType<String>().toList() : const [];
+    : id = _s(j['id']),
+      role = _s(j['role']),
+      agent = j['agent'] is String ? j['agent'] as String : null,
+      task = j['task'] is String ? j['task'] as String : null,
+      content = _s(j['content']),
+      shortened = j['shortened'] == true,
+      time = DateTime.fromMillisecondsSinceEpoch(_i(j['timestamp'])),
+      steps = _list(j['steps'], Step.fromJson),
+      notes = j['notes'] is List ? (j['notes'] as List).whereType<String>().toList() : const [];
   final String id;
   final String role;
   final String? agent;
@@ -90,12 +86,12 @@ class Message {
 
 class Task {
   Task.fromJson(Map<String, dynamic> j)
-      : number = _i(j['number']),
-        title = _s(j['title']),
-        status = _s(j['status']),
-        agent = j['agent'] is String ? j['agent'] as String : null,
-        result = j['result'] is String ? j['result'] as String : null,
-        stoppedPartway = j['stoppedPartway'] == true;
+    : number = _i(j['number']),
+      title = _s(j['title']),
+      status = _s(j['status']),
+      agent = j['agent'] is String ? j['agent'] as String : null,
+      result = j['result'] is String ? j['result'] as String : null,
+      stoppedPartway = j['stoppedPartway'] == true;
   final int number;
   final String title;
   final String status;
@@ -130,17 +126,17 @@ class Plan {
 
 class RoomDetail extends RoomSummary {
   RoomDetail.fromJson(super.j)
-      : status = j['status'] is String ? j['status'] as String : null,
-        started = _time(j['started'], _offset(j)),
-        plans = _list(j['plans'], Plan.fromJson),
-        live = j['live'] is Map ? Map<String, String>.from((j['live'] as Map).map((k, v) => MapEntry('$k', '$v'))) : {},
-        goal = j['goal'] is String ? j['goal'] as String : null,
-        tasks = _list(j['taskList'], Task.fromJson),
-        messages = _list(j['messages'], Message.fromJson),
-        earlier = _i(j['earlier']),
-        commands = _list(j['commands'], CommandRequest.fromJson),
-        canContinue = j['canContinue'] == true,
-        super.fromJson();
+    : status = j['status'] is String ? j['status'] as String : null,
+      started = _time(j['started'], _offset(j)),
+      plans = _list(j['plans'], Plan.fromJson),
+      live = j['live'] is Map ? Map<String, String>.from((j['live'] as Map).map((k, v) => MapEntry('$k', '$v'))) : {},
+      goal = j['goal'] is String ? j['goal'] as String : null,
+      tasks = _list(j['taskList'], Task.fromJson),
+      messages = _list(j['messages'], Message.fromJson),
+      earlier = _i(j['earlier']),
+      commands = _list(j['commands'], CommandRequest.fromJson),
+      canContinue = j['canContinue'] == true,
+      super.fromJson();
   final String? status;
   // When the agents started this run, by the phone's clock.
   final DateTime? started;

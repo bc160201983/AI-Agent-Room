@@ -2,6 +2,17 @@
 
 Each section below is also the notes for that version's GitHub release.
 
+## Unreleased
+
+### New
+
+- **The phone app follows all your PCs**: pair it with each PC, and one screen shows them all, with the commands waiting for your OK first, then the work running on any PC, then each PC's rooms. A PC that is off doesn't affect the others. The phone keeps the PC it is already paired with, and the PCs need no update.
+- **New design for the phone app**: replies are formatted, with headings, lists, tables and code you can copy. A workstream has **Chat** and **Tasks**, and one bar at the bottom holds the live work, commands waiting for your OK and your message.
+
+### Fixes
+
+- The phone app notices a connection that went dead without closing, and loads the open room again when it is back. Commands and finished work from the time it was offline now give an alert.
+
 ## 1.0.1 — 2026-12-24
 
 ### New

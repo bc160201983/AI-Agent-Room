@@ -10,7 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 
-// Keeps the app running while it is in the background, so the connection to the PC stays open
+// Keeps the app running while it is in the background, so the connections to the PCs stay open
 // and approval requests still arrive. It shows a quiet notification while it runs.
 class KeepConnectedService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -18,7 +18,7 @@ class KeepConnectedService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL, "Connection to your PC", NotificationManager.IMPORTANCE_MIN)
+            val channel = NotificationChannel(CHANNEL, "Connection to your PCs", NotificationManager.IMPORTANCE_MIN)
             channel.description = "Shown while the app stays connected in the background."
             manager.createNotificationChannel(channel)
         }

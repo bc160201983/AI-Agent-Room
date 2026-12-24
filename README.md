@@ -120,7 +120,7 @@ Describe a goal, and the orchestrator plans tasks, gives each one to an agent an
 
 ### Your phone
 
-The Android app in `mobile/` follows and steers the app on your PC from anywhere, through [Tailscale](https://tailscale.com/). See each room and what every agent is doing, read the conversation and a workstream's tasks, send messages (or **Send now** while agents work), approve or decline commands, and **Stop** or **Continue**. It can alert you when a command needs approval or work finishes. Turn it on in **Settings → General → Phone and other PCs**. See [Phone](docs/GUIDE.md#phone) in the guide.
+The Android app in `mobile/` follows and steers the app on all your PCs from anywhere, through [Tailscale](https://tailscale.com/). One screen shows every PC, the commands waiting for your OK and what each agent is doing. Open a room to read the conversation and a workstream's tasks, send messages (or **Send now** while agents work), approve or decline commands, and **Stop** or **Continue**. It can alert you when a command needs approval or work finishes. Turn it on in **Settings → General → Phone and other PCs** on each PC. See [Phone](docs/GUIDE.md#phone) in the guide.
 
 ### Your other PCs
 

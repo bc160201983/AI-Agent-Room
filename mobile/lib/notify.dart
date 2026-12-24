@@ -1,14 +1,15 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 // Alerts for approvals and finished work, and the optional background connection.
 class Notifier {
-  Notifier._();
-  static final Notifier instance = Notifier._();
+  static Notifier instance = Notifier();
 
   final _plugin = FlutterLocalNotificationsPlugin();
   static const _channel = MethodChannel('agent_room/keep_connected');
-  void Function(String roomId)? onOpen;
+  void Function(String pcId, String roomId)? onOpen;
   bool _ready = false;
   int _next = 1;
 
@@ -18,20 +19,23 @@ class Notifier {
     await _plugin.initialize(
       settings: settings,
       onDidReceiveNotificationResponse: (response) {
-        final room = response.payload;
-        if (room != null && room.isNotEmpty) onOpen?.call(room);
+        final place = readPlace(response.payload);
+        if (place != null) onOpen?.call(place.$1, place.$2);
       },
     );
     _ready = true;
   }
 
   Future<bool> askPermission() async {
+    if (!_ready) return false;
     final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     return await android?.requestNotificationsPermission() ?? true;
   }
 
-  Future<void> show(String title, String body, {required String roomId, bool urgent = false}) async {
-    if (!_ready) return;
+  // Returns the alert's number, to take it down later.
+  Future<int?> show(String title, String body, {required String pcId, required String roomId, bool urgent = false}) async {
+    if (!_ready) return null;
+    final id = _next++;
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
         urgent ? 'approvals' : 'work',
@@ -42,18 +46,39 @@ class Notifier {
         icon: 'ic_stat_room',
       ),
     );
-    await _plugin.show(id: _next++, title: title, body: body, notificationDetails: details, payload: roomId);
+    await _plugin.show(id: id, title: title, body: body, notificationDetails: details, payload: place(pcId, roomId));
+    return id;
   }
 
-  Future<String?> launchRoom() async {
+  Future<void> cancel(int id) async {
+    if (_ready) await _plugin.cancel(id: id);
+  }
+
+  Future<(String, String)?> launchRoom() async {
+    if (!_ready) return null;
     final details = await _plugin.getNotificationAppLaunchDetails();
-    return details?.didNotificationLaunchApp == true ? details?.notificationResponse?.payload : null;
+    return details?.didNotificationLaunchApp == true ? readPlace(details?.notificationResponse?.payload) : null;
   }
 
   // Keeps the app running in the background, with a quiet notification, so alerts still arrive.
   Future<void> keepConnected(bool on) async {
     try {
       await _channel.invokeMethod(on ? 'start' : 'stop');
-    } on PlatformException catch (_) {}
+    } on PlatformException catch (_) {
+    } on MissingPluginException catch (_) {}
   }
+}
+
+// What an alert opens: a room on one of the PCs.
+String place(String pcId, String roomId) => jsonEncode({'pc': pcId, 'room': roomId});
+
+(String, String)? readPlace(String? payload) {
+  if (payload == null) return null;
+  try {
+    final data = jsonDecode(payload);
+    if (data is Map && data['pc'] is String && data['room'] is String) return (data['pc'] as String, data['room'] as String);
+  } catch (_) {
+    // An alert from an older version of the app.
+  }
+  return null;
 }
