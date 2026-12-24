@@ -24,4 +24,13 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+
+    // Back on the first screen would close the app and its connections. It only leaves the screen, like Home.
+    override fun popSystemNavigator(): Boolean = moveTaskToBack(true)
+
+    // The connections end with this screen, so the notification that says they are open goes too.
+    override fun onDestroy() {
+        stopService(Intent(this, KeepConnectedService::class.java))
+        super.onDestroy()
+    }
 }

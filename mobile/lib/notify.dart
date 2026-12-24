@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+// An alert replaces one with the same number, and alerts stay on screen after the app closes. So each start counts from
+// the clock, above the number of the background connection's own notification.
+int firstAlert(DateTime now) => 1000 + (now.millisecondsSinceEpoch ~/ 1000 & 0x3fffffff);
+
 // Alerts for approvals and finished work, and the optional background connection.
 class Notifier {
   static Notifier instance = Notifier();
@@ -11,7 +15,7 @@ class Notifier {
   static const _channel = MethodChannel('agent_room/keep_connected');
   void Function(String pcId, String roomId)? onOpen;
   bool _ready = false;
-  int _next = 1;
+  int _next = firstAlert(DateTime.now());
 
   Future<void> init() async {
     if (_ready) return;

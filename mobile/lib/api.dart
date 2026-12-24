@@ -108,6 +108,26 @@ Future<Connection> pair(String address, String code, String device) => _guard(()
   return Connection(id: newId(), host: host, key: body['key'] as String, pc: body['pc'] is String ? body['pc'] as String : 'PC');
 });
 
+// Asks a PC for something one request at a time. Whoever asks while an answer is on its way gets the next one,
+// which has everything that happened until now, and an older answer never replaces a newer one.
+class OneAtATime {
+  OneAtATime(this._ask);
+  final Future<void> Function() _ask;
+  Future<void>? _running;
+  Future<void>? _next;
+
+  Future<void> call() {
+    final running = _running;
+    if (running == null) return _running = _ask().whenComplete(() => _running = null);
+    Future<void> again(_) {
+      _next = null;
+      return call();
+    }
+
+    return _next ??= running.then(again, onError: again);
+  }
+}
+
 class Remote {
   Remote(this.connection);
   final Connection connection;

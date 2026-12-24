@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:agent_room_remote/api.dart';
 import 'package:agent_room_remote/main.dart';
 import 'package:agent_room_remote/models.dart';
@@ -226,6 +228,40 @@ void main() {
     await settle(tester);
     expect(find.textContaining('Message 32', findRichText: true), findsOneWidget);
     expect(find.text('Latest'), findsNothing);
+  });
+
+  testWidgets('an open room keeps up while events keep coming, one request at a time', (tester) async {
+    final app = await open(tester);
+    final pc = app.pcs.first;
+    final remote = pc.remote! as FakeRemote;
+    final line = remote.line = StreamController<RemoteEvent>.broadcast();
+    Map<String, dynamic> saying(String text) => {
+      ...room('talk', 'Talk'),
+      'earlier': 0,
+      'messages': [
+        {'id': 'm', 'role': 'assistant', 'agent': 'claude', 'content': text, 'timestamp': 1, 'steps': <Object>[]},
+      ],
+    };
+    remote.details = {'talk': saying('First')};
+    pc.reconnectNow();
+    line.add(RemoteEvent('connected', const {}));
+    await settle(tester);
+    openRoom(app, 'Studio PC', 'talk');
+    await settle(tester);
+    expect(find.textContaining('First', findRichText: true), findsOneWidget);
+
+    remote
+      ..roomTakes = const Duration(milliseconds: 500)
+      ..details = {'talk': saying('Second')}
+      ..loads = 0;
+    for (var i = 0; i < 20; i++) {
+      line.add(RemoteEvent('room', const {'roomId': 'talk', 'reason': 'message_updated'}));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.textContaining('Second', findRichText: true), findsOneWidget);
+    expect(remote.mostAtOnce, 1);
+    expect(remote.loads, inInclusiveRange(2, 4));
+    await tester.pump(const Duration(seconds: 2));
   });
 
   testWidgets('a room closes when its PC is removed, and an alert opens the right one', (tester) async {

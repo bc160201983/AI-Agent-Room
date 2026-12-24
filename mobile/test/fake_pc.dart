@@ -12,6 +12,11 @@ class FakePc {
   List<Map<String, dynamic>> commands = [];
   final List<String> asked = [];
   bool knowsPhone = true;
+  // How long the list of rooms takes, or null when it is never answered.
+  Duration? listTakes = Duration.zero;
+  int lists = 0;
+  int _listing = 0;
+  int mostAtOnce = 0;
   int port = 0;
   HttpServer? _server;
   final List<HttpResponse> _streams = [];
@@ -63,6 +68,12 @@ class FakePc {
       return;
     }
     if (req.method == 'GET' && path == '/rooms') {
+      lists++;
+      final takes = listTakes;
+      if (takes == null) return;
+      if (++_listing > mostAtOnce) mostAtOnce = _listing;
+      await Future<void>.delayed(takes);
+      _listing--;
       return reply(200, [
         for (final room in rooms) {...room, 'asking': commands.where((c) => c['roomId'] == room['id']).length},
       ]);

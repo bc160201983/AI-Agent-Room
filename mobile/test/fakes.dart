@@ -1,4 +1,6 @@
 // Made-up PCs and rooms, so the screens can be tested and drawn without a PC.
+import 'dart:async';
+
 import 'package:agent_room_remote/api.dart';
 import 'package:agent_room_remote/models.dart';
 import 'package:agent_room_remote/state.dart';
@@ -12,10 +14,28 @@ class FakeRemote extends Remote {
   List<RoomSummary> list;
   Map<String, Map<String, dynamic>> details;
   final List<String> asked = [];
+  // What the PC says by itself, when the test plays that part too.
+  StreamController<RemoteEvent>? line;
+  Duration roomTakes = Duration.zero;
+  int loads = 0;
+  int _loading = 0;
+  int mostAtOnce = 0;
+  @override
+  Stream<RemoteEvent> events() => line?.stream ?? super.events();
   @override
   Future<List<RoomSummary>> rooms() async => list;
   @override
-  Future<RoomDetail> room(String id) async => RoomDetail.fromJson(details[id] ?? (throw ApiError('This room no longer exists.', status: 404)));
+  Future<RoomDetail> room(String id) async {
+    loads++;
+    final detail = details[id];
+    if (roomTakes > Duration.zero) {
+      if (++_loading > mostAtOnce) mostAtOnce = _loading;
+      await Future<void>.delayed(roomTakes);
+      _loading--;
+    }
+    return RoomDetail.fromJson(detail ?? (throw ApiError('This room no longer exists.', status: 404)));
+  }
+
   @override
   Future<void> send(String roomId, String text, {bool now = false}) async => asked.add('${now ? 'note' : 'send'} $roomId $text');
   @override

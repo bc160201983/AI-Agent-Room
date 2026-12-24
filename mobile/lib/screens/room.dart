@@ -34,6 +34,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
   late final _tabs = TabController(length: 2, vsync: this);
   StreamSubscription<RemoteEvent>? _events;
   Timer? _reload;
+  late OneAtATime _loading = OneAtATime(_fetch);
   bool _sending = false;
   bool _stoppedHere = false;
   bool _away = false;
@@ -74,8 +75,11 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
       Navigator.of(context).popUntil((route) => route.isFirst);
       return;
     }
-    // Catch up on what happened while the line was down.
-    if (_link != Link.connected && _pc.link == Link.connected) _load();
+    // Catch up on what happened while the line was down. A request from before may never be answered.
+    if (_link != Link.connected && _pc.link == Link.connected) {
+      _loading = OneAtATime(_fetch);
+      _load();
+    }
     _link = _pc.link;
     setState(() {});
   }
@@ -99,16 +103,22 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
       _live.clear();
       _stoppedHere = event.data['state'] == 'stopped';
     }
-    _reload?.cancel();
-    _reload = Timer(const Duration(milliseconds: 350), _load);
+    // Events that keep coming don't put it off.
+    _reload ??= Timer(const Duration(milliseconds: 350), () {
+      _reload = null;
+      _load();
+    });
   }
 
-  Future<void> _load() async {
+  Future<void> _load() => _loading();
+
+  Future<void> _fetch() async {
     final remote = _pc.remote;
-    if (remote == null) return;
+    if (remote == null || !mounted) return;
+    final loading = _loading;
     try {
       final room = await remote.room(widget.roomId);
-      if (!mounted) return;
+      if (!mounted || !identical(loading, _loading)) return;
       setState(() {
         _room = room;
         if (!_away) _shown = room.messages;
@@ -120,7 +130,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
         }
       });
     } catch (err) {
-      if (mounted) setState(() => _error = '$err');
+      if (mounted && identical(loading, _loading)) setState(() => _error = '$err');
     }
   }
 

@@ -1,4 +1,5 @@
 // The phone follows several PCs at once. Each has its own line, and trouble with one leaves the others alone.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -184,6 +185,46 @@ void main() {
     expect(alerts.shown, hasLength(2), reason: 'nothing is said twice');
   });
 
+  test('asks a PC for its rooms one request at a time, also while events keep coming', () async {
+    final app = await both();
+    final pc = app.pcs.last;
+    // Lists asked for while connecting are done.
+    await pc.refreshRooms();
+    office
+      ..listTakes = const Duration(milliseconds: 200)
+      ..lists = 0
+      ..mostAtOnce = 0;
+    final first = pc.refreshRooms();
+    office.rooms.add(room('d', 'New room'));
+    // This one is asked for later, so its answer knows the new room.
+    await Future.wait([first, for (var i = 0; i < 5; i++) pc.refreshRooms()]);
+    expect(pc.rooms, hasLength(3));
+    expect((office.lists, office.mostAtOnce), (2, 1));
+
+    office.rooms.add(room('e', 'Another room'));
+    for (var i = 0; i < 25 && pc.rooms.length < 4; i++) {
+      await office.say('room', {'roomId': 'b', 'reason': 'message_updated'});
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(pc.rooms, hasLength(4), reason: 'the list is asked for while events still come');
+    expect(office.mostAtOnce, 1);
+  });
+
+  test('a request that was lost with the line holds nothing up', () async {
+    final app = await both();
+    final pc = app.pcs.last;
+    await pc.refreshRooms();
+    office.listTakes = null;
+    final lists = office.lists;
+    unawaited(pc.refreshRooms());
+    await until(() => office.lists > lists);
+    office
+      ..listTakes = Duration.zero
+      ..rooms.add(room('d', 'New room'));
+    pc.reconnectNow();
+    await until(() => pc.rooms.length == 3, 'the rooms, without waiting for the lost request');
+  });
+
   test('a PC that removes this phone goes, and the others stay', () async {
     final app = await both();
     await studio.say('removed', {});
@@ -235,6 +276,16 @@ void main() {
     expect(app.loaded, isTrue);
     expect(app.pcs, isEmpty);
     expect(await storage.read(key: 'pcs'), '[{"host":');
+  });
+
+  test('alerts from before the app was closed are not replaced, and neither is the notification of the connection', () {
+    final before = firstAlert(DateTime(2026, 12, 25, 9));
+    expect(before, greaterThan(7));
+    expect(firstAlert(DateTime(2026, 12, 25, 9, 5)), before + 300);
+    // Android takes no larger number.
+    for (final year in [2026, 2038, 2060]) {
+      expect(firstAlert(DateTime(year)), inInclusiveRange(1000, 0x7fffffff - 1000000));
+    }
   });
 
   test('an alert names a room on a PC, and an old alert opens nothing', () {

@@ -28,6 +28,7 @@ class Pc extends ChangeNotifier {
   StreamSubscription<RemoteEvent>? _stream;
   Timer? _retry;
   Timer? _refresh;
+  late OneAtATime _asking = OneAtATime(_fetchRooms);
   int _failures = 0;
   DateTime? _heard;
   // Runs whose end was already announced, so a refresh doesn't say it twice.
@@ -61,6 +62,7 @@ class Pc extends ChangeNotifier {
   void _stop() {
     _retry?.cancel();
     _refresh?.cancel();
+    _refresh = null;
     _stream?.cancel();
     _stream = null;
     remote?.close();
@@ -100,6 +102,7 @@ class Pc extends ChangeNotifier {
       return;
     }
     link = Link.offline;
+    _forgetRequests();
     problem = err == null ? 'The connection dropped.' : '$err';
     _failures++;
     notifyListeners();
@@ -111,9 +114,13 @@ class Pc extends ChangeNotifier {
   void reconnectNow() {
     if (remote == null) return;
     _failures = 0;
+    _forgetRequests();
     _connect();
     refreshRooms();
   }
+
+  // A request that was under way when the line went may never be answered, so nothing waits for it.
+  void _forgetRequests() => _asking = OneAtATime(_fetchRooms);
 
   // The app is on screen again. A line that has been silent may have died while the phone slept.
   void resumed() {
@@ -184,17 +191,24 @@ class Pc extends ChangeNotifier {
   // The room, and the PC too when there is more than one.
   String _place(String roomId) => app.pcs.length > 1 ? '${roomName(roomId)} on $name' : roomName(roomId);
 
+  // Events that keep coming don't put it off.
   void _scheduleRefresh() {
-    _refresh?.cancel();
-    _refresh = Timer(const Duration(milliseconds: 900), refreshRooms);
+    _refresh ??= Timer(const Duration(milliseconds: 900), () {
+      _refresh = null;
+      refreshRooms();
+    });
   }
 
-  Future<void> refreshRooms() async {
+  Future<void> refreshRooms() => _asking();
+
+  Future<void> _fetchRooms() async {
     final client = remote;
     if (client == null) return;
+    final asking = _asking;
+    bool old() => !identical(client, remote) || !identical(asking, _asking);
     try {
       final next = await client.rooms();
-      if (!identical(client, remote)) return;
+      if (old()) return;
       final before = {for (final room in busy) room.id};
       rooms = next;
       roomsLoaded = true;
@@ -206,17 +220,17 @@ class Pc extends ChangeNotifier {
         if (!room.busy) _ended.remove(room.id);
       }
       // Commands that were asked for while this phone wasn't connected.
-      final asking = {
+      final waits = {
         for (final room in next)
           if (room.asking > 0) room.id: room.asking,
       };
-      for (final request in approvals.values.where((r) => !asking.containsKey(r.roomId)).toList()) {
+      for (final request in approvals.values.where((r) => !waits.containsKey(r.roomId)).toList()) {
         _answered(request.id);
       }
-      for (final MapEntry(key: roomId, value: count) in asking.entries) {
+      for (final MapEntry(key: roomId, value: count) in waits.entries) {
         if (approvals.values.where((r) => r.roomId == roomId).length == count) continue;
         final detail = await client.room(roomId);
-        if (!identical(client, remote)) return;
+        if (old()) return;
         final waiting = {for (final request in detail.commands) request.id};
         for (final request in approvals.values.where((r) => r.roomId == roomId && !waiting.contains(r.id)).toList()) {
           _answered(request.id);
@@ -227,7 +241,7 @@ class Pc extends ChangeNotifier {
       }
       notifyListeners();
     } on ApiError catch (err) {
-      if (!identical(client, remote)) return;
+      if (old()) return;
       if (err.unpaired) {
         await app.remove(this, why: '$name no longer knows this phone. Pair it again to see its rooms.');
       } else {
