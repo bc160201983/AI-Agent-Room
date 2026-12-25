@@ -1,7 +1,7 @@
-# AI Agent Room in Rust
+# The desktop app
 
-The desktop app as a native program. It draws its own window: there is no web page and no browser engine in it. It uses the
-same rooms, workstreams and settings as the Electron app, in the same folder, but the two can't have it open at the same time.
+AI Agent Room as a native program, written in Rust. It draws its own window: there is no web page and no browser engine in it. It uses the
+same rooms, workstreams and settings as the older Electron app, in the same folder, but the two can't have it open at the same time.
 The first time it opens that folder, it keeps a copy of what was there in `before-rust`.
 
 | Folder | What is in it |
@@ -18,7 +18,7 @@ cargo test --workspace
 cargo run -p agent-room-desktop -- --data C:\some\folder
 ```
 
-`--data` opens another folder than your own rooms. Without it, the app opens the ones of the Electron app.
+`--data` opens another folder than your own rooms. Without it, the app opens your own.
 
 On Windows, closing the window leaves the app running with an icon near the clock: agents go on, and phones and other PCs stay
 connected. Click the icon, or start the app again, to bring the window back. Right-click it to quit. **Settings → General →

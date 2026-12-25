@@ -1,10 +1,12 @@
 # AI Agent Room user guide
 
-An Electron and React desktop workspace for giving coding tasks to one agent or a team. For downloads and an overview, see the [README](../README.md).
+AI Agent Room gives coding tasks to one agent or a team, on your PC and from your phone. For downloads and an overview, see the [README](../README.md).
+
+This guide is about the native app, written in Rust. The older app, built with Electron, works the same way where it has the same feature. It doesn't have the Orchestrator switch in rooms, GitHub projects, usage by request, or most of what the phone app shows.
 
 ## Start the app
 
-Install the app from the [latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest), or run it from source. From source, use Node.js 22.12, 24 or 26 (or newer) with npm. From the project directory, run `npm ci` on a clean checkout, then `npm start`. The first start downloads Electron. For local development, use `npm run dev`. Restart the development command after changes to Electron code or worker scripts.
+Install the app from the [latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest), or run it from source: `cd rust`, then `cargo run --release -p agent-room-desktop`. See [Build from source](../README.md#build-from-source) for what you need.
 
 1. Open **Settings** and choose how to connect each agent. Installed CLIs use their own model and effort defaults on a fresh setup. You can select a model or type an ID. A green dot means configuration was detected. Use **Test** to check a connection. **Settings → Manage agents** shows whether each CLI is signed in, its plan limits and its models. See [Managing agents](#managing-agents).
 2. **Test** and **Fetch Live** use the current draft. **Cancel** discards it. A connection test can send a real request to your chosen provider. Save settings when ready.
@@ -151,8 +153,12 @@ In the Rust app, a message to Antigravity of more than about 150,000 characters 
 
 When a new version is out, the bell shows **AI Agent Room … is available**. Choosing it opens the About card. Nothing changes until you choose **Update**:
 
-- **Windows, Linux AppImage and .deb**: the update downloads in the background while you keep working. When it's ready, save your work and choose **Restart to update**. The app closes, installs the new version and opens again. The `.deb` asks for your password to install it. If a download fails, try again or choose **Open the download page**.
-- **macOS**: **Update** opens the release page to download the new version. A Mac app can replace itself only when it is signed with an Apple Developer ID, which this app isn't yet.
+- **Windows**: the update downloads in the background while you keep working. When it's ready, save your work and choose **Restart to update**. The app closes, installs the new version and opens again. If a download fails, try again or choose **Open the download page**.
+- **macOS and the Linux `.deb`**: **Update** opens the release page to download the new version. A Mac app can replace itself only when it is signed with an Apple Developer ID, which this app isn't yet.
+
+The older Electron app installs only newer versions of itself. On Linux it also updates its AppImage and `.deb`. To change to the native app, download it from the release page once.
+
+The phone app doesn't look for updates. Download the new `.apk` from the release page and open it. It keeps your paired PCs.
 
 ## Agent CLI updates
 
@@ -209,7 +215,7 @@ Issues are written by strangers, so the agents that sort, draft replies and writ
 
 ## Phone
 
-The Android app in `mobile/` controls this app from your phone, wherever you are, on as many PCs as you pair. The agents keep running on the PCs. On the phone you can:
+The Android app controls this app from your phone, wherever you are, on as many PCs as you pair. The agents keep running on the PCs. On the phone you can:
 
 - See all your PCs on one screen: the commands waiting for your OK first, then the rooms where agents work now on any PC, then each PC's other rooms.
 - See what each agent is doing, with the same plan, live line and timers as the PC.
@@ -228,7 +234,7 @@ The phone reaches each PC through [Tailscale](https://tailscale.com/). Install i
 
 1. On the PC, open **Settings → General**. Under **Phone and other PCs**, turn on **Let phones and other PCs connect**. The card shows the PC's Tailscale address and port, 47821 by default. If Tailscale isn't connected, the card says so and checks again every 30 seconds. Windows may ask whether to let the app through its firewall the first time. Allow it on private networks.
 2. Choose **Pair a phone or PC**. An 8-letter code appears. It works once, for 10 minutes, and 5 wrong tries end it.
-3. In the phone app, enter the address and the code. The first time, also name the phone.
+3. Install the phone app from the [latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest) (`…-android-arm64.apk`), and enter the address and the code. The first time, also name the phone.
 
 To follow another PC, do the same on that PC, then tap **Add a PC** on the phone. Each PC has its own connection, so one that is off doesn't affect the others: it shows as offline, and connects again by itself when it is back. Tap a PC to see all its rooms. The page also shows how much of the Claude and ChatGPT plans on that PC is used, and when they start again. The PC asks the installed programs for that, at most every 5 minutes, and no model gets a message. Its menu renames it on this phone, pairs it again, or removes it, which also takes the phone off that PC's list.
 
@@ -290,7 +296,9 @@ On first launch, valid legacy `rooms.json` data is imported into `rooms-v2` unde
 
 ## Verification
 
-Run `npm run check` to run both TypeScript checks, Vitest, the production build and the desktop checks. For a quick development pass run `npm test`. To test just the interface, build first and run `npm run test:desktop`. Add part names to run only those, as in `npx electron tests/desktop.cjs composer`. The parts are `core`, `approval`, `composer`, `changes`, `workstream`, `team`, `convert`, `attachments`, `agents`, `plan` and `phone`. The `team` part runs real Git on a temporary repository and never pushes. The `agents` part runs the app's account reader and session importer against fixed CLI output and synthetic sessions in a temporary folder. The `plan` part sends scripted plan updates through a real run and checks the Plan card live, after a reload, after **Stop** and in Council. The `phone` part turns on phone access in **Settings → General**, pairs a phone over local HTTP with the code shown, removes it and turns access off again.
+In `rust/`, run `cargo test --workspace` for the native app. The tests use stand-ins for the agents and for GitHub, and made-up rooms. They do not require provider accounts. In `mobile/`, run `flutter test` for the phone app.
+
+For the older Electron app, run `npm run check` to run both TypeScript checks, Vitest, the production build and the desktop checks. For a quick development pass run `npm test`. To test just the interface, build first and run `npm run test:desktop`. Add part names to run only those, as in `npx electron tests/desktop.cjs composer`. The parts are `core`, `approval`, `composer`, `changes`, `workstream`, `team`, `convert`, `attachments`, `agents`, `plan` and `phone`. The `team` part runs real Git on a temporary repository and never pushes. The `agents` part runs the app's account reader and session importer against fixed CLI output and synthetic sessions in a temporary folder. The `plan` part sends scripted plan updates through a real run and checks the Plan card live, after a reload, after **Stop** and in Council. The `phone` part turns on phone access in **Settings → General**, pairs a phone over local HTTP with the code shown, removes it and turns access off again.
 
 The desktop checks use a temporary Electron profile, simulated providers, the real preload and IPC handlers, a disposable project and a local echo command. They do not require provider accounts. Set `ROOM_SNAPSHOTS` to an existing output directory to save PNG previews during that run.
 

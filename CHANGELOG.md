@@ -2,23 +2,29 @@
 
 Each section below is also the notes for that version's GitHub release.
 
-## Unreleased
+## 2.0.0 — 2026-12-25
+
+AI Agent Room is now a native app, written in Rust. It draws its own window, with no browser engine inside, and opens the rooms, workstreams and settings you already have. The Android app is a download too, so your phone can follow and steer the agents on all your PCs.
+
+**Coming from 1.0.1?** Its **Update** button installs version 2.0.0 of the older app. Download the native app from the table at the end once, and quit the older app before you open it. After that, it updates itself on Windows when you choose **Update**.
 
 ### New
 
+- **The desktop app in Rust**, with the same look, for Windows, macOS and Linux. It keeps a copy of your data from before in the folder `before-rust`.
+- **The Orchestrator switch in rooms**: in Lead, Council or Pipeline, one agent plans the work, gives it to the others and checks the results. Tasks say how they were proven, another agent can review them, and a task that keeps failing goes to someone else.
+- **What the work costs**: **Costs** shows tokens, cache and cost by agent, model, task or single request, and says what is reported and what is estimated. Set limits for agents on a plan.
+- **Agents go on where they were**: Claude Code, Codex and Antigravity continue the same conversation with each step, after **Stop** and after a restart, so they don't read everything again. Long conversations are made shorter by themselves, and the work goes on.
 - **The phone app follows all your PCs**: pair it with each PC, and one screen shows them all, with the commands waiting for your OK first, then the work running on any PC, then each PC's rooms. A PC that is off doesn't affect the others. The phone keeps the PC it is already paired with, and the PCs need no update.
 - **New design for the phone app**: replies are formatted, with headings, lists, tables and code you can copy. One bar at the bottom holds the live work, commands waiting for your OK and your message.
 - **The phone app shows much more of a room.** **Side chat** asks the orchestrator while the work goes on. The **Board** has a column for each state, and a task opens with its result, evidence, time and tokens. **Overview** shows what each agent did, the changed files line by line, tokens, memory and setup. A PC's page shows how much of its Claude and ChatGPT plans is used. Side chat, overview and plan limits need the Rust app on that PC.
 - **Start work from the phone**: **New** on the first screen starts a workstream or a room on any of your PCs. Choose the project from the ones that PC's rooms used, or look through its folders, then the branch, the agents with their models and effort, how many work at once, and what they may do without asking. The room shows up on the PC without changing what is open there. This needs the Rust app on that PC.
 - **Delete a room in one step**, on the phone and in the Rust app: the bin at the top of a room on the phone, or **Room actions → Delete room** on the PC. Both ask first, and can archive the room instead.
-
 - **Your GitHub projects in the app**, on the PC (Rust app) and the phone. A page for each project has its issues, pull requests and releases. Read, search, answer, label and close issues, look through a pull request and merge it, and publish releases with notes and files. An agent can sort the open issues, or write a reply or release notes for you to check first. **Give it to agents** turns an issue into a workstream on its own branch, and the room's **GitHub** panel makes the pull request that closes it. Nothing is posted, merged or published until you choose it. It uses GitHub's own program, `gh`, so the app never sees your password.
 - **Connect any room to GitHub**: in the Rust app, choose **Connect to GitHub** beside the folder at the top of a room, or under **Workspace** in the sidebar. On the phone, it is in the room's **Overview**. Before, GitHub only showed up in rooms whose folder was a copy of a project.
 - **Create a GitHub repository from a room**, in the Rust app and on the phone, when its project has none yet: **Connect to GitHub → Create a new repository**, or **Overview → Create a new repository** on the phone. It starts on private, shows what goes there first, and keeps files that look like passwords on your PC.
 - **Drag the sidebar and the panel wider or narrower** in the Rust app. Double-click the edge for the usual width. The app remembers what you chose.
 - **The Rust app fits small windows**, down to 600 by 440. The sidebar and the panel make way for the room, forms and settings go into one column, and nothing overlaps or runs out of the window.
 - **The app in Rust keeps running when you close its window** (Windows): agents go on and your phone stays connected. An icon near the clock opens the window again or quits the app. You can turn this off in **Settings → General → Background**.
-
 - **A workstream can start read only** in the Rust app: agents read the project and write what they would change, but can't change files or run commands. Switch on **Read only** in the form, and allow changes later at the top of the workstream.
 
 ### Fixes
@@ -40,6 +46,20 @@ Each section below is also the notes for that version's GitHub release.
 - Pictures and files that agents name in a message open when you choose them, and agents can look at pictures in the project.
 - Ollama models no longer lose the start of a long task. ChatGPT by API works with an effort chosen while its model is an older one, such as `gpt-4.1`.
 - More files with passwords are kept from agents, such as `prod.env`. Saved API keys that can't be read are never overwritten.
+
+### Downloads
+
+| System | File |
+| --- | --- |
+| Windows 10 or 11, 64-bit | `AI-Agent-Room-Rust-2.0.0-windows-x64-setup.exe` |
+| macOS 12 or later, Apple silicon | `AI-Agent-Room-Rust-2.0.0-macos-arm64.dmg` |
+| macOS 12 or later, Intel | `AI-Agent-Room-Rust-2.0.0-macos-x64.dmg` |
+| Ubuntu 24.04, Debian 13 or later, 64-bit | `AI-Agent-Room-Rust-2.0.0-linux-x64.deb` |
+| Android 7 or later, 64-bit ARM | `AI-Agent-Room-2.0.0-android-arm64.apk` |
+
+The files without **Rust** in their names, apart from the Android app, are the older app built with Electron. It has only a part of what is new here.
+
+The files aren't signed with an Apple or Microsoft developer certificate, and the phone app isn't from Google Play, so your system warns you the first time. See [Opening it the first time](https://github.com/bc160201983/AI-Agent-Room#download) for what to do. The macOS and Linux apps were built and started once on GitHub, but have had little real use so far. Checksums are in `SHA256SUMS.txt` and `SHA256SUMS-rust.txt`.
 
 ## 1.0.1 — 2026-12-24
 

@@ -8,7 +8,7 @@ The phone reaches each PC through [Tailscale](https://tailscale.com/), and pairs
 
 1. Install Tailscale on the PC and on the phone, and sign in to both with the same account.
 2. On the PC, open AI Agent Room → **Settings → General**, turn on **Let phones and other PCs connect**, and choose **Pair a phone or PC**.
-3. Install the app on the phone, and enter the address and code the PC shows. The code works once, for 10 minutes.
+3. Download `AI-Agent-Room-<version>-android-arm64.apk` from the [latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest) on the phone and open it. Allow your browser to install apps when Android asks. It needs Android 7 or later. Then enter the address and code the PC shows. The code works once, for 10 minutes.
 
 For another PC, do the same there, then tap **Add a PC** on the phone. A phone paired before the app followed several PCs keeps its pairing.
 
@@ -28,7 +28,7 @@ flutter pub get
 flutter build apk --release
 ```
 
-The APK is written to `build/app/outputs/flutter-apk/app-release.apk`. Install it on the phone and allow installs from that source when Android asks. Release builds are signed with the debug key of the computer that built them, so later versions must be built on the same computer to install over the first one.
+The download is built with `--target-platform android-arm64 --split-per-abi`. The APK is written to `build/app/outputs/flutter-apk/app-release.apk`. Install it on the phone and allow installs from that source when Android asks. Release builds are signed with the debug key of the computer that built them, so later versions must be built on the same computer to install over the first one. The same goes for the download: your own build can't replace it, and you have to remove one before you install the other.
 
 ## Tests
 
