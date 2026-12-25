@@ -526,9 +526,12 @@ impl Engine {
         deleted
     }
 
-    /// Deletes an archived room, and with it how its agents could go on. The agents' programs keep their own copies.
+    /// Deletes an archived room, and with it its pictures and how its agents could go on. The agents' programs keep their
+    /// own copies.
     pub fn purge(&self, room_id: &str) -> Outcome<()> {
+        let sets = self.store.rooms.list(true).ok().and_then(|list| list.rooms.iter().find(|room| room.id == room_id).map(attachments::image_sets)).unwrap_or_default();
         self.store.rooms.purge(room_id)?;
+        attachments::forget_images(&self.store, room_id, sets);
         self.conversations.forget(&format!("{room_id}/"));
         Ok(())
     }

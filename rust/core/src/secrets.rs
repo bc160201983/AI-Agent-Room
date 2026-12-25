@@ -83,11 +83,6 @@ impl Store {
         self.vault.0.get_or_init(|| self.system_key()).as_ref()
     }
 
-    /// Whether what is saved here can be locked.
-    pub fn locks_secrets(&self) -> bool {
-        self.key().is_some()
-    }
-
     #[cfg(windows)]
     fn system_key(&self) -> Option<Key> {
         const FILE: &str = "Local State";

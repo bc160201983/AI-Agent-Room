@@ -332,6 +332,19 @@ pub fn replace_text(file: &str, content: &str, old: &str, new: &str, everywhere:
     Ok(result + &content[copied..])
 }
 
+/// A whole new text for a file that has one keeps its line endings and the mark some programs need at its start. Agents
+/// write neither, and every line would count as changed.
+fn like(before: &str, new: &str) -> String {
+    const MARK: char = '\u{feff}';
+    // Only the line endings differ, so changing them is the point.
+    if before.trim_start_matches(MARK).replace("\r\n", "\n") == new {
+        return new.to_owned();
+    }
+    let wide = before.matches("\r\n").count() * 2 > before.matches('\n').count();
+    let text = if wide && !new.contains("\r\n") { new.replace('\n', "\r\n") } else { new.to_owned() };
+    if before.starts_with(MARK) && !text.starts_with(MARK) { format!("{MARK}{text}") } else { text }
+}
+
 /// Turns a tool call into a change to review. Changes this answer already has waiting are the starting point, because
 /// the file on disk doesn't include them yet. The second part says that it continues one of those.
 pub fn prepare(root: &str, call: &ToolCall, by: &ProviderId, room: &str, fallback: &str, waiting: &[DiffProposal]) -> Outcome<(DiffProposal, bool)> {
@@ -372,7 +385,7 @@ pub fn prepare(root: &str, call: &ToolCall, by: &ProviderId, room: &str, fallbac
     let moved_to = draft.and_then(|d| d.new_path.clone());
     if call.name == "propose_file_edit" {
         let Some(content) = given("new_content") else { return fail("Missing the complete file content.") };
-        return save(Some(content.into()), moved_to, start);
+        return save(Some(base.as_deref().map_or_else(|| content.to_owned(), |before| like(before, content))), moved_to, start);
     }
     let Some(text) = &base else {
         return fail(if draft.is_some() {
@@ -409,11 +422,6 @@ pub fn prepare(root: &str, call: &ToolCall, by: &ProviderId, room: &str, fallbac
     }
 }
 
-/// Whether a path an agent named is one the project has.
-pub fn known_file(root: &str, file: &str) -> bool {
-    project_path(root, file).is_ok_and(|p| p.is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +434,17 @@ mod tests {
         }
         let root = dir.path().display().to_string();
         (dir, root)
+    }
+
+    #[test]
+    fn a_new_text_keeps_the_line_endings_of_its_file() {
+        let (_dir, root) = project(&[("a.ps1", "\u{feff}one\r\ntwo\r\n"), ("b.txt", "one\ntwo\n")]);
+        let written = |path: &str, text: &str| prepare(&root, &call("propose_file_edit", json!({ "path": path, "new_content": text })), &ProviderId::Claude, "r", "x", &[]);
+        assert_eq!(written("a.ps1", "one\n2\n").unwrap().0.new_content.unwrap(), "\u{feff}one\r\n2\r\n");
+        // An agent can still change the endings themselves.
+        assert_eq!(written("a.ps1", "one\ntwo\n").unwrap().0.new_content.unwrap(), "one\ntwo\n");
+        assert_eq!(written("b.txt", "one\n2\n").unwrap().0.new_content.unwrap(), "one\n2\n");
+        assert_eq!(written("new.txt", "one\n").unwrap().0.new_content.unwrap(), "one\n");
     }
 
     fn call(name: &str, args: serde_json::Value) -> ToolCall {

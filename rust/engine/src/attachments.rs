@@ -4,7 +4,7 @@ use crate::files::{is_private, project_path, relative_path};
 use crate::trouble::{Outcome, fail};
 use agent_room_agents::Image;
 use agent_room_core::context::js_start;
-use agent_room_core::model::{MessageRole, RoomMessage};
+use agent_room_core::model::{MessageRole, Room, RoomMessage};
 use agent_room_core::store::Store;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -157,15 +157,41 @@ pub fn save_images(store: &Store, files: &[Attachment]) -> Outcome<Option<String
     Ok(Some(id))
 }
 
+/// The sets of pictures in a room's messages.
+pub fn image_sets(room: &Room) -> BTreeSet<String> {
+    room.messages.iter().filter_map(|m| m.image_set.clone()).collect()
+}
+
+/// Deletes pictures of a room that is gone for good. A copy of a room shares its pictures, so what another room still has
+/// stays, and so does everything when a room can't be read to tell.
+pub fn forget_images(store: &Store, room_id: &str, sets: BTreeSet<String>) {
+    let all = store.folder().join("attachments");
+    let _ = fs::remove_dir_all(all.join("opened").join(short_hash(room_id.as_bytes())));
+    let mut left: BTreeSet<String> = sets.into_iter().filter(|id| id.len() == 36 && Uuid::parse_str(id).is_ok()).collect();
+    for archived in [false, true] {
+        match store.rooms.list(archived) {
+            Ok(list) if list.damaged + list.unsupported == 0 => list.rooms.iter().flat_map(image_sets).for_each(|id| { left.remove(&id); }),
+            _ => return,
+        }
+    }
+    for id in left {
+        let _ = fs::remove_dir_all(all.join(id));
+    }
+}
+
+/// A name for something, that says nothing about what it is.
+fn short_hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// A copy of a picture an agent opened. A command-line agent needs the picture's folder, and this one holds only what
 /// was opened in the same room, never the user's other files.
 pub(crate) fn keep_opened(store: &Store, room_id: &str, bytes: &[u8], mime: &str) -> Outcome<Image> {
     const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-    let name = |bytes: &[u8]| Sha256::digest(bytes).iter().take(16).map(|byte| format!("{byte:02x}")).collect::<String>();
     let all = store.folder().join("attachments").join("opened");
-    let folder = all.join(name(room_id.as_bytes()));
+    let folder = all.join(short_hash(room_id.as_bytes()));
     fs::create_dir_all(&folder)?;
-    let path = folder.join(format!("{}.{}", name(bytes), mime.trim_start_matches("image/")));
+    let path = folder.join(format!("{}.{}", short_hash(bytes), mime.trim_start_matches("image/")));
     // Written again, a copy counts as new.
     fs::write(&path, bytes)?;
     // Copies are only needed while agents work, so old ones go.
@@ -225,6 +251,34 @@ mod tests {
     use serde_json::json;
 
     const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 1, 2];
+
+    #[test]
+    fn pictures_go_with_the_last_room_that_has_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Access::ReadWrite);
+        let picture = |name: &str| Attachment { name: name.into(), size: PNG.len() as u64, content: Content::Image { data: STANDARD.encode(PNG), mime: "image/png".into() } };
+        let sets = [(); 2].map(|()| save_images(&store, &[picture("a.png")]).unwrap().unwrap());
+        let there = |set: &str| dir.path().join("attachments").join(set).exists();
+        let with = |name: &str, sets: &[&String]| {
+            let id = store.create_room(name, None, false).unwrap().id.clone();
+            let say = |set: &&String| RoomMessage { id: (*set).clone(), image_set: Some((*set).clone()), ..Default::default() };
+            store.change(&id, |room| -> Outcome<()> { room.messages.extend(sets.iter().map(say)); Ok(()) }).unwrap();
+            id
+        };
+        let (first, second) = (with("First", &[&sets[0], &sets[1]]), with("Second", &[&sets[1]]));
+        keep_opened(&store, &first, PNG, "image/png").unwrap();
+        let of = |id: &str| image_sets(&store.room(id).unwrap().unwrap());
+        let gone = |id: &str| { let had = of(id); store.remove(id).unwrap(); store.rooms.purge(id).unwrap(); forget_images(&store, id, had); };
+        gone(&first);
+        assert_eq!((there(&sets[0]), there(&sets[1])), (false, true), "the other room still shows the second one");
+        assert_eq!(fs::read_dir(dir.path().join("attachments/opened")).unwrap().count(), 0);
+        gone(&second);
+        assert!(!there(&sets[1]));
+        // A name that isn't one of ours never leaves the folder.
+        fs::create_dir(dir.path().join("mine")).unwrap();
+        forget_images(&store, "x", BTreeSet::from(["../mine".to_owned(), String::new()]));
+        assert!(dir.path().join("mine").exists() && dir.path().join("attachments").exists());
+    }
 
     #[test]
     fn reads_checks_and_keeps_files() {

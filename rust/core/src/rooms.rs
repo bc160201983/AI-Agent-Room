@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -53,12 +53,18 @@ pub fn now_ms() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |t| t.as_millis() as f64)
 }
 
-/// Writes a whole new file and then swaps it in, so a crash never leaves half a file.
+/// Writes a whole new file and then swaps it in, so a crash never leaves half a file. It is on the disk before it takes
+/// the old one's place. Otherwise a power cut could leave a room and its backup empty, as both are written moments apart.
 pub(crate) fn write_atomic(target: &Path, text: &str) -> Result<()> {
     let mut name = target.file_name().unwrap_or_default().to_owned();
     name.push(format!(".{}.tmp", Uuid::new_v4()));
     let tmp = target.with_file_name(name);
-    let written = fs::write(&tmp, text).and_then(|()| swap_in(&tmp, target));
+    let write = || {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    };
+    let written = write().and_then(|()| swap_in(&tmp, target));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }

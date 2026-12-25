@@ -202,7 +202,21 @@ impl Store {
             return message("This version only shows your settings. It doesn’t change them yet.");
         }
         fs::create_dir_all(&self.base)?;
+        self.keep_unreadable(name)?;
         write_atomic(&self.base.join(name), &serde_json::to_string_pretty(value)?)
+    }
+
+    /// A damaged file counts as an empty one, so this version works on with the defaults. What was in it is kept beside it,
+    /// because a person may still get something out of it.
+    fn keep_unreadable(&self, name: &str) -> Result<()> {
+        let file = self.base.join(name);
+        let Ok(bytes) = fs::read(&file) else { return Ok(()) };
+        let empty = bytes.iter().all(|byte| *byte == 0 || byte.is_ascii_whitespace());
+        let kept = self.base.join(format!("{name}.damaged"));
+        if !empty && !kept.exists() && std::str::from_utf8(&bytes).ok().and_then(|text| json::parse::<Map<String, Value>>(text).ok()).is_none() {
+            fs::copy(&file, &kept)?;
+        }
+        Ok(())
     }
 
     /// The saved settings over the defaults. A saved value this version can't use falls back to its default alone.
@@ -361,6 +375,22 @@ mod tests {
         assert!(!cfg!(windows) || store.in_use());
         drop(mine);
         assert!(!store.in_use() && store.claim().is_ok());
+    }
+
+    #[test]
+    fn keeps_a_damaged_file_before_it_is_written_again() {
+        let (dir, store) = store(&[]);
+        let file = |name: &str| dir.path().join(name);
+        fs::write(file("costs.json"), "{\"limit\": 5, \"ha").unwrap();
+        fs::write(file("queues.json"), [0; 40]).unwrap();
+        for name in ["costs.json", "queues.json", "new.json"] {
+            store.write_json(name, &json!({ "a": 1 })).unwrap();
+            store.write_json(name, &json!({ "a": 2 })).unwrap();
+        }
+        assert_eq!(fs::read_to_string(file("costs.json.damaged")).unwrap(), "{\"limit\": 5, \"ha");
+        assert_eq!(store.read_object("costs.json")["a"], 2);
+        // There is nothing to keep of zeros, or of a file that was fine.
+        assert!(!file("queues.json.damaged").exists() && !file("new.json.damaged").exists());
     }
 
     #[test]
