@@ -52,7 +52,8 @@ impl Selectable for Trigger {
 
 impl RenderOnce for Trigger {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.body.when(self.open, |this| this.bg(c(EDGE)))
+        // While its menu is open, nothing about the button itself should cover the menu.
+        self.body.when(self.open, |this| this.relative().bg(c(EDGE)).child(div().absolute().inset_0().occlude()))
     }
 }
 
@@ -130,7 +131,7 @@ impl Item {
         if self.blocked {
             return row.opacity(0.45);
         }
-        row.tab_index(0).cursor_pointer().hover(|s| s.bg(c(EDGE))).on_click(cx.listener(move |this, _, window, cx| {
+        row.tab_index(0).focus_visible(|s| s.bg(c(EDGE))).cursor_pointer().hover(|s| s.bg(c(EDGE))).on_click(cx.listener(move |this, _, window, cx| {
             this.menu = None;
             choose(this, window, cx);
             cx.notify();
@@ -157,8 +158,8 @@ pub fn sheet(width: f32) -> Stateful<Div> {
 }
 
 /// A rounded button in the message box: an icon, a word and sometimes more.
-pub fn chip(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).flex().items_center().gap(px(8.)).min_w_0().h(px(32.)).px(px(9.)).rounded(px(8.)).text_size(px(14.)).cursor_pointer().hover(|s| s.bg(c(0x27272c)))
+pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    pressable(id, label).flex().items_center().gap(px(8.)).min_w_0().h(px(32.)).px(px(9.)).rounded(px(8.)).text_size(px(14.)).cursor_pointer().hover(|s| s.bg(c(0x27272c)))
 }
 
 /// The shape of a button, before it has its colours.
@@ -180,7 +181,7 @@ pub fn plain(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statef
 
 /// An ordinary button with an edge, or the one white button in view.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
-    plain(id, label).map(|this| if primary { this.border_color(c(PAPER)).bg(c(PAPER)).text_color(c(INK)).hover(|s| s.bg(c(0xffffff))) } else { this.border_color(c(EDGE_STRONG)).text_color(c(TEXT)).hover(|s| s.bg(c(HOVER)).border_color(c(0x46464e))) })
+    plain(id, label).map(|this| if primary { this.border_color(c(PAPER)).bg(c(PAPER)).text_color(c(INK)).focus_visible(outer_ring).hover(|s| s.bg(c(0xffffff))) } else { this.border_color(c(EDGE_STRONG)).text_color(c(TEXT)).hover(|s| s.bg(c(HOVER)).border_color(c(0x46464e))) })
 }
 
 /// The same button, smaller, for cards and lists.
@@ -210,6 +211,25 @@ pub fn tick(on: bool, round: bool) -> Div {
         .when(on && round, |this| this.child(div().size(px(7.)).rounded_full().bg(c(PAPER))))
 }
 
+/// The arrow keys go through the rows of a menu.
+fn arrows(menu: &FocusHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let on = match event.keystroke.key.as_str() {
+        "down" => true,
+        "up" => false,
+        _ => return,
+    };
+    if event.keystroke.modifiers.modified() {
+        return;
+    }
+    let step = |on: bool, window: &mut Window, cx: &mut App| if on { window.focus_next(cx) } else { window.focus_prev(cx) };
+    step(on, window, cx);
+    // After the last row comes what is behind the menu, where the keys must not go.
+    if !menu.contains_focused(window, cx) {
+        step(!on, window, cx);
+    }
+    cx.stop_propagation();
+}
+
 impl RoomWindow {
     /// Opens a menu, or closes the open one.
     pub fn show_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
@@ -231,10 +251,15 @@ impl RoomWindow {
             .offset(px(8.))
             .appearance(false)
             .open(open)
-            .trigger(Trigger { body: trigger, open: false })
+            .trigger(Trigger { body: trigger.tab_index(0).focus_visible(ring).aria_expanded(open), open: false })
             .on_open_change(move |open, _, cx| {
                 owner.update(cx, |this, cx| this.show_menu(open.then(|| which.clone()), cx)).ok();
             })
-            .content(move |_, window, cx| view.update(cx, |this, cx| rows(this, window, cx)).unwrap_or_else(|_| div().into_any_element()))
+            .content(move |state, window, cx| {
+                let menu = state.focus_handle(cx);
+                let rows = view.update(cx, |this, cx| rows(this, window, cx)).unwrap_or_else(|_| div().into_any_element());
+                // The menu has the focus when it opens, so the keys have to arrive here.
+                div().track_focus(&menu.clone()).on_key_down(move |event, window, cx| arrows(&menu, event, window, cx)).child(rows)
+            })
     }
 }

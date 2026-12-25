@@ -333,7 +333,7 @@ impl RoomWindow {
             .child("Build or test command")
             .when(blocked, |this| this.child(faint("Open a project that agents can change to run commands.").text_color(c(ASKS))))
             .child(div().flex().items_center().gap(px(7.)).child(div().flex_1().min_w_0().child(well(Input::new(&self.fields.command.state).aria_label("Build or test command").font_family(mono(cx))).h(px(33.)))).child(run))
-            .child(if blocked { toggle } else { toggle.tab_index(0).cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.change_settings(window, cx, |settings| settings.auto_run_test_after_build ^= true))) })
+            .child(if blocked { toggle } else { toggle.tab_index(0).focus_visible(ring).cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.change_settings(window, cx, |settings| settings.auto_run_test_after_build ^= true))) })
             .child(faint(if self.settings.auto_escalate_terminal { "Repeated failures bring in the War Room. Change this in Settings." } else { "Repeated failures do not bring in the War Room. Change this in Settings." }))
             .child(
                 div().id("terminal-log").flex_1().min_h(px(160.)).px(px(13.)).py(px(11.)).rounded(px(8.)).bg(c(WELL)).overflow_y_scroll().track_scroll(&self.fields.log).font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).line_height(px(20.)).text_color(c(SOFT))

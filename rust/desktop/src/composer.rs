@@ -33,7 +33,7 @@ pub struct Draft {
 }
 
 impl Draft {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.files.is_empty()
     }
 }
@@ -47,7 +47,7 @@ pub struct Writing {
     pub remote_hint: SharedString,
     /// A fact the user wants remembered for the project.
     pub note: Entity<InputState>,
-    side_drafts: HashMap<String, String>,
+    pub side_drafts: HashMap<String, String>,
     /// What was typed for rooms on other PCs, by the name this window knows them by.
     pub away_drafts: HashMap<String, String>,
     hints: (SharedString, SharedString),
@@ -55,6 +55,8 @@ pub struct Writing {
     pictures: HashMap<(String, u64), Arc<Image>>,
     /// Files that are still being read.
     reading: usize,
+    /// How many pictures were pasted into the message that is being written.
+    pasted: usize,
     /// How many lines the message box shows at most.
     lines: usize,
     /// Suggestions show while typing, until one is chosen or Escape is pressed.
@@ -86,6 +88,7 @@ impl Writing {
                 this.writing.suggesting = true;
                 this.writing.chosen = 0;
                 this.look_for_files(window, cx);
+                this.typed(cx);
                 cx.notify();
             }
             InputEvent::Focus | InputEvent::Blur => cx.notify(),
@@ -94,14 +97,21 @@ impl Writing {
         .detach();
         cx.subscribe_in(&side, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { shift: false, .. } => this.submit_side(window, cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                this.typed(cx);
+                cx.notify();
+            }
             _ => {}
         })
         .detach();
         let remote = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 15).submit_on_enter(true));
         cx.subscribe_in(&remote, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { shift: false, .. } => this.send_there(window, cx),
-            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            InputEvent::Change => {
+                this.typed(cx);
+                cx.notify();
+            }
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
             _ => {}
         })
         .detach();
@@ -126,6 +136,7 @@ impl Writing {
             hints: Default::default(),
             pictures: HashMap::new(),
             reading: 0,
+            pasted: 0,
             suggesting: false,
             chosen: 0,
             lines: 15,
@@ -235,6 +246,21 @@ pub fn has_agy(settings: &AppSettings) -> bool {
     uses_agy(settings.providers.get(&ProviderId::Gemini).and_then(|cfg| cfg.cli_path.as_deref()))
 }
 
+/// Two texts in one box, with a line between them.
+fn joined(first: &str, then: &str) -> String {
+    [first, then].into_iter().filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The number in the name of a pasted picture.
+fn pasted_number(name: &str) -> Option<usize> {
+    name.strip_prefix("Pasted picture ")?.split('.').next()?.parse().ok()
+}
+
+/// What was typed, without the words that a playbook put before it.
+pub fn without_playbook(text: &str) -> &str {
+    PLAYBOOKS.iter().find_map(|book| text.strip_prefix(book.prompt)).unwrap_or(text)
+}
+
 /// The agent a message starts with, as in "@gemini look at this". It leads that message.
 fn mentioned(text: &str, agents: &[&ProviderConfig]) -> Option<ProviderId> {
     let name = text.trim_start().strip_prefix('@')?;
@@ -289,15 +315,32 @@ impl RoomWindow {
         (self.writing.suggesting, self.writing.recalled, self.writing.found, self.writing.looking) = (false, None, None, None);
     }
 
-    /// A message that could not be sent goes back into the box, unless something else is written there by now.
+    /// A message that could not be sent goes back into the box, before what is written there by now.
     pub fn give_back(&mut self, room: &str, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.room().id == room {
-            if self.prompt_text(cx).trim().is_empty() && self.files().is_empty() {
-                self.write(&draft.text, None, window, cx);
-                *self.files() = draft.files;
-            }
-        } else if self.drafts.get(room).is_none_or(Draft::is_empty) {
-            self.drafts.insert(room.to_owned(), draft);
+        let here = self.room().id == room;
+        if here {
+            self.put_away_draft(cx);
+        }
+        let now = self.drafts.entry(room.to_owned()).or_default();
+        now.text = joined(&draft.text, &now.text);
+        now.files.retain(|file| draft.files.iter().all(|before| before.name != file.name));
+        now.files.splice(0..0, draft.files);
+        if here {
+            let text = now.text.clone();
+            self.write(&text, None, window, cx);
+        }
+        self.typed(cx);
+    }
+
+    /// The same for a question to the side chat.
+    pub fn give_back_question(&mut self, room: &str, question: String, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.room().id == room;
+        let now = if here { self.writing.side.read(cx).value().to_string() } else { self.writing.side_drafts.remove(room).unwrap_or_default() };
+        let text = joined(&question, &now);
+        if here {
+            self.writing.side.update(cx, |state, cx| state.set_value(text, window, cx));
+        } else {
+            self.writing.side_drafts.insert(room.to_owned(), text);
         }
     }
 
@@ -348,6 +391,10 @@ impl RoomWindow {
         let text = self.writing.side.read(cx).value().trim().to_owned();
         if text.is_empty() || self.live.answering.contains(&self.room().id) {
             return;
+        }
+        // The question stays in the box until it can be asked.
+        if self.connected().is_empty() {
+            return self.tell(self.no_agents().into(), cx);
         }
         self.writing.side.update(cx, |state, cx| state.set_value("", window, cx));
         self.ask_side(text, window, cx);
@@ -408,16 +455,24 @@ impl RoomWindow {
         cx.notify();
     }
 
+    /// A number no other pasted picture of this message has. A file with the same name would take its place.
+    fn next_pasted(&mut self) -> usize {
+        let reading = self.writing.reading > 0;
+        let highest = self.files().iter().filter_map(|file| pasted_number(&file.name)).max().unwrap_or(0);
+        self.writing.pasted = highest.max(if reading { self.writing.pasted } else { 0 }) + 1;
+        self.writing.pasted
+    }
+
     /// Takes pictures and files from the clipboard. Text is left to the box itself.
     fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut taken = false;
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::Image(image) => {
-                    let (bytes, taken_before) = (image.bytes().to_vec(), self.files().iter().filter(|f| f.name.starts_with("Pasted picture")).count());
+                    let (bytes, number) = (image.bytes().to_vec(), self.next_pasted());
                     self.add_files(window, cx, move || {
                         let kind = if bytes.starts_with(&[255, 216]) { "jpg" } else if bytes.starts_with(b"RIFF") { "webp" } else { "png" };
-                        vec![attachments::from_bytes(format!("Pasted picture {}.{kind}", taken_before + 1), bytes).map_err(|error| error.to_string())]
+                        vec![attachments::from_bytes(format!("Pasted picture {number}.{kind}"), bytes).map_err(|error| error.to_string())]
                     });
                     taken = true;
                 }
@@ -829,8 +884,7 @@ impl RoomWindow {
     /// Puts a waiting message back in the box so it can be changed.
     fn edit_waiting(&mut self, room: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.drop_waiting(room, id, cx) else { return };
-        let written = self.prompt_text(cx);
-        let text = [item.text, written].into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+        let text = joined(&item.text, &self.prompt_text(cx));
         self.files().splice(0..0, item.files);
         self.write(&text, None, window, cx);
         self.writing.suggesting = false;
@@ -1180,7 +1234,7 @@ impl RoomWindow {
         // An ordinary room has a switch for its orchestrator. A workstream always has one.
         let on = room.workstream.is_some();
         let orchestrator = (!room.is_workstream()).then(|| {
-            let look = chip("orchestrator").role(Role::Switch).aria_label("Orchestrator").tab_index(0).flex_none().child(icon(glyph::WORKFLOW, 15.0, if on { TEXT } else { MUTED })).when(!narrow, |this| this.child(div().text_color(c(if on { TEXT } else { MUTED })).child("Orchestrator"))).child(switch(on, false));
+            let look = chip("orchestrator", "Orchestrator").role(Role::Switch).flex_none().child(icon(glyph::WORKFLOW, 15.0, if on { TEXT } else { MUTED })).when(!narrow, |this| this.child(div().text_color(c(if on { TEXT } else { MUTED })).child("Orchestrator"))).child(switch(on, false));
             if busy {
                 look.opacity(0.45).cursor_default().tooltip(tip(BUSY))
             } else {
@@ -1199,19 +1253,19 @@ impl RoomWindow {
                 _ => glyph::SPARKLES,
             };
             let name = crate::rules::mode_name(mode);
-            let trigger = chip("task-mode").child(icon(glyph, 15.0, MUTED)).map(|this| if self.fits.main < 540.0 { this.tooltip(tip(name)) } else { this.child(name) }).child(arrow());
+            let trigger = chip("task-mode", name).child(icon(glyph, 15.0, MUTED)).map(|this| if self.fits.main < 540.0 { this.tooltip(tip(name)) } else { this.child(name) }).child(arrow());
             self.menu(Menu::Mode, Anchor::BottomLeft, trigger, Self::task_mode_rows, cx)
         });
         let mode = match &room.workstream {
             Some(stream) => {
                 let level = stream.autonomy.clone();
                 let name = autonomy_title(&level);
-                let trigger = chip("autonomy").child(icon(autonomy_glyph(&level), 15.0, MUTED)).map(|this| if self.fits.main < 640.0 { this.tooltip(tip(name)) } else { this.child(name) }).child(arrow());
+                let trigger = chip("autonomy", name).child(icon(autonomy_glyph(&level), 15.0, MUTED)).map(|this| if self.fits.main < 640.0 { this.tooltip(tip(name)) } else { this.child(name) }).child(arrow());
                 self.menu(Menu::Autonomy, Anchor::BottomLeft, trigger, move |_, _, cx| autonomy_rows(&level, Self::set_autonomy, cx), cx).into_any_element()
             }
             None => {
                 let mode = MODES.iter().find(|m| m.id == room.mode).unwrap_or(&MODES[0]);
-                let trigger = chip("mode").child(icon(mode.glyph, 15.0, MUTED)).child(mode.title).child(arrow());
+                let trigger = chip("mode", mode.title).child(icon(mode.glyph, 15.0, MUTED)).child(mode.title).child(arrow());
                 if busy { trigger.opacity(0.45).cursor_default().tooltip(tip(BUSY)).into_any_element() } else { self.menu(Menu::Mode, Anchor::BottomLeft, trigger, Self::mode_rows, cx).into_any_element() }
             }
         };
@@ -1232,7 +1286,7 @@ impl RoomWindow {
             .child(div().flex_1())
             .children(self.agent_button(room, text, busy, cx))
             .when(health.active > 0, |this| {
-                let trigger = div().id("context-ring").size(px(32.)).flex_none().flex().items_center().justify_center().rounded(px(7.)).cursor_pointer().hover(|s| s.bg(c(HOVER))).tooltip(tip(format!("{percent}% of context used"))).child(context_ring(percent));
+                let trigger = pressable("context-ring", format!("{percent}% of context used")).size(px(32.)).flex_none().flex().items_center().justify_center().rounded(px(7.)).cursor_pointer().hover(|s| s.bg(c(HOVER))).tooltip(tip(format!("{percent}% of context used"))).child(context_ring(percent));
                 this.child(self.menu(Menu::Context, Anchor::BottomRight, trigger, Self::context_rows, cx))
             })
             .when(busy && can_send, |this| this.child(send("queue-send", "Queue message").bg(c(0x2f2f35)).hover(|s| s.bg(c(0x3a3a41))).tooltip(tip("Send when the agents finish · Enter")).child(icon(glyph::LIST_PLUS, 19.0, TEXT)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
@@ -1296,7 +1350,7 @@ impl RoomWindow {
             sheet = sheet.child(rule()).child(title("Playbooks")).children(PLAYBOOKS.iter().enumerate().map(|(at, book)| {
                 Item::new(("add-playbook", at), book.name).glyph(glyph::SPARKLES).hint(book.description).blocked(busy).on(cx, move |this, window, cx| {
                     let text = this.prompt_text(cx);
-                    this.start_playbook(at, &text, window, cx);
+                    this.start_playbook(at, without_playbook(&text), window, cx);
                 })
             }));
         }
@@ -1324,10 +1378,7 @@ impl RoomWindow {
         if let Some(stream) = &room.workstream {
             let effort = effort_name(&stream.orchestrator, Some(&self.settings), has_agy(&self.settings));
             return Some(
-                chip("stream-setup")
-                    .role(Role::Button)
-                    .aria_label("Change the goal, models or autonomy")
-                    .tab_index(0)
+                chip("stream-setup", "Change the goal, models or autonomy")
                     .max_w(px(330.))
                     .tooltip(tip("Change the goal, models or autonomy"))
                     .child(mark(&stream.orchestrator.provider_id, 16.0))
@@ -1341,11 +1392,11 @@ impl RoomWindow {
         let routing = self.routing(room, text)?;
         let arrow = icon(glyph::CHEVRON_DOWN, 13.0, FAINT);
         let trigger = if room.mode == CollaborationMode::Pipeline {
-            chip("agent").child(icon(glyph::GIT_BRANCH, 15.0, MUTED)).child(div().min_w_0().truncate().child(self.stages().iter().map(|(_, id)| short_label(id)).collect::<Vec<_>>().join(" → ")))
+            chip("agent", "The agents of each stage").child(icon(glyph::GIT_BRANCH, 15.0, MUTED)).child(div().min_w_0().truncate().child(self.stages().iter().map(|(_, id)| short_label(id)).collect::<Vec<_>>().join(" → ")))
         } else {
             let effort = self.effort(team, &routing);
             let label = if room.mode == CollaborationMode::Council { format!("Judge, {}", short_label(&routing)) } else { short_label(&routing).to_owned() };
-            chip("agent").child(mark(&routing, 16.0)).child(div().min_w_0().truncate().child(label)).when(effort != ReasoningEffort::Default, |this| this.child(quiet(effort_label(&effort).1.to_owned())))
+            chip("agent", label.clone()).child(mark(&routing, 16.0)).child(div().min_w_0().truncate().child(label)).when(effort != ReasoningEffort::Default, |this| this.child(quiet(effort_label(&effort).1.to_owned())))
         }
         .max_w(px(330.))
         .child(arrow);
@@ -1457,7 +1508,7 @@ impl RoomWindow {
                 this.child(
                     scope("auto-commands", glyph::SHIELD_OFF, ASK, "Commands run without asking · Ask again")
                         .role(Role::Button)
-                        .tab_index(0)
+                        .tab_index(0).focus_visible(ring)
                         .cursor_pointer()
                         .tooltip(tip("Agents in this room run every command without asking. Choose to ask before each command again."))
                         .on_click(cx.listener(|this, _, window, cx| this.patch(window, cx, |room| room.auto_commands = Some(false)))),
@@ -1471,6 +1522,14 @@ impl RoomWindow {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn keeps_what_is_typed() {
+        assert_eq!([joined("one", "two"), joined("one", " "), joined("", "two")], ["one\n\ntwo", "one", "two"]);
+        assert_eq!(["Pasted picture 12.png", "Pasted picture x.png", "a.png"].map(pasted_number), [Some(12), None, None]);
+        let text = format!("{}why", PLAYBOOKS[1].prompt);
+        assert_eq!([without_playbook(&text), without_playbook("why")], ["why", "why"]);
+    }
 
     #[test]
     fn knows_who_a_message_names() {

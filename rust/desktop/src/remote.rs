@@ -93,6 +93,11 @@ impl RoomWindow {
         self.remote.as_ref().and_then(|remote| remote.shown.clone()).unwrap_or_else(|| self.room())
     }
 
+    /// A room of another PC was chosen, but isn't here yet.
+    pub fn opens_elsewhere(&self) -> bool {
+        self.remote.as_ref().is_some_and(Remote::opening)
+    }
+
     /// The name of the other PC whose room is open.
     pub fn away(&self) -> Option<String> {
         self.remote.as_ref().map(|remote| self.other(&remote.pc).map_or_else(|| "the other PC".into(), |pc| pc.name.clone()))
@@ -124,10 +129,11 @@ impl RoomWindow {
         if self.remote.as_ref().is_some_and(|remote| remote.is(pc, room)) {
             return self.focus_prompt(window, cx);
         }
+        self.renamed(true, window, cx);
         self.keep_fields(window, cx);
         self.put_away_remote(cx);
         self.close_remote();
-        (self.find, self.selection, self.picture, self.menu, self.browse.renaming) = (None, None, None, None, None);
+        (self.find, self.selection, self.picture, self.menu) = (None, None, None, None);
         self.forget_drawn();
         self.remote = Some(Remote { pc: pc.into(), room: room.into(), shown: None, earlier: 0, problem: None, sending: false, asked: 0, seen: 0, planned: false });
         let hint = self.other(pc).and_then(|other| Some(format!("Message {} on {}", other.rooms.iter().find(|r| r.id == room)?.name, other.name))).unwrap_or_default();
@@ -257,12 +263,14 @@ impl RoomWindow {
         let Some(remote) = &self.remote else { return };
         let (pc, room, of) = (remote.pc.clone(), remote.room.clone(), remote.key());
         self.with_pcs(window, cx, move |pcs| job(pcs, &pc, &room), move |this, done, window, cx| {
-            let Some(remote) = this.remote.as_mut().filter(|remote| remote.key() == of) else { return };
-            match done {
-                Ok(()) => this.ask_remote(window, cx),
-                Err(problem) => remote.problem = Some(problem.to_string()),
+            // The user may have gone to another room since, and has to know all the same.
+            if let Err(problem) = done {
+                this.tell(problem.to_string(), cx);
             }
-            cx.notify();
+            // After a failure too: a question that was not answered shows again.
+            if this.remote.as_ref().is_some_and(|remote| remote.key() == of) {
+                this.ask_remote(window, cx);
+            }
         });
     }
 
@@ -283,7 +291,12 @@ impl RoomWindow {
             if let Ok(text) = &sent && this.writing.away_drafts.get(&of).is_some_and(|draft| draft.trim() == text) {
                 this.writing.away_drafts.remove(&of);
             }
-            let Some(remote) = this.remote.as_mut().filter(|remote| remote.key() == of) else { return };
+            let Some(remote) = this.remote.as_mut().filter(|remote| remote.key() == of) else {
+                if let Err(problem) = sent {
+                    this.tell(format!("Your message was not sent. It is still in that room’s message box. {problem}"), cx);
+                }
+                return;
+            };
             remote.sending = false;
             match sent {
                 Ok(text) => {

@@ -6,7 +6,7 @@ use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, mark, spinner};
 use crate::manage::{Manage, cli_is_agy};
 use crate::menu::{Item, Menu, button, sheet, switch};
-use crate::setup::{select, well};
+use crate::setup::{leave_row, select, well};
 use crate::theme::*;
 use crate::window::{RoomWindow, backdrop, icon_button, pressable, tip};
 use agent_room_agents::TestResult;
@@ -82,9 +82,18 @@ pub struct Prefs {
     pub manage: Manage,
     pub general: General,
     scroll: ScrollHandle,
+    /// The settings as they were when they opened.
+    before: AppSettings,
+    /// The user wants to close them, and is asked about what they changed.
+    leaving: bool,
 }
 
 impl Prefs {
+    /// Something was changed that isn't saved yet.
+    fn changed(&self, cx: &App) -> bool {
+        self.before != self.written(cx) || self.agents.iter().any(|agent| agent.clear || !agent.key.read(cx).value().trim().is_empty())
+    }
+
     /// An agent's connection as it is chosen and written now.
     pub fn agent(&self, id: &ProviderId, cx: &App) -> ProviderConfig {
         let mut config = self.draft.providers.get(id).cloned().unwrap_or_default();
@@ -211,7 +220,10 @@ impl RoomWindow {
         });
         let numbers = numbers.collect();
         let first = PROVIDERS.iter().find(|id| draft.providers.get(id).is_some_and(|p| p.enabled)).cloned().unwrap_or_default();
-        self.prefs = Some(Prefs { page, draft, agents, numbers, failure: None, saving: false, looking: false, manage: Manage::new(first), general: General::new(window, cx), scroll: ScrollHandle::new() });
+        self.prefs = Some(Prefs { page, draft, agents, numbers, failure: None, saving: false, looking: false, manage: Manage::new(first), general: General::new(window, cx), scroll: ScrollHandle::new(), before: AppSettings::default(), leaving: false });
+        if let Some(prefs) = &mut self.prefs {
+            prefs.before = prefs.written(cx);
+        }
         self.layers.prefs.focus(window, cx);
         self.open_page(page, window, cx);
     }
@@ -238,10 +250,19 @@ impl RoomWindow {
     /// Changes something in the open settings.
     pub fn pref(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Prefs)) {
         if let Some(prefs) = &mut self.prefs {
-            prefs.failure = None;
+            (prefs.failure, prefs.leaving) = (None, false);
             change(prefs);
             cx.notify();
         }
+    }
+
+    /// Closes the settings. What was changed and not saved asks first.
+    pub fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prefs) = self.prefs.as_mut().filter(|prefs| !prefs.saving && prefs.changed(cx)) {
+            prefs.leaving = !prefs.leaving;
+            return cx.notify();
+        }
+        self.close_settings(window, cx);
     }
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,7 +395,7 @@ impl RoomWindow {
                 }))
             }))
         });
-        let (failure, saving) = (prefs.failure.clone(), prefs.saving);
+        let (failure, saving, leaving) = (prefs.failure.clone(), prefs.saving, prefs.leaving);
         let body: Vec<AnyElement> = match page {
             Page::Agents => self.agents_page(cx),
             Page::Collaboration => self.collaboration_page(cx),
@@ -406,10 +427,11 @@ impl RoomWindow {
                     .flex()
                     .flex_col()
                     .child(
-                        div().flex().flex_none().items_center().justify_between().pt(px(14.)).pr(px(16.)).pb(px(8.)).pl(px(27.)).child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(title)).child(icon_button("close-settings", glyph::X, "Close settings").on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))),
+                        div().flex().flex_none().items_center().justify_between().pt(px(14.)).pr(px(16.)).pb(px(8.)).pl(px(27.)).child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(title)).child(icon_button("close-settings", glyph::X, "Close settings").on_click(cx.listener(|this, _, window, cx| this.leave_settings(window, cx)))),
                     )
                     .child(div().id(SharedString::from(format!("settings-{title}"))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).px(px(27.)).pt(px(4.)).pb(px(34.)).children(body).vertical_scrollbar(&scroll))
                     .children(failure.map(|text| words(PROBLEM, text).flex_none().px(px(27.)).py(px(10.))))
+                    .when(leaving, |this| this.child(leave_row("Your changes are not saved.", |this, _, cx| this.pref(cx, |_| {}), Self::close_settings, cx)))
                     .child(
                         div()
                             .flex()
@@ -430,7 +452,9 @@ impl RoomWindow {
     /// A box that opens a list of choices.
     pub fn dropdown(&self, name: impl Into<String>, shown: impl Into<SharedString>, choices: Vec<(SharedString, bool)>, pick: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static, cx: &Context<Self>) -> AnyElement {
         let name = name.into();
-        let trigger = crate::window::named(select(SharedString::from(name.clone())), &name.clone().into()).tab_index(0).child(div().flex_1().min_w_0().truncate().child(shown.into())).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let shown = shown.into();
+        let about = crate::format::capitalized(name.split('-').next().unwrap_or_default());
+        let trigger = crate::window::named(select(SharedString::from(name.clone()), format!("{about}, {shown}")), &name.clone().into()).child(div().flex_1().min_w_0().truncate().child(shown)).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
         let pick = std::rc::Rc::new(pick);
         self.menu(Menu::Setting(name), Anchor::TopLeft, trigger, move |_, _, cx| {
             sheet(280.)
@@ -446,8 +470,8 @@ impl RoomWindow {
 
     /// A switch with its name and what it does.
     pub fn toggle(&self, id: &'static str, title: &'static str, text: impl Into<SharedString>, on: bool, usable: bool, flip: fn(&mut AppSettings), cx: &Context<Self>) -> Stateful<Div> {
-        let row = setting(title, text).id(id).role(Role::Switch).aria_label(title).child(switch(on, !usable));
-        if usable { row.tab_index(0).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.pref(cx, |prefs| flip(&mut prefs.draft)))) } else { row.opacity(0.5) }
+        let row = crate::window::named(setting(title, text).id(id), &title.into()).role(Role::Switch).aria_label(title).child(switch(on, !usable));
+        if usable { row.tab_index(0).focus_visible(ring).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.pref(cx, |prefs| flip(&mut prefs.draft)))) } else { row.opacity(0.5) }
     }
 
     fn agents_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -586,7 +610,7 @@ impl RoomWindow {
         let levels = effort_levels(&id, &config.mode, &config.model, agy);
         let effort = effective_effort(&id, &config.mode, &config.model, &config.reasoning_effort, agy);
         let effort_field = if levels.len() < 2 {
-            select(SharedString::from(name("effort"))).opacity(0.55).cursor_default().tooltip(tip(format!("{} has no effort setting here.", short_label(&id)))).child(div().flex_1().child(effort_label(&effort).0.to_owned())).into_any_element()
+            select(SharedString::from(name("effort")), "Effort").opacity(0.55).cursor_default().tooltip(tip(format!("{} has no effort setting here.", short_label(&id)))).child(div().flex_1().child(effort_label(&effort).0.to_owned())).into_any_element()
         } else {
             let own = id.clone();
             let choices = levels.iter().map(|level| (SharedString::from(effort_label(level).0.to_owned()), *level == effort)).collect();

@@ -44,6 +44,20 @@ pub(super) fn fits(pull: &Pull) -> (&'static str, &'static str, u32) {
     }
 }
 
+/// Why the button for merging does nothing now.
+fn why_not(pull: &Pull, sending: bool) -> String {
+    let (title, about, _) = fits(pull);
+    if sending {
+        "It is being merged.".into()
+    } else if may_merge(pull) {
+        "This project lets you read, but not merge.".into()
+    } else if about.is_empty() {
+        format!("{title}.")
+    } else {
+        format!("{title}: {}{}.", about[..1].to_lowercase(), &about[1..])
+    }
+}
+
 /// Merging is offered when GitHub would let it through.
 pub(super) fn may_merge(pull: &Pull) -> bool {
     pull.line.open && !pull.line.draft && pull.fit == Fit::Clean
@@ -89,7 +103,7 @@ impl RoomWindow {
         }).collect();
         let (making, trouble) = (project.making, shown.and_then(|number| project.trouble.get(&number).cloned()));
         let pull = shown.and_then(|number| project.pulls.get(&number).cloned());
-        let list = self.listing(rows, "No open pull requests.", cx);
+        let list = self.listing(rows, cx);
         let right = if making == Some(Making::Pull) {
             self.new_pull_form(page, cx)
         } else if let Some(pull) = pull {
@@ -179,7 +193,7 @@ impl RoomWindow {
         let label = format!("Merge into {}", pull.line.base);
         let sending = self.sending(&format!("merge{number}"));
         let look = button("merge", label.clone(), true).min_h(px(30.)).child(icon(glyph::GIT_MERGE, 14.0, INK)).child(if sending { "Merging…".to_owned() } else { label });
-        let (true, Some(way)) = (may_merge(pull) && !sending, ways.first().cloned()) else { return look.opacity(0.45).cursor_default().tooltip(tip(fits(pull).1)) };
+        let (true, Some(way)) = (may_merge(pull) && !sending, ways.first().cloned()) else { return look.opacity(0.45).cursor_default().tooltip(tip(why_not(pull, sending))) };
         let (repo, head, words) = (repo.to_owned(), pull.head.clone(), merge_words(pull));
         look.on_click(cx.listener(move |this, _, window, cx| this.be_sure(format!("Merge #{number}?"), words.clone(), "Merge", &repo, Act::Merge { number, head: head.clone(), way: way.clone() }, "Merged.", window, cx)))
     }
@@ -239,13 +253,22 @@ impl RoomWindow {
     fn show_patches(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.turn(patches_key(number));
         cx.notify();
-        let Some(project) = self.github.open.as_mut().filter(|project| !project.patches.contains_key(&number)) else { return };
-        project.looking = true;
+        self.read_patches(number, window, cx);
+    }
+
+    /// Reads the changed lines, when they show and aren't here yet.
+    pub(super) fn read_patches(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.patches_open(number);
+        let Some(project) = self.github.open.as_mut().filter(|project| open && !project.patches.contains_key(&number)) else { return };
+        if !project.reading.insert(number) {
+            return;
+        }
+        project.unread.remove(&number);
         let repo = project.repo.clone();
         let of = repo.clone();
         self.with_hub(window, cx, move |hub| hub.changes(&repo, number), move |this, found, _, cx| {
             let Some(project) = this.github.open.as_mut().filter(|project| project.repo == of) else { return };
-            project.looking = false;
+            project.reading.remove(&number);
             match found {
                 Ok(found) => {
                     let ready = found.into_iter().map(|patch| {
@@ -254,7 +277,7 @@ impl RoomWindow {
                     });
                     project.patches.insert(number, Rc::new(ready.collect()));
                 }
-                Err(problem) => this.tell(problem.to_string(), cx),
+                Err(problem) => drop(project.unread.insert(number, problem.to_string())),
             }
             cx.notify();
         });
@@ -262,8 +285,15 @@ impl RoomWindow {
     }
 
     /// The changed lines of each file.
-    fn patches(&self, number: u64, cx: &App) -> Vec<AnyElement> {
+    fn patches(&self, number: u64, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(project) = self.github.open.as_ref().filter(|_| self.patches_open(number)) else { return vec![] };
+        if let Some(problem) = project.unread.get(&number) {
+            let again = quiet("read-again", "Try again").on_click(cx.listener(move |this, _, window, cx| {
+                this.read_patches(number, window, cx);
+                cx.notify();
+            }));
+            return vec![card().mt(px(20.)).child(card_head().pr(px(6.)).child(icon(glyph::CIRCLE_ALERT, 15.0, ASK)).child(div().flex_1().min_w_0().child(problem.clone())).child(again)).into_any_element()];
+        }
         let Some(patches) = project.patches.get(&number) else { return vec![at_work("Reading the changes…", self.beat).mt(px(20.)).into_any_element()] };
         patches
             .iter()
@@ -290,16 +320,15 @@ impl RoomWindow {
         self.keep_typed(window, cx);
         let Some(project) = &mut self.github.open else { return };
         project.asking = true;
-        project.fields.reply.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-            state.focus(window, cx);
-        });
+        let field = project.fields.reply.clone();
+        self.fill_reply(window, cx);
+        field.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
     fn asking_box(&self, number: u64, cx: &Context<Self>) -> Div {
         let Some(project) = &self.github.open else { return div() };
-        let ready = !project.fields.reply.read(cx).value().trim().is_empty();
+        let ready = !project.fields.reply.read(cx).value().trim().is_empty() && !self.sending(&format!("wanted{number}"));
         div().flex_none().px(px(28.)).pb(px(18.)).child(
             div()
                 .border_1()
@@ -319,6 +348,7 @@ impl RoomWindow {
                         .mt(px(10.))
                         .child(aside("This goes to the agents here, not to GitHub.").flex_1())
                         .child(quiet("dont-ask", "Cancel").on_click(cx.listener(|this, _, window, cx| {
+                            this.keep_typed(window, cx);
                             if let Some(project) = &mut this.github.open {
                                 project.asking = false;
                             }
@@ -335,20 +365,29 @@ impl RoomWindow {
         let Some(project) = &self.github.open else { return };
         let (repo, text) = (project.repo.clone(), project.fields.reply.read(cx).value().trim().to_owned());
         let Some(room) = project.page.as_ref().and_then(|page| page.rooms.iter().find(|worker| worker.pull == Some(number))).map(|worker| worker.room.clone()) else { return };
-        if text.is_empty() {
+        // A second click sends nothing more.
+        let name = format!("wanted{number}");
+        if text.is_empty() || !self.github.sending.insert(name.clone()) {
             return;
         }
-        self.with_hub(window, cx, move |hub| hub.wanted(&repo, number, &text), move |this, words, window, cx| match words {
-            Ok(words) => {
-                if let Some(project) = &mut this.github.open {
-                    project.asking = false;
-                    project.fields.reply.update(cx, |state, cx| state.set_value("", window, cx));
+        let of = repo.clone();
+        self.with_hub(window, cx, move |hub| hub.wanted(&repo, number, &text), move |this, words, window, cx| {
+            this.github.sending.remove(&name);
+            match words {
+                Ok(words) => {
+                    if let Some(project) = this.github.open.as_mut().filter(|project| project.repo == of) {
+                        project.asking = false;
+                        this.fill_reply(window, cx);
+                    }
+                    this.github.written.remove(&reply_place(&of, number, true));
+                    this.open_worker(&room, window, cx);
+                    this.send_to(&room, words, window, cx);
                 }
-                this.open_worker(&room, window, cx);
-                this.send_to(&room, words, window, cx);
+                Err(problem) => this.tell(problem.to_string(), cx),
             }
-            Err(problem) => this.tell(problem.to_string(), cx),
+            cx.notify();
         });
+        cx.notify();
     }
 
     // --- A new one
@@ -391,7 +430,8 @@ impl RoomWindow {
         if new.title.is_empty() || new.branch.is_empty() {
             return;
         }
-        self.on_page(Act::NewPull(new), "Pull request made.", window, cx, |this, made, window, cx| this.show_made(made, window, cx));
+        let repo = project.repo.clone();
+        self.on_page(Act::NewPull(new), "Pull request made.", window, cx, move |this, made, window, cx| this.show_made(&repo, Making::Pull, made, window, cx));
     }
 }
 

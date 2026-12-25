@@ -23,13 +23,14 @@ use crate::theme::*;
 use crate::window::{Dialog, RoomWindow, pressable, question};
 use agent_room_core::rooms::now_ms;
 use agent_room_engine::Outcome;
+use agent_room_engine::attachments::Written;
 use agent_room_engine::github::{Act, Beside, Choice, Hub, Issue, IssueLine, Label, NewRelease, Page, Patch, ProjectLine, Pull, PullLine, Release, Which, short};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -124,7 +125,7 @@ impl Fields {
             InputEvent::PressEnter { .. } => this.look_on_github(window, cx),
             InputEvent::Change => {
                 if let Some(project) = &mut this.github.open {
-                    project.found = None;
+                    (project.found, project.looking) = (None, None);
                 }
                 cx.notify();
             }
@@ -132,9 +133,15 @@ impl Fields {
         })
         .detach();
         for field in [&fields.reply, &fields.text] {
-            cx.subscribe(field, |_, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify() }).detach();
+            cx.subscribe(field, |this, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) {
+                this.typed(cx);
+                cx.notify();
+            }).detach();
         }
-        cx.subscribe(&fields.title, |_, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify() }).detach();
+        cx.subscribe(&fields.title, |this, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) {
+            this.typed(cx);
+            cx.notify();
+        }).detach();
         for field in [&fields.tag, &fields.name] {
             cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::Change) { this.release_typed(window, cx) }).detach();
         }
@@ -158,13 +165,18 @@ pub struct Project {
     which: Which,
     order: Order,
     found: Option<Found>,
-    looking: bool,
+    /// The search that GitHub works on now.
+    looking: Option<u64>,
     issue: Option<u64>,
     pull: Option<u64>,
     release: Option<String>,
     issues: HashMap<u64, Rc<Issue>>,
     pulls: HashMap<u64, Rc<Pull>>,
     patches: HashMap<u64, Rc<Vec<(Patch, Rc<Vec<SharedString>>)>>>,
+    /// Why the changes of a pull request could not be read, by its number.
+    unread: HashMap<u64, String>,
+    /// The pull requests whose changes are being read now.
+    reading: BTreeSet<u64>,
     /// Why something could not be read, by its number.
     trouble: HashMap<u64, String>,
     making: Option<Making>,
@@ -203,8 +215,10 @@ pub struct GitHub {
     offer: Option<(String, Entity<InputState>, Entity<TextareaState>, agent_room_engine::github::NewPull)>,
     /// What is on its way to GitHub now, by its name.
     sending: BTreeSet<String>,
-    /// Replies that were typed but not sent, by project and number.
-    replies: HashMap<(String, u64), String>,
+    /// What is being written but not sent, by the project and what it is for.
+    pub written: BTreeMap<String, Written>,
+    /// Counts the searches, so that the answer to an older one is not shown.
+    searches: u64,
     /// Counts the times the lists were asked for, so that an old answer never replaces a newer one.
     asked: u64,
     /// Projects with something new to read.
@@ -235,6 +249,20 @@ pub struct Follow {
 fn name_of(act: &Act) -> String {
     let act = json!(act);
     format!("{}{}", act["do"].as_str().unwrap_or_default(), act["number"].as_u64().map(|number| number.to_string()).unwrap_or_default())
+}
+
+/// Where a reply is kept while it is being written. What the agents should change in a pull request has its own place.
+fn reply_place(repo: &str, number: u64, asking: bool) -> String {
+    format!("{repo}#{number}{}", if asking { " for the agents" } else { "" })
+}
+
+/// Where a new issue or a new pull request is kept while it is being written. The engine keeps a release itself.
+fn form_place(repo: &str, making: Making) -> Option<String> {
+    match making {
+        Making::Issue => Some(format!("{repo} new issue")),
+        Making::Pull => Some(format!("{repo} new pull request")),
+        Making::Release => None,
+    }
 }
 
 fn plural(count: u64, one: &str, many: &str) -> String {
@@ -424,6 +452,7 @@ impl RoomWindow {
 
     /// Shows the issues instead of the suggestions, with the reply that was being written before.
     fn leave_sorting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_wording(window, cx);
         if let Some(project) = self.github.open.as_mut().filter(|project| project.sorting) {
             (project.sorting, project.wording) = (false, None);
             self.fill_reply(window, cx);
@@ -453,7 +482,7 @@ impl RoomWindow {
         github.looking && self.panel == Some(crate::inspector::Panel::GitHub)
             || !github.sending.is_empty()
             || github.lines.iter().any(|line| line.loading && line.issues.is_none())
-            || github.open.as_ref().is_some_and(|project| project.looking || project.page.as_ref().is_none_or(|page| !page.jobs.is_empty()))
+            || github.open.as_ref().is_some_and(|project| project.looking.is_some() || !project.reading.is_empty() || project.page.as_ref().is_none_or(|page| !page.jobs.is_empty()))
             || matches!(&self.dialog, Some(Dialog::Follow(follow)) if follow.choices.is_none() || follow.adding)
             || matches!(&self.dialog, Some(Dialog::Create(create)) if create.reads())
     }
@@ -517,6 +546,11 @@ impl RoomWindow {
                     .child(button("sure", sure.button.clone(), true).child(sure.button.clone()).on_click(cx.listener(|this, _, window, cx| {
                         let Some(Dialog::Sure(sure)) = this.dialog.take() else { return };
                         this.close_dialog(window, cx);
+                        if matches!(sure.act, Act::DropRelease)
+                            && let Some(project) = &mut this.github.open
+                        {
+                            (project.typed, project.making) = (false, None);
+                        }
                         this.on_github(&sure.repo, sure.act, sure.said, window, cx, |this, _, window, cx| {
                             this.read_shown(window, cx);
                             if this.panel == Some(crate::inspector::Panel::GitHub) {
@@ -645,7 +679,8 @@ impl RoomWindow {
 
 /// A small choice that opens a menu, such as Open or Newest.
 fn picker(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
-    div().id(id).flex().flex_none().items_center().gap(px(8.)).h(px(34.)).px(px(11.)).border_1().border_color(c(EDGE)).rounded(px(8.)).text_size(px(13.5)).text_color(c(SOFT)).cursor_pointer().hover(|s| s.border_color(c(EDGE_STRONG))).child(label.into()).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT))
+    let label = label.into();
+    pressable(id, label.clone()).flex().flex_none().items_center().gap(px(8.)).h(px(34.)).px(px(11.)).border_1().border_color(c(EDGE)).rounded(px(8.)).text_size(px(13.5)).text_color(c(SOFT)).hover(|s| s.border_color(c(EDGE_STRONG))).child(label).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT))
 }
 
 /// A line that says what an agent does now, with a way to stop it.

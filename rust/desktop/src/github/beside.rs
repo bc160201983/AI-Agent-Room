@@ -55,7 +55,7 @@ impl RoomWindow {
             named(div().id("connection"), &words)
                 .role(Role::Button)
                 .aria_label(words)
-                .tab_index(0)
+                .tab_index(0).focus_visible(ring)
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -358,6 +358,11 @@ impl RoomWindow {
     /// Puts an issue into the message box, for the user to look over and send.
     fn issue_to_message(&mut self, number: u64, link: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(repo), room) = (self.repo_here(), self.room().id.clone()) else { return };
+        // A second click would put it into the message twice.
+        let name = format!("brief{number}");
+        if !self.github.sending.insert(name.clone()) {
+            return;
+        }
         let id = room.clone();
         self.with_hub(window, cx, move |hub| {
             let brief = hub.brief(&repo, number)?;
@@ -365,18 +370,21 @@ impl RoomWindow {
                 hub.link(&id, &repo, Some(number))?;
             }
             Ok(brief)
-        }, move |this, brief, window, cx| match brief {
-            Ok(brief) => {
-                if this.room().id != room || this.github.open.is_some() {
-                    return;
+        }, move |this, brief, window, cx| {
+            this.github.sending.remove(&name);
+            match brief {
+                Ok(brief) => {
+                    if this.room().id != room || this.github.open.is_some() {
+                        return;
+                    }
+                    let typed = this.prompt_text(cx);
+                    let text = if typed.trim().is_empty() { brief.goal } else { format!("{}\n\n{}", typed.trim_end(), brief.goal) };
+                    this.write(&text, None, window, cx);
+                    this.focus_prompt(window, cx);
+                    this.read_beside(window, cx);
                 }
-                let typed = this.prompt_text(cx);
-                let text = if typed.trim().is_empty() { brief.goal } else { format!("{}\n\n{}", typed.trim_end(), brief.goal) };
-                this.write(&text, None, window, cx);
-                this.focus_prompt(window, cx);
-                this.read_beside(window, cx);
+                Err(problem) => this.tell(problem.to_string(), cx),
             }
-            Err(problem) => this.tell(problem.to_string(), cx),
         });
     }
 
@@ -390,8 +398,14 @@ impl RoomWindow {
     }
 
     fn offer_pull(&mut self, room: String, window: &mut Window, cx: &mut Context<Self>) {
+        // What is written in a form that is open already would be gone.
+        let name = format!("offer {room}");
+        if self.github.offer.as_ref().is_some_and(|(of, ..)| *of == room) || !self.github.sending.insert(name.clone()) {
+            return;
+        }
         let id = room.clone();
         self.with_hub(window, cx, move |hub| hub.pull_for(&id), move |this, new, window, cx| {
+            this.github.sending.remove(&name);
             match new {
                 Ok(new) => {
                     let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title").default_value(new.title.clone()));

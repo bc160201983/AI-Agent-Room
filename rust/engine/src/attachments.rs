@@ -228,11 +228,67 @@ fn clean(value: &Value) -> Option<Queued> {
     (!queued.text.trim().is_empty() || !queued.files.is_empty()).then_some(queued)
 }
 
+/// Something that is being written for GitHub: a reply, which is only a text, or a new issue or pull request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Written {
+    pub title: String,
+    pub text: String,
+    pub labels: Vec<String>,
+    /// The branches of a pull request.
+    pub from: String,
+    pub into: String,
+}
+
+impl Written {
+    pub fn is_empty(&self) -> bool {
+        self.title.trim().is_empty() && self.text.trim().is_empty()
+    }
+}
+
+/// What was typed but not sent yet, kept so that it survives closing the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Unsent {
+    /// The message box of each room.
+    pub messages: BTreeMap<String, Queued>,
+    /// Questions for each room's side chat.
+    pub side: BTreeMap<String, String>,
+    /// Messages for rooms on other PCs.
+    pub away: BTreeMap<String, String>,
+    pub github: BTreeMap<String, Written>,
+}
+
+/// The rooms there are. Missing when a part of the history can't be read: a room that isn't found may still be restored.
+fn known_rooms(store: &Store) -> Option<BTreeSet<String>> {
+    store.rooms.list(false).ok().filter(|list| list.damaged + list.unsupported == 0).map(|list| list.rooms.into_iter().map(|r| r.id).collect())
+}
+
+/// Damaged parts and rooms that no longer exist are left out.
+pub fn unsent(store: &Store) -> Unsent {
+    let known = known_rooms(store);
+    let there = |room: &String| known.as_ref().is_none_or(|known| known.contains(room));
+    let mut saved = store.read_object("unsent.json");
+    let mut part = |name: &str| match saved.remove(name) {
+        Some(Value::Object(part)) => part.into_iter().collect::<Vec<_>>(),
+        _ => vec![],
+    };
+    let text = |(place, text): (String, Value)| Some((place, text.as_str().filter(|text| !text.trim().is_empty())?.to_owned()));
+    Unsent {
+        messages: part("messages").into_iter().filter_map(|(room, message)| Some((room, clean(&message)?))).filter(|(room, _)| there(room)).collect(),
+        side: part("side").into_iter().filter_map(text).filter(|(room, _)| there(room)).collect(),
+        away: part("away").into_iter().filter_map(text).collect(),
+        github: part("github").into_iter().filter_map(|(place, written)| Some((place, serde_json::from_value::<Written>(written).ok().filter(|written| !written.is_empty())?))).collect(),
+    }
+}
+
+pub fn save_unsent(store: &Store, unsent: &Unsent) -> Outcome<()> {
+    Ok(store.write_json("unsent.json", unsent)?)
+}
+
 /// Messages waiting for a busy room. They live apart from the room, so an agent's own saves never overwrite them.
 /// Damaged ones and rooms that no longer exist are left out.
 pub fn queues(store: &Store) -> BTreeMap<String, Vec<Queued>> {
-    // When a part of the history can't be read, nothing is dropped by mistake: the room may still be restored.
-    let known: Option<BTreeSet<String>> = store.rooms.list(false).ok().filter(|list| list.damaged + list.unsupported == 0).map(|list| list.rooms.into_iter().map(|r| r.id).collect());
+    let known = known_rooms(store);
     let saved = store.read_object("queues.json");
     saved.into_iter().filter(|(room, _)| known.as_ref().is_none_or(|known| known.contains(room)))
         .map(|(room, items)| (room, items.as_array().into_iter().flatten().filter_map(clean).take(MAX_QUEUED).collect::<Vec<_>>()))
@@ -310,6 +366,28 @@ mod tests {
         assert!(images.len() == 11 && images[1].path.ends_with("image-2.png") && fs::read(&images[10].path).unwrap() == PNG);
         assert!(images_for(&store, [message(MessageRole::User, Some("../../x".into()))].iter()).is_err());
         assert!(images_for(&store, [message(MessageRole::User, None)].iter()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_was_typed_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Access::ReadWrite);
+        assert_eq!(unsent(&store), Unsent::default());
+        let room = store.create_room("A", None, false).unwrap().id.clone();
+        let one = |place: &str, text: &str| BTreeMap::from([(place.to_owned(), text.to_owned())]);
+        let typed = Unsent {
+            messages: BTreeMap::from([(room.clone(), Queued { text: "Fix the".into(), files: vec![Attachment { name: "a.ts".into(), size: 1, content: Content::Text { data: "a".into(), truncated: false } }], ..Default::default() })]),
+            side: one(&room, "Why?"),
+            away: one("pc/room", "Hello"),
+            github: BTreeMap::from([("mira/Night-Sky new issue".to_owned(), Written { title: "Stars".into(), labels: vec!["bug".into()], ..Default::default() })]),
+        };
+        save_unsent(&store, &typed).unwrap();
+        assert_eq!(unsent(&store), typed);
+        // Empty and damaged ones, and rooms that are gone, are left out. The rest stays.
+        store.write_json("unsent.json", &json!({ "messages": { "gone": { "id": "", "text": "x", "files": [] }, room.clone(): { "text": 1 } }, "side": { "gone": "x", room.clone(): " " }, "away": { "pc/room": "Hello", "pc/two": 2 }, "github": { "a#1": { "text": "Thanks" }, "a#2": { "text": " " }, "a#3": 3 } })).unwrap();
+        assert_eq!(unsent(&store), Unsent { away: one("pc/room", "Hello"), github: BTreeMap::from([("a#1".to_owned(), Written { text: "Thanks".into(), ..Default::default() })]), ..Default::default() });
+        store.write_json("unsent.json", &json!({ "messages": 3 })).unwrap();
+        assert_eq!(unsent(&store), Unsent::default());
     }
 
     #[test]

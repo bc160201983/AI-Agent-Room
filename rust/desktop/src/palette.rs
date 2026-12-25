@@ -159,7 +159,7 @@ impl RoomWindow {
         // With another PC's room or a project on the screen, nothing here may change the room of this PC behind it.
         let away = !self.room_shows();
         let room = self.shown();
-        let (stream, busy, folder) = (room.is_workstream(), self.live.busy(&room.id), room.workspace_path.is_some());
+        let (stream, busy, folder) = (room.is_workstream(), !self.opens_elsewhere() && self.live.busy(&room.id), room.workspace_path.is_some());
         let order = self.order();
         let asks = |room: &Room| self.live.asks.iter().any(|ask| ask.room_id == room.id);
         let mut all = Vec::new();

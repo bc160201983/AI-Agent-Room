@@ -83,11 +83,15 @@ impl RoomWindow {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search the archive"));
         cx.subscribe(&query, |_, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify() }).detach();
         self.open_dialog(Dialog::Archive(Archive { rooms: None, damaged: 0, query, purging: None }), window, cx);
-        self.look_in_archive(window, cx, |engine| look(&engine.store));
+        self.look_in_archive(window, cx, |engine| look(&engine.store), None);
     }
 
-    fn look_in_archive(&mut self, window: &mut Window, cx: &mut Context<Self>, job: impl FnOnce(&Arc<Engine>) -> Outcome<Found> + Send + 'static) {
+    /// Reads the archive again after a job, and says `done` when the job went well.
+    fn look_in_archive(&mut self, window: &mut Window, cx: &mut Context<Self>, job: impl FnOnce(&Arc<Engine>) -> Outcome<Found> + Send + 'static, done: Option<String>) {
         self.work_or(window, cx, job, |this, (rooms, damaged), _, cx| {
+            if let Some(done) = done {
+                this.tell(done, cx);
+            }
             if let Some(archive) = this.archive() {
                 (archive.rooms, archive.damaged, archive.purging) = (Some(rooms), damaged, None);
             }
@@ -179,9 +183,15 @@ impl RoomWindow {
     pub fn room_gone(&mut self, id: &str, next: Option<Arc<Room>>, window: &mut Window, cx: &mut Context<Self>) {
         self.live.forget(id);
         self.drafts.remove(id);
+        self.writing.side_drafts.remove(id);
+        self.typed(cx);
         self.keep_queues(cx);
         let Some(at) = self.place(id) else { return };
         let was_open = self.open == at;
+        if was_open {
+            // A new name for it that is being typed has no room any more.
+            self.browse.renaming = None;
+        }
         self.rooms.remove(at);
         self.rooms.extend(next);
         // A question about this room has no answer any more.
@@ -223,8 +233,7 @@ impl RoomWindow {
         self.look_in_archive(window, cx, move |engine| {
             engine.purge(&id)?;
             look(&engine.store)
-        });
-        self.tell(format!("Deleted {name} permanently."), cx);
+        }, Some(format!("Deleted {name} permanently.")));
     }
 
     /// Restores rooms that can't be read from their backups.
@@ -241,7 +250,7 @@ impl RoomWindow {
                 }
             }
             if this.archive().is_some() {
-                this.look_in_archive(window, cx, |engine| look(&engine.store));
+                this.look_in_archive(window, cx, |engine| look(&engine.store), None);
             }
             cx.notify();
         });

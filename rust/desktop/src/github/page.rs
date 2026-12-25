@@ -13,12 +13,13 @@ impl RoomWindow {
         if self.github.open.as_ref().is_some_and(|project| project.repo == repo) {
             return cx.notify();
         }
+        self.renamed(true, window, cx);
         self.keep_fields(window, cx);
         self.put_away_draft(cx);
         self.put_away_remote(cx);
         self.close_remote();
         self.leave_project(window, cx);
-        (self.find, self.selection, self.picture, self.browse.renaming) = (None, None, None, None);
+        (self.find, self.selection, self.picture) = (None, None, None);
         self.forget_drawn();
         self.github.open = Some(Project {
             repo: repo.into(),
@@ -27,13 +28,15 @@ impl RoomWindow {
             which: Which::Open,
             order: Order::Newest,
             found: None,
-            looking: false,
+            looking: None,
             issue: None,
             pull: None,
             release: None,
             issues: HashMap::new(),
             pulls: HashMap::new(),
             patches: HashMap::new(),
+            unread: HashMap::new(),
+            reading: BTreeSet::new(),
             trouble: HashMap::new(),
             making: None,
             labels: vec![],
@@ -80,21 +83,31 @@ impl RoomWindow {
         self.show(self.open, window, cx);
     }
 
-    /// Keeps a reply that isn't sent, and changes to a release.
+    /// Keeps what is written but not sent, and changes to a release.
     pub(super) fn keep_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_release(window, cx);
-        // While the box holds something else, the reply is kept already.
-        let Some(project) = self.github.open.as_ref().filter(|project| !project.asking && !project.sorting) else { return };
-        let Some(number) = project.number() else { return };
-        let (key, text) = ((project.repo.clone(), number), project.fields.reply.read(cx).value().to_string());
-        if text.trim().is_empty() { self.github.replies.remove(&key) } else { self.github.replies.insert(key, text) };
+        self.keep_wording(window, cx);
+        self.put_away_written(cx);
+    }
+
+    /// Keeps what is written in the fields of the page until it is opened again.
+    pub fn put_away_written(&mut self, cx: &App) {
+        // While suggestions show, the box holds one of them, and the reply is kept already.
+        let Some(project) = self.github.open.as_ref().filter(|project| !project.sorting) else { return };
+        let Some(place) = project.place() else { return };
+        let fields = &project.fields;
+        let written = match project.making {
+            Some(_) => Written { title: fields.title.read(cx).value().to_string(), text: fields.text.read(cx).value().to_string(), labels: project.labels.clone(), from: project.from.clone(), into: project.into.clone() },
+            None => Written { text: fields.reply.read(cx).value().to_string(), ..Default::default() },
+        };
+        if written.is_empty() { self.github.written.remove(&place) } else { self.github.written.insert(place, written) };
     }
 
     pub(super) fn go_to(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_typed(window, cx);
         let Some(project) = &mut self.github.open else { return };
         if project.tab != tab {
-            (project.tab, project.which, project.found, project.making, project.asking) = (tab, Which::Open, None, None, false);
+            (project.tab, project.which, project.found, project.looking, project.making, project.asking) = (tab, Which::Open, None, None, None, false);
             project.fields.search.update(cx, |state, cx| {
                 state.set_value("", window, cx);
                 state.set_placeholder(if tab == Tab::Pulls { "Search pull requests" } else { "Search issues" }, window, cx);
@@ -139,13 +152,13 @@ impl RoomWindow {
 
     pub(super) fn fill_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = &self.github.open else { return };
-        let text = project.number().and_then(|number| self.github.replies.get(&(project.repo.clone(), number)).cloned()).unwrap_or_default();
+        let text = project.number().and_then(|number| self.github.written.get(&reply_place(&project.repo, number, project.asking))).map(|written| written.text.clone()).unwrap_or_default();
         let to = project.number().and_then(|number| {
             let overview = project.page.as_ref()?.overview.as_ref()?;
             let issue = overview.issues.iter().find(|line| line.number == number).map(|line| &line.by);
             issue.or(overview.pulls.iter().find(|line| line.number == number).map(|line| &line.by)).filter(|by| **by != overview.me).cloned()
         });
-        let hint = to.map_or_else(|| "Write a reply…".into(), |to| format!("Write a reply to {to}…"));
+        let hint = if project.asking { "Describe the change…".into() } else { to.map_or_else(|| "Write a reply…".into(), |to| format!("Write a reply to {to}…")) };
         project.fields.reply.update(cx, |state, cx| {
             state.set_placeholder(hint, window, cx);
             state.set_value(text, window, cx);
@@ -158,13 +171,16 @@ impl RoomWindow {
         let (Some(number), repo) = (project.number(), project.repo.clone()) else { return };
         let of = repo.clone();
         if project.tab == Tab::Pulls {
-            self.with_hub(window, cx, move |hub| hub.pull(&repo, number), move |this, answer, _, cx| this.take_shown(&of, number, answer, |project, pull| {
-                // Other changes belong to an older state of it.
-                if project.pulls.get(&number).is_some_and(|old| old.head != pull.head) {
-                    project.patches.remove(&number);
-                }
-                project.pulls.insert(number, Rc::new(pull));
-            }, cx));
+            self.with_hub(window, cx, move |hub| hub.pull(&repo, number), move |this, answer, window, cx| {
+                this.take_shown(&of, number, answer, |project, pull| {
+                    // Other changes belong to an older state of it.
+                    if project.pulls.get(&number).is_some_and(|old| old.head != pull.head) {
+                        project.patches.remove(&number);
+                    }
+                    project.pulls.insert(number, Rc::new(pull));
+                }, cx);
+                this.read_patches(number, window, cx);
+            });
         } else {
             self.with_hub(window, cx, move |hub| hub.issue(&repo, number), move |this, answer, _, cx| this.take_shown(&of, number, answer, |project, issue| drop(project.issues.insert(number, Rc::new(issue))), cx));
         }
@@ -187,15 +203,17 @@ impl RoomWindow {
         let Some(project) = &mut self.github.open else { return };
         let words = project.fields.search.read(cx).value().trim().to_owned();
         if words.is_empty() && project.which == Which::Open {
-            project.found = None;
+            (project.found, project.looking) = (None, None);
             return cx.notify();
         }
-        project.looking = true;
+        self.github.searches += 1;
+        let turn = self.github.searches;
+        project.looking = Some(turn);
         let (repo, which, tab) = (project.repo.clone(), project.which, project.tab);
         let of = repo.clone();
         self.with_hub(window, cx, move |hub| Ok(if tab == Tab::Pulls { Found::Pulls(hub.find_pulls(&repo, &words, which)?) } else { Found::Issues(hub.find_issues(&repo, &words, which)?) }), move |this, found, _, cx| {
-            if let Some(project) = this.github.open.as_mut().filter(|project| project.repo == of && project.tab == tab && project.which == which) {
-                project.looking = false;
+            if let Some(project) = this.github.open.as_mut().filter(|project| project.repo == of && project.looking == Some(turn)) {
+                project.looking = None;
                 match found {
                     Ok(found) => project.found = Some(found),
                     Err(problem) => this.tell(problem.to_string(), cx),
@@ -222,7 +240,7 @@ impl RoomWindow {
     /// The projects in the side bar, with their open issues.
     pub fn project_rows(&self, cx: &Context<Self>) -> Div {
         let github = &self.github;
-        let look = |id: SharedString, label: String| named(row().id(id), &label.clone().into()).role(Role::Button).aria_label(label).tab_index(0).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)));
+        let look = |id: SharedString, label: String| named(row().id(id), &label.clone().into()).role(Role::Button).aria_label(label).tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)));
         div()
             .flex()
             .flex_col()
@@ -366,6 +384,9 @@ impl RoomWindow {
     }
 
     fn start_making(&mut self, what: Making, window: &mut Window, cx: &mut Context<Self>) {
+        if what != Making::Release && self.github.open.as_ref().is_some_and(|project| project.making == Some(what)) {
+            return;
+        }
         self.keep_typed(window, cx);
         let Some(project) = &mut self.github.open else { return };
         let branch = project.page.as_ref().and_then(|page| page.overview.as_ref()).map(|overview| overview.branch.clone()).unwrap_or_default();
@@ -374,17 +395,19 @@ impl RoomWindow {
             // It is the one that waits already, or a new one after the last release.
             return self.on_page(Act::KeepRelease { release: None }, "", window, cx, |_, _, _, _| {});
         }
-        (project.labels, project.from, project.into) = (vec![], String::new(), branch);
-        project.fields.text.update(cx, |state, cx| state.set_value("", window, cx));
+        // What was written before and not sent is still there.
+        let kept = form_place(&project.repo, what).and_then(|place| self.github.written.get(&place).cloned()).unwrap_or_default();
+        (project.labels, project.from, project.into) = (kept.labels, kept.from, if kept.into.is_empty() { branch } else { kept.into });
+        project.fields.text.update(cx, |state, cx| state.set_value(kept.text, window, cx));
         project.fields.title.update(cx, |state, cx| {
-            state.set_value("", window, cx);
+            state.set_value(kept.title, window, cx);
             state.focus(window, cx);
         });
         cx.notify();
     }
 
     /// The left side with the search field, and what is in the list.
-    pub(super) fn listing(&self, rows: Vec<AnyElement>, none: &'static str, cx: &Context<Self>) -> Div {
+    pub(super) fn listing(&self, rows: Vec<AnyElement>, cx: &Context<Self>) -> Div {
         let Some(project) = &self.github.open else { return div() };
         let (which, order) = (project.which, project.order);
         let word = |which: Which| match which {
@@ -394,7 +417,9 @@ impl RoomWindow {
         };
         let empty = rows.is_empty();
         let typed = !project.fields.search.read(cx).value().trim().is_empty();
-        let more = typed && project.found.is_none() && !project.looking;
+        let looking = project.looking.is_some();
+        let more = typed && project.found.is_none() && !looking;
+        let none = none_words(project.tab == Tab::Pulls, which);
         div()
             .w(relative(0.36))
             .min_w(px(270.))
@@ -411,7 +436,7 @@ impl RoomWindow {
                     .child(self.menu(Menu::GitHub("which"), Anchor::TopRight, picker("which", word(which)), move |_, _, cx| {
                         sheet(180.).children([Which::Open, Which::Closed, Which::All].map(|one| Item::new(word(one), word(one)).chosen(one == which).on(cx, move |this, window, cx| {
                             if let Some(project) = &mut this.github.open {
-                                (project.which, project.found) = (one, None);
+                                (project.which, project.found, project.looking) = (one, None, None);
                             }
                             this.look_on_github(window, cx);
                         }))).into_any_element()
@@ -428,13 +453,23 @@ impl RoomWindow {
                 div().flex_1().min_h_0().child(
                     div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("list-{}-{:?}", project.repo, project.tab))).child(
                         div().pb(px(12.)).children(rows)
-                            .when(project.looking, |this| this.child(waiting("Searching on GitHub…", self.beat).h(px(60.))))
-                            .when(empty && !project.looking, |this| this.child(aside(if typed { "Nothing here has these words." } else { none }).px(px(22.)).py(px(12.))))
+                            .when(looking, |this| this.child(waiting("Searching on GitHub…", self.beat).h(px(60.))))
+                            .when(empty && !looking, |this| this.child(aside(if typed { "Nothing here has these words.".into() } else { none }).px(px(22.)).py(px(12.))))
                             .when(more, |this| this.child(quiet("search-github", "Search all of GitHub’s text for this").mx(px(12.)).mt(px(4.)).on_click(cx.listener(|this, _, window, cx| this.look_on_github(window, cx))))),
                     ),
                 ),
             )
     }
+}
+
+/// Said in an empty list.
+fn none_words(pulls: bool, which: Which) -> String {
+    let which = match which {
+        Which::Open => "open ",
+        Which::Closed => "closed ",
+        Which::All => "",
+    };
+    format!("No {which}{}.", if pulls { "pull requests" } else { "issues" })
 }
 
 impl Project {
@@ -447,10 +482,36 @@ impl Project {
         }
     }
 
+    /// Where what is typed now is kept.
+    pub(super) fn place(&self) -> Option<String> {
+        match self.making {
+            Some(making) => form_place(&self.repo, making),
+            None => Some(reply_place(&self.repo, self.number()?, self.asking)),
+        }
+    }
+
     /// The words in the search field, for the list that is here already.
     pub(super) fn has(&self, title: &str, by: &str, number: u64, cx: &App) -> bool {
         let words = self.fields.search.read(cx).value().trim().to_lowercase();
         let text = format!("#{number} {title} {by}").to_lowercase();
         words.split_whitespace().all(|word| text.contains(word))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn says_what_is_missing() {
+        assert_eq!([none_words(false, Which::Open), none_words(true, Which::Closed), none_words(false, Which::All)], ["No open issues.", "No closed pull requests.", "No issues."]);
+    }
+
+    #[test]
+    fn keeps_each_text_in_its_own_place() {
+        let places = [Some(reply_place("a/b", 7, false)), Some(reply_place("a/b", 7, true)), form_place("a/b", Making::Issue), form_place("a/b", Making::Pull)];
+        assert_eq!(places.iter().flatten().collect::<BTreeSet<_>>().len(), 4);
+        assert_eq!(form_place("a/b", Making::Release), None);
     }
 }

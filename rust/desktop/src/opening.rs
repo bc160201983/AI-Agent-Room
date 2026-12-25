@@ -4,7 +4,7 @@ use agent_room_core::model::{AppSettings, CostSummary, Room};
 use agent_room_core::rooms::Access;
 use agent_room_core::secrets::{Key, random};
 use agent_room_core::store::{Claim, Store};
-use agent_room_engine::attachments::{Queued, queues};
+use agent_room_engine::attachments::{Queued, Unsent, queues, unsent};
 use agent_room_engine::phones::Phones;
 use agent_room_engine::{Brain, Engine, Event};
 use async_channel::Receiver;
@@ -29,6 +29,7 @@ pub struct Opened {
     pub settings: AppSettings,
     pub costs: CostSummary,
     pub queues: BTreeMap<String, Vec<Queued>>,
+    pub unsent: Unsent,
     pub notice: Option<String>,
     /// Some rooms could not be read. Their backups may be fine.
     pub damaged: bool,
@@ -83,7 +84,7 @@ pub fn open(folder: &Path, brain: Arc<dyn Brain>, key: Option<Key>) -> Result<Op
     if rooms.is_empty() {
         rooms.push(store.create_room("Room 1", None, false).map_err(words)?);
     }
-    let (settings, costs, queues) = (store.settings(), store.costs(), queues(&store));
+    let (settings, costs, queues, unsent) = (store.settings(), store.costs(), queues(&store), unsent(&store));
     let (tell, events) = async_channel::unbounded();
     let heard = Heard::default();
     let hears = heard.clone();
@@ -98,7 +99,7 @@ pub fn open(folder: &Path, brain: Arc<dyn Brain>, key: Option<Key>) -> Result<Op
     let keys = store.clone();
     let engine = Engine::new(store, brain, Arc::new(move |id| keys.api_key(id)), listener);
     engine.open_hub(Arc::new(crate::github_program()));
-    Ok(Opened { engine, claim, events, heard, rooms, settings, costs, queues, damaged: list_damaged, notice: (!notice.is_empty()).then(|| notice.join(" ")) })
+    Ok(Opened { engine, claim, events, heard, rooms, settings, costs, queues, unsent, damaged: list_damaged, notice: (!notice.is_empty()).then(|| notice.join(" ")) })
 }
 
 #[cfg(test)]

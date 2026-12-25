@@ -258,7 +258,7 @@ impl RoomWindow {
         let intro = "Follow rooms, send messages, approve commands and stop or continue work from the AI Agent Room phone app, from anywhere. Your other PCs running AI Agent Room can connect the same way and show this PC’s rooms. They reach this PC through Tailscale: install it on each device, and sign in to all of them with the same account. Changes here take effect at once.";
         let title = "Let phones and other PCs connect";
         let row = setting(title, format!("Listens only on this PC’s Tailscale address, port {}. Only paired phones and PCs get in, and Tailscale encrypts the connection.", access.port));
-        let toggle = named(row.id("phones-on"), &title.into()).role(Role::Switch).aria_label(title).tab_index(0).cursor_pointer().child(switch(on, false)).on_click(cx.listener(move |this, _, window, cx| this.with_phones(window, cx, move |phones| phones.set_enabled(!on))));
+        let toggle = named(row.id("phones-on"), &title.into()).role(Role::Switch).aria_label(title).tab_index(0).focus_visible(ring).cursor_pointer().child(switch(on, false)).on_click(cx.listener(move |this, _, window, cx| this.with_phones(window, cx, move |phones| phones.set_enabled(!on))));
         let state = match &access.access {
             Access::Waiting => Some(words(ASKS, "Tailscale is not connected on this PC. Start Tailscale and sign in. The app looks for it again every 30 seconds.").mt(px(12.))),
             Access::Failed(problem) => Some(words(PROBLEM, problem.clone()).mt(px(12.))),

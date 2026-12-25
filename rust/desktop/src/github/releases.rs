@@ -203,6 +203,9 @@ impl RoomWindow {
     /// Makes the release from what is in the form now.
     fn send_release(&mut self, draft: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = self.written_release(cx) else { return };
+        if new.tag.is_empty() {
+            return self.tell("Write the version first, such as v1.0.0.".into(), cx);
+        }
         let Some(project) = &mut self.github.open else { return };
         (project.typed, project.filled) = (false, Some(new.clone()));
         let (repo, tag, count) = (project.repo.clone(), new.tag.clone(), new.files.len() as u64);
@@ -247,6 +250,13 @@ impl RoomWindow {
             this.child(spinner(15.0, self.beat)).child(aside(if now.files.is_empty() { "Making the release…" } else { "Sending the files. This can take a while." })).child(quiet("stop-release", "Stop").on_click(cx.listener(|this, _, window, cx| this.on_page(Act::Stop { job: "release".into() }, "", window, cx, |_, _, _, _| {}))))
         } else {
             this.child(quiet("drop-release", "Discard").on_click(cx.listener(|this, _, window, cx| {
+                // Notes and files that are in it already are worth a question.
+                if let Some(new) = this.written_release(cx).filter(|new| !new.notes.trim().is_empty() || !new.files.is_empty())
+                    && let Some(repo) = this.github.open.as_ref().map(|project| project.repo.clone())
+                {
+                    let files = if new.files.is_empty() { "" } else { " Your files stay where they are." };
+                    return this.be_sure("Discard this release?", format!("Its version, title and notes are deleted here.{files} Nothing changes on GitHub."), "Discard", &repo, Act::DropRelease, "Discarded.", window, cx);
+                }
                 if let Some(project) = &mut this.github.open {
                     (project.typed, project.making) = (false, None);
                 }

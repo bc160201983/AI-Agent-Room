@@ -10,7 +10,7 @@ use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::work::{LiveRun, LiveWork, live_work, merge_plan, merge_step, working_replies};
 use agent_room_core::workstream::stream_agents;
-use agent_room_engine::attachments::{Attachment, Queued, save_queues};
+use agent_room_engine::attachments::{Attachment, Queued, Unsent, save_queues, save_unsent};
 use agent_room_engine::{CommandRequest, Engine, Event, Outcome, SendOptions};
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -283,7 +283,7 @@ impl Live {
 
 /// Where a message goes back to when it could not be sent.
 pub enum Back {
-    /// Into the message box, if that is still empty.
+    /// Into the message box, before what is written there by now.
     Box(Draft),
     /// To the front of the waiting messages.
     Queue(Queued),
@@ -513,6 +513,81 @@ impl RoomWindow {
             .detach();
     }
 
+    /// Saves what is typed but not sent, a moment after the typing stops.
+    pub fn typed(&mut self, cx: &mut Context<Self>) {
+        self.typed += 1;
+        let this_one = self.typed;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            this.update(cx, |this, cx| if this.typed == this_one { this.keep_unsent(cx) }).ok();
+        })
+        .detach();
+    }
+
+    /// Saves what is typed but not sent, so that it is still there after closing the app.
+    pub fn keep_unsent(&mut self, cx: &mut Context<Self>) {
+        if let Some(save) = self.unsent_save(cx) {
+            cx.background_executor().spawn(async move { save() }).detach();
+        }
+    }
+
+    /// The same when the app closes, which has to wait for it.
+    pub fn keep_unsent_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(save) = self.unsent_save(cx) {
+            save();
+        }
+    }
+
+    fn unsent_save(&mut self, cx: &mut Context<Self>) -> Option<impl FnOnce() + Send + 'static> {
+        let engine = self.engine.clone()?;
+        let unsent = self.unsent(cx);
+        self.unsent_saves += 1;
+        let (this_save, latest) = (self.unsent_saves, self.unsent_saved.clone());
+        Some(move || {
+            let mut saved = latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A later one already went ahead, or nothing is different.
+            if saved.0 < this_save {
+                saved.0 = this_save;
+                if saved.1 != unsent && save_unsent(&engine.store, &unsent).is_ok() {
+                    saved.1 = unsent;
+                }
+            }
+        })
+    }
+
+    /// Everything that is typed but not sent.
+    fn unsent(&mut self, cx: &mut Context<Self>) -> Unsent {
+        self.put_away_draft(cx);
+        self.put_away_remote(cx);
+        self.put_away_written(cx);
+        let kept = |drafts: &HashMap<String, String>| drafts.iter().filter(|(_, text)| !text.trim().is_empty()).map(|(place, text)| (place.clone(), text.clone())).collect();
+        let messages = self.drafts.iter().filter(|(_, draft)| !draft.is_empty()).map(|(room, draft)| (room.clone(), Queued { text: draft.text.clone(), files: draft.files.clone(), ..Default::default() }));
+        Unsent { messages: messages.collect(), side: kept(&self.writing.side_drafts), away: kept(&self.writing.away_drafts), github: self.github.written.clone() }
+    }
+
+    /// Puts back what was typed before the app closed.
+    pub fn take_unsent(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
+        *self.unsent_saved.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (self.unsent_saves, unsent.clone());
+        for (room, message) in unsent.messages {
+            let draft = self.drafts.entry(room).or_default();
+            if draft.is_empty() {
+                *draft = Draft { text: message.text, files: message.files };
+            }
+        }
+        for (all, kept) in [(&mut self.writing.side_drafts, unsent.side), (&mut self.writing.away_drafts, unsent.away)] {
+            for (place, text) in kept {
+                let now = all.entry(place).or_default();
+                if now.trim().is_empty() {
+                    *now = text;
+                }
+            }
+        }
+        for (place, written) in unsent.github {
+            self.github.written.entry(place).or_insert(written);
+        }
+        self.take_out_draft(window, cx);
+    }
+
     pub fn enqueue(&mut self, room: &str, text: String, files: Vec<Attachment>, cx: &mut Context<Self>) {
         let queue = self.live.queues.entry(room.to_owned()).or_default();
         // A new queue starts running even if an earlier one was paused.
@@ -631,12 +706,14 @@ impl RoomWindow {
             return;
         }
         if self.connected().is_empty() {
-            return self.tell("Connect an agent first.".into(), cx);
+            self.give_back_question(&room.id, question, window, cx);
+            return self.tell(self.no_agents().into(), cx);
         }
         self.live.answering.insert(room.id.clone());
-        let (id, to) = (room.id.clone(), room.id.clone());
-        self.work_or(window, cx, move |engine| engine.ask_side(&id, &question), |this, run, _, _| this.keep_thread(run), move |this, _, cx| {
+        let (id, to, asked) = (room.id.clone(), room.id.clone(), question.clone());
+        self.work_or(window, cx, move |engine| engine.ask_side(&id, &question), |this, run, _, _| this.keep_thread(run), move |this, window, cx| {
             this.live.answering.remove(&to);
+            this.give_back_question(&to, asked, window, cx);
             cx.notify();
         });
         cx.notify();

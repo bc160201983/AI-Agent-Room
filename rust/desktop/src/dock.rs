@@ -180,7 +180,7 @@ impl RoomWindow {
                     .gap(px(4.))
                     .mt(px(9.))
                     .child(div().id("runs-in").flex_1().min_w_0().pl(px(4.)).truncate().text_size(px(13.)).text_color(c(MUTED)).tooltip(tip(ask.folder.clone())).child(format!("Runs in {}", ask.folder)))
-                    .child(quiet("decline", "Decline").on_click(answer(false)))
+                    .child(quiet("decline", "Decline").map(|this| if ready { this.on_click(answer(false)) } else { this.opacity(0.45) }))
                     .children(here.then(|| {
                         let (id, command) = (ask.id.clone(), ask.command.trim().to_owned());
                         // A rule is one line. Longer commands are answered one by one.

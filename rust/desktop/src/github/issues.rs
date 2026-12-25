@@ -43,7 +43,7 @@ impl RoomWindow {
         }).collect();
         let (making, trouble) = (project.making, shown.and_then(|number| project.trouble.get(&number).cloned()));
         let issue = shown.and_then(|number| project.issues.get(&number).cloned());
-        let list = self.listing(rows, "No open issues.", cx);
+        let list = self.listing(rows, cx);
         let right = if making == Some(Making::Issue) {
             self.new_issue_form(page, cx)
         } else if let Some(issue) = issue {
@@ -211,7 +211,7 @@ impl RoomWindow {
         }
         let sent = text.clone();
         self.on_page(Act::Comment { number, text }, "Reply posted.", window, cx, move |this, _, window, cx| {
-            this.github.replies.remove(&(repo.clone(), number));
+            this.github.written.remove(&reply_place(&repo, number, false));
             // The user may be somewhere else, or may write the next one already.
             if let Some(project) = this.github.open.as_ref().filter(|project| project.repo == repo && project.number() == Some(number)) {
                 project.fields.reply.update(cx, |state, cx| if state.value().trim() == sent { state.set_value("", window, cx) });
@@ -343,9 +343,12 @@ impl RoomWindow {
     }
 
     pub(super) fn drop_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What is written stays for the next time.
+        self.keep_typed(window, cx);
         if let Some(project) = &mut self.github.open {
             project.making = None;
         }
+        self.fill_reply(window, cx);
         self.pick_first(window, cx);
         cx.notify();
     }
@@ -356,12 +359,19 @@ impl RoomWindow {
         if title.is_empty() {
             return;
         }
-        let labels = project.labels.clone();
-        self.on_page(Act::NewIssue { title, text, labels }, "Issue posted.", window, cx, |this, made, window, cx| this.show_made(made, window, cx));
+        let (labels, repo) = (project.labels.clone(), project.repo.clone());
+        self.on_page(Act::NewIssue { title, text, labels }, "Issue posted.", window, cx, move |this, made, window, cx| this.show_made(&repo, Making::Issue, made, window, cx));
     }
 
     /// Shows what was just made on GitHub.
-    pub(super) fn show_made(&mut self, made: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_made(&mut self, repo: &str, what: Making, made: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = form_place(repo, what) {
+            self.github.written.remove(&place);
+        }
+        // The user may be somewhere else by now.
+        let Some(project) = self.github.open.as_mut().filter(|project| project.repo == repo && project.making == Some(what)) else { return };
+        project.making = None;
+        self.fill_reply(window, cx);
         if let Some(number) = made["number"].as_u64() {
             self.choose_number(number, window, cx);
         }

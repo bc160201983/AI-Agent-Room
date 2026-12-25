@@ -30,6 +30,7 @@ use agent_room_agents::release::{AppUpdate, AppUpdates};
 use agent_room_agents::updates::{CliUpdate, Updater};
 use agent_room_core::store::Claim;
 use agent_room_core::work::LiveWork;
+use agent_room_engine::attachments::Unsent;
 use agent_room_engine::editors::find_editors;
 use agent_room_engine::notify::Alerts;
 use agent_room_engine::pcs::{Pc, Pcs};
@@ -145,6 +146,11 @@ pub struct RoomWindow {
     pub docked: BTreeSet<String>,
     pub threads: Vec<JoinHandle<()>>,
     pub queue_saves: u64,
+    /// The same for what is typed but not sent, with what was saved last.
+    pub unsent_saves: u64,
+    pub unsent_saved: Arc<Mutex<(u64, Unsent)>>,
+    /// Counts the changes to what is typed, so that it is saved once the typing stops.
+    pub typed: u64,
     pub latest_save: Arc<Mutex<u64>>,
     /// The turn of the working rings.
     pub beat: usize,
@@ -161,6 +167,8 @@ pub struct RoomWindow {
     pub tall: HashSet<String>,
     /// What was copied last, and whether that worked.
     pub copied: Option<String>,
+    /// Counts what was copied, so that the mark of a newer copy stays its full time.
+    copies: u64,
     pub view: View,
     pub task: Option<String>,
     pub picture: Option<OpenPicture>,
@@ -240,6 +248,9 @@ impl RoomWindow {
             docked: BTreeSet::new(),
             threads: vec![],
             queue_saves: 0,
+            unsent_saves: 0,
+            unsent_saved: Arc::default(),
+            typed: 0,
             latest_save: Arc::default(),
             beat: 0,
             ticking: false,
@@ -250,6 +261,7 @@ impl RoomWindow {
             focused: HashMap::new(),
             tall: HashSet::new(),
             copied: None,
+            copies: 0,
             view: View::List,
             task: None,
             picture: None,
@@ -319,6 +331,7 @@ impl RoomWindow {
         (self.settings, self.costs, self.notice) = (opened.settings.into(), opened.costs.into(), opened.notice);
         self.damaged = opened.damaged;
         self.show(0, window, cx);
+        self.take_unsent(opened.unsent, window, cx);
         self.look_for_agents(window, cx);
         self.read_usage(window, cx);
         self.follow_news(opened.heard, window, cx);
@@ -389,6 +402,7 @@ impl RoomWindow {
             cx.notify();
             return false;
         }
+        self.keep_unsent_now(cx);
         if let Some(app) = &self.app_updates {
             app.stop();
         }
@@ -437,6 +451,8 @@ impl RoomWindow {
     /// Opens a room at its latest message.
     pub fn show(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(at).cloned() else { return };
+        // A new name that is being typed belongs to the room that was open until now.
+        self.renamed(true, window, cx);
         self.keep_fields(window, cx);
         self.put_away_draft(cx);
         self.put_away_remote(cx);
@@ -446,7 +462,6 @@ impl RoomWindow {
         self.open = at;
         self.find = None;
         self.selection = None;
-        self.browse.renaming = None;
         self.task = None;
         self.picture = None;
         self.menu = None;
@@ -589,12 +604,17 @@ impl RoomWindow {
     pub fn copy(&mut self, key: String, text: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
         self.copied = Some(key);
+        self.copies += 1;
+        let this_one = self.copies;
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1800)).await;
             this.update(cx, |this, cx| {
-                this.copied = None;
-                cx.notify();
+                // Something else may have been copied since.
+                if this.copies == this_one {
+                    this.copied = None;
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -604,6 +624,8 @@ impl RoomWindow {
     /// Escape closes what is on top. With nothing open it stops the work, like the button beside the message box.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let room = self.shown().id.clone();
+        // While a room of another PC opens, nothing on the screen says that the agents of the room behind it would stop.
+        let busy = !self.opens_elsewhere() && self.live.busy(&room);
         if self.leaving {
             self.stay(window, cx);
         } else if self.menu.is_some() {
@@ -613,18 +635,17 @@ impl RoomWindow {
         } else if self.dialog.is_some() {
             self.close_dialog(window, cx);
         } else if self.setup.is_some() {
-            self.setup = None;
-            self.focus_prompt(window, cx);
+            self.leave_setup(window, cx);
         } else if self.prefs.is_some() {
-            self.close_settings(window, cx);
+            self.leave_settings(window, cx);
         } else if self.browse.renaming.is_some() {
             self.renamed(false, window, cx);
         } else if self.drawer {
             self.hide_bar(cx);
             self.focus_prompt(window, cx);
-        } else if self.find.as_ref().is_some_and(|find| find.is_focused(window, cx) || !self.live.busy(&room)) {
+        } else if self.find.as_ref().is_some_and(|find| find.is_focused(window, cx) || !busy) {
             self.close_find(window, cx);
-        } else if self.live.busy(&room) && self.focus.is_focused(window) && self.github.open.is_none() {
+        } else if busy && self.focus.is_focused(window) && self.github.open.is_none() {
             self.stop(&room, window, cx);
         } else {
             return cx.propagate();
@@ -928,7 +949,7 @@ pub fn question(title: impl Into<SharedString>, words: String) -> Div {
 /// Something that can be clicked, or reached with Tab and pressed.
 pub fn pressable(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
-    named(div().id(id).role(Role::Button).aria_label(label.clone()).tab_index(0).cursor_pointer(), &label)
+    named(div().id(id).role(Role::Button).aria_label(label.clone()).tab_index(0).focus_visible(ring).cursor_pointer(), &label)
 }
 
 /// Lets a test find this by its name.

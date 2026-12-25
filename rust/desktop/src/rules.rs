@@ -142,13 +142,13 @@ impl RoomWindow {
             1 => "Once".into(),
             n => format!("Up to {n} times"),
         };
-        let trigger = select("rule-retries").child(div().flex_1().child(tries(retries))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select("rule-retries", format!("Retries, {}", tries(retries))).child(div().flex_1().child(tries(retries))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
         let retry = self.menu(Menu::Setup("retries"), Anchor::TopLeft, trigger, move |_, _, cx| {
             sheet(240.).children((0..=5).map(|n| Item::new(("retry", n), tries(n)).chosen(n == retries).on(cx, move |this, _, cx| this.pick(cx, |setup| setup.rules.rules.retries = (n as f64).into())))).into_any_element()
         }, cx)
         .trigger_style(StyleRefinement::default().w_full());
         let chosen = rules.reviewer.as_ref().map(|r| r.provider_id.clone());
-        let trigger = select("rule-reviewer").children(chosen.as_ref().map(|id| mark(id, 16.0))).child(div().flex_1().child(chosen.as_ref().map_or("Any other agent".to_owned(), |id| short_label(id).into()))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select("rule-reviewer", "Who reviews").children(chosen.as_ref().map(|id| mark(id, 16.0))).child(div().flex_1().child(chosen.as_ref().map_or("Any other agent".to_owned(), |id| short_label(id).into()))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
         let reviewer = self.menu(Menu::Setup("reviewer"), Anchor::TopLeft, trigger, move |this, _, cx| {
             let any = Item::new("reviewer-any", "Any other agent").detail("Never the one that did the work").chosen(chosen.is_none()).on(cx, |this, _, cx| this.pick(cx, |setup| setup.rules.rules.reviewer = None));
             let list: Vec<AgentChoice> = this.connected().into_iter().map(|a| AgentChoice { provider_id: a.id.clone(), model: a.model.clone(), reasoning_effort: a.reasoning_effort.clone(), ..Default::default() }).collect();
@@ -178,7 +178,7 @@ impl RoomWindow {
             let (id, duty) = (agent.provider_id.clone(), fields.duty(&agent.provider_id));
             let names: [&'static str; 5] = ["duty-0", "duty-1", "duty-2", "duty-3", "duty-4"];
             let name = names[at.min(4)];
-            let trigger = select(name).w(px(170.)).h(px(32.)).child(div().flex_1().child(duty_name(&duty))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+            let trigger = select(name, format!("{}, {}", short_label(&agent.provider_id), duty_name(&duty))).w(px(170.)).h(px(32.)).child(div().flex_1().child(duty_name(&duty))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
             let agent = id.clone();
             let choice = self.menu(Menu::Setup(name), Anchor::TopRight, trigger, move |_, _, cx| {
                 sheet(240.)

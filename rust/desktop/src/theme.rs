@@ -25,6 +25,8 @@ pub const ASKS: u32 = 0xf5cd85;
 pub const BAD: u32 = 0xf08377;
 pub const PAPER: u32 = 0xf2f2f4;
 pub const INK: u32 = 0x111113;
+/// The line around what the keyboard is on.
+pub const FOCUS: u32 = 0xc9c9d2;
 /// A part of a bar or a dot that means nothing yet.
 pub const IDLE: u32 = 0x37373d;
 
@@ -94,4 +96,15 @@ pub fn init(cx: &mut App) {
         colors.table_head_foreground = c(TEXT);
         colors.table_row_border = c(EDGE);
     });
+}
+
+/// Shows where the keyboard is. It only shows while keys are used, never after a click.
+pub fn ring(style: StyleRefinement) -> StyleRefinement {
+    style.shadow(vec![BoxShadow::new(px(0.), px(0.), c(FOCUS).into()).spread_radius(px(1.5)).inset()])
+}
+
+/// The same around something that is white itself.
+pub fn outer_ring(style: StyleRefinement) -> StyleRefinement {
+    let line = |color: u32, wide: f32| BoxShadow::new(px(0.), px(0.), c(color).into()).spread_radius(px(wide));
+    style.shadow(vec![line(FOCUS, 3.5), line(CARD, 2.)])
 }

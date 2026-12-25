@@ -43,7 +43,7 @@ impl RoomWindow {
         let show = cx.listener(|this: &mut Self, _: &ClickEvent, window, cx| {
             this.keep_typed(window, cx);
             if let Some(project) = &mut this.github.open {
-                project.sorting = true;
+                (project.sorting, project.making) = (true, None);
             }
             cx.notify();
         });
@@ -52,7 +52,7 @@ impl RoomWindow {
             return look(label).child(spinner(13.0, self.beat)).child(label).on_click(show).into_any_element();
         }
         if let Some(sort) = &page.sort {
-            return look("Look at the suggestions").border_color(c(LIVE)).children(sort.by.as_ref().map(|by| mark(by, 14.0))).child(format!("{} suggestions", sort.rows.len())).on_click(show).into_any_element();
+            return look("Look at the suggestions").border_color(c(LIVE)).children(sort.by.as_ref().map(|by| mark(by, 14.0))).child(plural(sort.rows.len() as u64, "suggestion", "suggestions")).on_click(show).into_any_element();
         }
         let trigger = look("Sort with an agent").tooltip(tip("An agent reads the open issues and suggests labels, duplicates and replies. Nothing changes on GitHub until you agree.")).child(match page.writers.first() {
             Some(by) if page.writers.len() == 1 => mark(by, 14.0),
@@ -123,7 +123,11 @@ impl RoomWindow {
                 let repo = page.line.repo.clone();
                 this.child(back())
                     .child(quiet("drop-sort", "Discard").on_click(cx.listener(|this, _, window, cx| this.on_page(Act::DropSort, "", window, cx, |_, _, _, _| {}))))
-                    .child(button("apply", label.clone(), true).min_h(px(30.)).when(ticked == 0, |this| this.opacity(0.45)).child(label.clone()).on_click(cx.listener(move |this, _, window, cx| if ticked > 0 { this.be_sure(format!("Apply {ticked} suggestions?"), result(&rows), "Apply", &repo, Act::Apply, "", window, cx) })))
+                    .child(button("apply", label.clone(), true).min_h(px(30.)).when(ticked == 0, |this| this.opacity(0.45)).child(label.clone()).on_click(cx.listener(move |this, _, window, cx| if ticked > 0 {
+                        // The words in the open reply count, not the ones from before it was changed.
+                        this.keep_wording(window, cx);
+                        this.be_sure(format!("Apply {}?", plural(ticked as u64, "suggestion", "suggestions")), result(&rows), "Apply", &repo, Act::Apply, "", window, cx);
+                    })))
             });
         let count = |kind: Kind| sort.rows.iter().filter(|row| of_kind(row, kind)).count();
         let kind = project.kind;
@@ -185,6 +189,7 @@ impl RoomWindow {
                 let words = if open { "Hide the reply" } else { "Reply ready" };
                 let button = if narrow { small_button(("see-reply", number as usize), glyph::MESSAGE_SQUARE, 14.0, words) } else { quiet(("see-reply", number as usize), words).child(icon(glyph::MESSAGE_SQUARE, 13.0, MUTED)) };
                 this.child(button.on_click(cx.listener(move |this, _, window, cx| {
+                    this.keep_wording(window, cx);
                     let Some(project) = &mut this.github.open else { return };
                     project.wording = if open { None } else { Some(number) };
                     project.fields.reply.update(cx, |state, cx| state.set_value(if open { String::new() } else { reply.clone().unwrap_or_default() }, window, cx));
@@ -212,6 +217,17 @@ impl RoomWindow {
                         }))),
                 )
         }))
+    }
+
+    /// Keeps the suggested reply that is open, as it is written now.
+    pub(super) fn keep_wording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.github.open.as_ref().filter(|project| project.sorting) else { return };
+        let (Some(number), Some(page)) = (project.wording, &project.page) else { return };
+        let text = project.fields.reply.read(cx).value().to_string();
+        let known = page.sort.as_ref().and_then(|sort| sort.rows.iter().find(|row| row.number == number));
+        if known.is_some_and(|row| row.reply.as_deref().unwrap_or_default().trim() != text.trim()) && !self.job_runs("apply") {
+            self.on_page(Act::Reword { number, text: Some(text) }, "", window, cx, |_, _, _, _| {});
+        }
     }
 
     fn reword(&mut self, number: u64, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {

@@ -243,7 +243,7 @@ impl RoomWindow {
         row.child(div().w(px(13.)).flex_none())
             .child(icon(glyph::FILE_CODE_2, 14.0, FAINT))
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(self.add_button(format!("add-{path}"), &path, cx).opacity(0.0).group_hover("file", |s| s.opacity(1.0)))
+            .child(self.add_button(format!("add-{path}"), &path, cx).opacity(0.0).group_hover("file", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .on_click(cx.listener(move |this, _, window, cx| this.open_file(&path, None, window, cx)))
     }
@@ -311,7 +311,7 @@ impl RoomWindow {
     pub fn render_project(&self, folder: Option<&str>, cx: &Context<Self>) -> Stateful<Div> {
         let open = self.browse.open;
         let label = if folder.is_some() { "Project files" } else { "Open project" };
-        let row = named(div().id("folder"), &label.into()).role(Role::Button).aria_label(label).tab_index(0).cursor_pointer().flex().items_center().gap(px(10.)).w_full().h(px(31.)).px(px(10.)).rounded(px(7.)).text_color(c(SOFT)).hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)));
+        let row = named(div().id("folder"), &label.into()).role(Role::Button).aria_label(label).tab_index(0).focus_visible(ring).cursor_pointer().flex().items_center().gap(px(10.)).w_full().h(px(31.)).px(px(10.)).rounded(px(7.)).text_color(c(SOFT)).hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)));
         let Some(path) = folder else {
             return row.tooltip(tip("Choose the folder the agents work in")).on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))).child(icon(glyph::FOLDER_PLUS, 16.0, FAINT)).child("Open project");
         };

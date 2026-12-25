@@ -1,6 +1,7 @@
 //! Rooms, workstreams, the project folder and the agents. Mirrors `src/components/Sidebar.tsx`.
 
 use crate::glyphs as glyph;
+use crate::composer::without_playbook;
 use crate::dock::one_line;
 use crate::icons::{icon, logo, mark, spinner};
 use crate::settings::Page;
@@ -52,7 +53,7 @@ impl RoomWindow {
         let line = named(row().id(SharedString::from(format!("remote-{at}-{n}"))), &label.clone().into())
             .role(Role::Button)
             .aria_label(label.clone())
-            .tab_index(0)
+            .tab_index(0).focus_visible(ring)
             .cursor_pointer()
             .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)))
             .when(current, |this| this.bg(c(HOVER)).text_color(c(TEXT)))
@@ -82,7 +83,7 @@ impl RoomWindow {
             .group("room")
             .role(Role::Button)
             .aria_label(room.name.clone())
-            .tab_index(0)
+            .tab_index(0).focus_visible(ring)
             .cursor_pointer()
             .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)))
             .when(current, |this| this.bg(c(HOVER)).text_color(c(TEXT)))
@@ -93,7 +94,7 @@ impl RoomWindow {
             .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(px(12.5)).text_color(c(MUTED)).child(format!("{done}/{}", tasks.len()))))
             .when(current, |this| {
                 let label = if room.is_workstream() { "Rename workstream" } else { "Rename room" };
-                this.child(small_button("rename", glyph::PENCIL, 13.0, label).my(px(-3.)).opacity(0.0).group_hover("room", |s| s.opacity(1.0)).on_click(cx.listener(|this, _, window, cx| {
+                this.child(small_button("rename", glyph::PENCIL, 13.0, label).my(px(-3.)).opacity(0.0).group_hover("room", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.rename(window, cx);
                 })))
@@ -112,7 +113,7 @@ impl RoomWindow {
             .child(div().flex().flex_col().gap(px(1.)).children(chats.into_iter().map(|at| self.room_row(at, cx))))
             .child(section("Workstreams").child(div().flex_1()).child(small_button("new-stream", glyph::PLUS, 17.0, "New workstream").on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx)))))
             .when(streams.is_empty(), |this| this.child(
-                named(row().id("start-stream"), &"Start a workstream".into()).role(Role::Button).aria_label("Start a workstream").tab_index(0).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT))).tooltip(tip("Give agents a goal and let an orchestrator plan and check the work")).on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx))).child(icon(glyph::WORKFLOW, 15.0, FAINT)).child("Start a workstream"),
+                named(row().id("start-stream"), &"Start a workstream".into()).role(Role::Button).aria_label("Start a workstream").tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT))).tooltip(tip("Give agents a goal and let an orchestrator plan and check the work")).on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx))).child(icon(glyph::WORKFLOW, 15.0, FAINT)).child("Start a workstream"),
             ))
             .child(div().flex().flex_col().gap(px(1.)).children(streams.into_iter().map(|at| self.room_row(at, cx))))
             .child(self.projects_heading(cx))
@@ -127,7 +128,7 @@ impl RoomWindow {
                     .role(Role::Button)
                     .aria_label("Playbooks")
                     .aria_expanded(books)
-                    .tab_index(0)
+                    .tab_index(0).focus_visible(ring)
                     .cursor_pointer()
                     .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)))
                     .on_click(self.flip("playbooks".into(), cx))
@@ -144,7 +145,10 @@ impl RoomWindow {
                         .text_color(c(MUTED))
                         .tooltip(tip(book.description))
                         .when(!usable, |this| this.opacity(0.45))
-                        .when(usable, |this| this.cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT))).on_click(cx.listener(move |this, _, window, cx| this.start_playbook(at, "", window, cx))))
+                        .when(usable, |this| this.role(Role::Button).aria_label(book.name).tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT))).on_click(cx.listener(move |this, _, window, cx| {
+                            let typed = this.prompt_text(cx);
+                            this.start_playbook(at, without_playbook(&typed), window, cx);
+                        })))
                         .child(book.name)
                 }))
             });
@@ -162,7 +166,7 @@ impl RoomWindow {
                 .relative()
                 .role(Role::Button)
                 .aria_label(label.clone())
-                .tab_index(0)
+                .tab_index(0).focus_visible(ring)
                 .cursor_pointer()
                 .hover(|s| s.border_color(c(EDGE_STRONG)))
                 .tooltip(tip(label))

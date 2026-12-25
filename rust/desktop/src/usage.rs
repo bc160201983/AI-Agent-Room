@@ -397,7 +397,7 @@ impl RoomWindow {
                 let share = standing.used as f64 / *limit.tokens * 100.0;
                 let frees = standing.frees.map(|at| format!(" There is room again {}.", until(at - now_ms()))).unwrap_or_default();
                 let id = stops.clone();
-                let toggle = named(div().id(SharedString::from(format!("stop-at-{name}"))), &SharedString::from(format!("Stop {name} at the limit"))).role(Role::Switch).aria_label(format!("Stop {name} at the limit")).tab_index(0).cursor_pointer().flex().items_center().justify_between().gap(px(14.)).mt(px(9.)).text_color(c(SOFT)).child(div().flex_1().min_w_0().child("Send nothing more at the limit")).child(switch(limit.stop, false)).on_click(cx.listener(move |this, _, window, cx| {
+                let toggle = named(div().id(SharedString::from(format!("stop-at-{name}"))), &SharedString::from(format!("Stop {name} at the limit"))).role(Role::Switch).aria_label(format!("Stop {name} at the limit")).tab_index(0).focus_visible(ring).cursor_pointer().flex().items_center().justify_between().gap(px(14.)).mt(px(9.)).text_color(c(SOFT)).child(div().flex_1().min_w_0().child("Send nothing more at the limit")).child(switch(limit.stop, false)).on_click(cx.listener(move |this, _, window, cx| {
                     let id = id.clone();
                     this.change_limits(window, cx, move |limits| limits.agents.entry(id.clone()).or_default().stop ^= true);
                 }));

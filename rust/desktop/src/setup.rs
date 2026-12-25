@@ -6,7 +6,7 @@ use crate::icons::{Glyph, icon, mark, spinner};
 use crate::inspector::Panel;
 use crate::live::Back;
 use crate::composer::Draft;
-use crate::menu::{Item, Menu, button, sheet, switch, tick, title};
+use crate::menu::{Item, Menu, button, sheet, small, switch, tick, title};
 use crate::rules::{Page, RuleFields};
 use crate::theme::*;
 use crate::window::{RoomWindow, backdrop, icon_button, pressable, tip};
@@ -67,9 +67,28 @@ pub struct Setup {
     issue: Option<(String, u64)>,
     error: Option<String>,
     saving: bool,
+    /// Everything that was chosen and written when the form opened, or when the app itself filled it in.
+    before: String,
+    /// The user wants to close it, and is asked about what they wrote.
+    leaving: bool,
 }
 
 impl Setup {
+    /// Everything the user can choose and write here, to see whether something is different. The kind of work isn't in it,
+    /// because choosing one again takes a click.
+    fn written(&self, cx: &App) -> String {
+        let line = |state: &Entity<InputState>| state.read(cx).value();
+        format!("{:?}", (
+            (line(&self.name), line(&self.check), line(&self.branch_name), self.goal.read(cx).value()),
+            (&self.folder, self.read_only, &self.orchestrator, self.agents(), self.parallel, &self.branch, &self.autonomy),
+            (self.rules.on, &self.rules.rules, self.rules.read(cx), self.rules.commands(cx)),
+        ))
+    }
+
+    fn changed(&self, cx: &App) -> bool {
+        self.before != self.written(cx)
+    }
+
     fn main_agent(&self) -> &AgentChoice {
         if self.same { &self.orchestrator } else { &self.agent }
     }
@@ -136,12 +155,31 @@ pub fn field(label: &'static str) -> Div {
 }
 
 /// A box that looks like a text field and opens something.
-pub fn select(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).w_full().flex().items_center().gap(px(10.)).h(px(36.)).px(px(11.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).text_size(px(14.)).cursor_pointer().hover(|s| s.border_color(c(0x4d4d55)))
+pub fn select(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    div().id(id).role(Role::Button).aria_label(label.into()).tab_index(0).focus_visible(ring).w_full().flex().items_center().gap(px(10.)).h(px(36.)).px(px(11.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).text_size(px(14.)).cursor_pointer().hover(|s| s.border_color(c(0x4d4d55)))
 }
 
 pub fn well(input: Input) -> Div {
     div().h(px(36.)).flex().items_center().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(input.appearance(false).bordered(false).text_size(px(14.)))
+}
+
+/// Asks at the foot of a form whether to close it without what was written in it.
+pub fn leave_row(words: &'static str, stay: fn(&mut RoomWindow, &mut Window, &mut Context<RoomWindow>), leave: fn(&mut RoomWindow, &mut Window, &mut Context<RoomWindow>), cx: &Context<RoomWindow>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .min_h(px(48.))
+        .pl(px(26.))
+        .pr(px(19.))
+        .border_t_1()
+        .border_color(c(LINE))
+        .text_size(px(13.5))
+        .text_color(c(ASKS))
+        .child(div().flex_1().min_w_0().child(words))
+        .child(small("keep-editing", "Keep editing", false).child("Keep editing").on_click(cx.listener(move |this, _, window, cx| stay(this, window, cx))))
+        .child(small("discard", "Discard", false).child("Discard").on_click(cx.listener(move |this, _, window, cx| leave(this, window, cx))))
 }
 
 impl RoomWindow {
@@ -160,6 +198,7 @@ impl RoomWindow {
             state.set_value(brief.goal, window, cx);
             state.focus(window, cx);
         });
+        setup.before = setup.written(cx);
         self.look_at_folder(window, cx);
     }
 
@@ -225,8 +264,13 @@ impl RoomWindow {
             issue: None,
             error: None,
             saving: false,
+            before: String::new(),
+            leaving: false,
             purpose,
         });
+        if let Some(setup) = &mut self.setup {
+            setup.before = setup.written(cx);
+        }
         self.menu = None;
         self.look_at_folder(window, cx);
         cx.notify();
@@ -246,6 +290,15 @@ impl RoomWindow {
         });
     }
 
+    /// Closes the form. What the user wrote in it asks first.
+    pub fn leave_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.saving && setup.changed(cx)) {
+            setup.leaving = !setup.leaving;
+            return cx.notify();
+        }
+        self.close_setup(window, cx);
+    }
+
     fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = None;
         self.menu = None;
@@ -256,7 +309,7 @@ impl RoomWindow {
     /// Changes a choice from a button in the dialog.
     pub fn pick(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Setup)) {
         if let Some(setup) = &mut self.setup {
-            setup.error = None;
+            (setup.error, setup.leaving) = (None, false);
             change(setup);
             cx.notify();
         }
@@ -265,7 +318,8 @@ impl RoomWindow {
     /// Goes on from the kind of work to its details.
     fn next_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(setup) = &mut self.setup else { return };
-        setup.choosing = false;
+        let changed = setup.changed(cx);
+        (setup.choosing, setup.leaving) = (false, false);
         setup.goal.update(cx, |goal, cx| {
             // A goal the user wrote stays. Only a suggestion they left as it was is swapped.
             let written = goal.value();
@@ -274,6 +328,10 @@ impl RoomWindow {
             }
             goal.focus(window, cx);
         });
+        // A goal that the app filled in is nothing the user would miss.
+        if !changed {
+            setup.before = setup.written(cx);
+        }
         cx.notify();
     }
 
@@ -430,10 +488,14 @@ impl RoomWindow {
             .bg(c(CARD))
             .shadow_lg()
             .child(
-                div().flex().flex_none().items_center().justify_between().pt(px(17.)).pr(px(17.)).pb(px(11.)).pl(px(26.)).child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(heading)).child(icon_button("close-setup", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.close_setup(window, cx)))),
+                div().flex().flex_none().items_center().justify_between().pt(px(17.)).pr(px(17.)).pb(px(11.)).pl(px(26.)).child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(heading)).child(icon_button("close-setup", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.leave_setup(window, cx)))),
             )
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().id(SharedString::from(format!("setup-body-{choosing}-{:?}", setup.page))).child(body))
             .children(setup.error.clone().map(|error| div().flex_none().px(px(26.)).pb(px(14.)).text_size(px(13.5)).text_color(c(0xf3a198)).child(error)))
+            .when(setup.leaving, |this| {
+                let words = if changing { "Your changes are not saved." } else { "What you wrote here is not saved. Close anyway?" };
+                this.child(leave_row(words, |this, _, cx| this.pick(cx, |_| {}), Self::close_setup, cx))
+            })
             .child(foot);
         backdrop("setup-layer", &self.layers.setup).child(card).into_any_element()
     }
@@ -472,9 +534,7 @@ impl RoomWindow {
         let goal = field("Goal").child(div().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(&setup.goal).appearance(false).bordered(false).aria_label("Goal").text_size(px(14.)).line_height(px(21.))));
         let folder = field("Where it runs")
             .child(
-                select("setup-folder")
-                    .role(Role::Button)
-                    .tab_index(0)
+                select("setup-folder", setup.folder.as_ref().map_or_else(|| "Choose the folder".to_owned(), |folder| format!("Folder, {folder}")))
                     .child(icon(glyph::FOLDER_OPEN, 16.0, MUTED))
                     .child(div().flex_1().min_w_0().truncate().child(setup.folder.clone().unwrap_or_else(|| "Choose a folder on this computer".into())))
                     .child(div().flex_none().underline().child(if setup.folder.is_some() { "Change" } else { "Choose" }))
@@ -513,7 +573,7 @@ impl RoomWindow {
             )
         }));
         let level = setup.autonomy.clone();
-        let trigger = select("setup-autonomy").child(icon(autonomy_glyph(&level), 16.0, MUTED)).child(div().flex_1().child(autonomy_title(&level))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select("setup-autonomy", format!("Autonomy, {}", autonomy_title(&level))).child(icon(autonomy_glyph(&level), 16.0, MUTED)).child(div().flex_1().child(autonomy_title(&level))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
         let about = AUTONOMY_LEVELS.iter().find(|l| l.id == level).map_or("", |l| l.desc);
         let autonomy = field("Autonomy").child(self.menu(Menu::Setup("autonomy"), Anchor::TopLeft, trigger, move |_, _, cx| autonomy_rows(&level, |this, level, _, cx| this.pick(cx, |setup| setup.autonomy = level), cx), cx).trigger_style(StyleRefinement::default().w_full())).child(hint(if locked { format!("No commands run while the project is read only. {LATER}") } else { about.into() }));
         let same = setup.same;
@@ -605,7 +665,7 @@ impl RoomWindow {
         let together = setup.together();
         let count = if together { setup.parallel } else { 1 };
         let words = |n: u32| if n == 1 { "One at a time".to_owned() } else { format!("{n} at once") };
-        let trigger = select("setup-parallel").child(div().flex_1().child(words(count))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select("setup-parallel", format!("Agents at once, {}", words(count))).child(div().flex_1().child(words(count))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
         let choice = if together {
             self.menu(Menu::Setup("parallel"), Anchor::TopLeft, trigger, move |_, _, cx| {
                 sheet(292.).children((1..=MAX_PARALLEL).map(|n| Item::new(("at-once", n as usize), words(n)).chosen(n == count).on(cx, move |this, _, cx| this.pick(cx, |setup| setup.parallel = n)))).into_any_element()
@@ -630,7 +690,7 @@ impl RoomWindow {
         let connected = self.connected().iter().any(|a| a.id == value.provider_id);
         let name = if connected { model_name(value) } else { format!("{} (not connected)", short_label(&value.provider_id)) };
         let (menu, effort_menu) = if label == "Agent" { ("agent", "agent-effort") } else { ("orchestrator", "orchestrator-effort") };
-        let trigger = select(menu).child(mark(&value.provider_id, 16.0)).child(div().flex_1().min_w_0().truncate().child(name)).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select(menu, format!("{label}, {name}")).child(mark(&value.provider_id, 16.0)).child(div().flex_1().min_w_0().truncate().child(name)).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
         let current = value.clone();
         let model = self.menu(Menu::Setup(menu), Anchor::TopLeft, trigger, move |this, _, cx| {
             let Some(team) = this.team.clone() else { return div().into_any_element() };
@@ -653,7 +713,7 @@ impl RoomWindow {
             list.into_any_element()
         }, cx)
         .trigger_style(StyleRefinement::default().w_full());
-        let trigger = select(effort_menu).child(div().flex_1().min_w_0().truncate().child(words(&effort))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select(effort_menu, format!("{label}, {}", words(&effort))).child(div().flex_1().min_w_0().truncate().child(words(&effort))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
         let effort = if levels.len() < 2 {
             trigger.opacity(0.45).cursor_default().tooltip(tip(format!("{} has no effort setting here.", short_label(&value.provider_id)))).into_any_element()
         } else {

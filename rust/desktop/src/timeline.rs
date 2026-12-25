@@ -242,7 +242,7 @@ impl RoomWindow {
     fn turn_actions(&self, message: &RoomMessage, busy: bool, cx: &Context<Self>) -> Div {
         let others: Vec<ProviderId> = self.connected().into_iter().map(|a| a.id.clone()).filter(|id| Some(id) != message.provider_id.as_ref()).collect();
         let look = |id: &str, glyph: Glyph, label: &'static str, about: &'static str| {
-            div().id(SharedString::from(format!("{id}-{}", message.id))).flex().items_center().gap(px(7.)).min_h(px(28.)).px(px(9.)).rounded(px(7.)).text_size(px(13.)).text_color(c(MUTED)).tooltip(tip(about)).child(icon(glyph, 14.0, MUTED)).child(label).when(busy, |this| this.opacity(0.45)).when(!busy, |this| this.cursor_pointer().hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))))
+            pressable(SharedString::from(format!("{id}-{}", message.id)), label).flex().items_center().gap(px(7.)).min_h(px(28.)).px(px(9.)).rounded(px(7.)).text_size(px(13.)).text_color(c(MUTED)).tooltip(tip(about)).child(icon(glyph, 14.0, MUTED)).child(label).when(busy, |this| this.opacity(0.45).cursor_default()).when(!busy, |this| this.hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))))
         };
         let choose = |which: Menu, trigger: Stateful<Div>, verb: &'static str, act: fn(&mut Self, String, ProviderId, &mut Window, &mut Context<Self>)| {
             if busy {
@@ -306,11 +306,11 @@ impl RoomWindow {
             .child(div().flex_1())
             .when(!message.content.is_empty(), |this| {
                 let button = self.copy_button(format!("copy-{}", message.id), "Copy response", &message.content, cx);
-                this.child(button.opacity(if self.copied.is_some() { 1.0 } else { 0.0 }).group_hover("heading", |s| s.opacity(1.0)))
+                this.child(button.opacity(if self.copied.as_ref() == Some(&format!("copy-{}", message.id)) { 1.0 } else { 0.0 }).group_hover("heading", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)))
             })
             .when(self.remote.is_none() && message.workstream.is_none() && !message.content.is_empty() && !self.live.busy(&self.rooms[self.open].id) && !self.rooms[self.open].is_workstream(), |this| {
                 let id = message.id.clone();
-                this.child(crate::window::small_button(SharedString::from(format!("fork-{id}")), glyph::GIT_FORK, 14.0, "Fork from here").opacity(0.0).group_hover("heading", |s| s.opacity(1.0)).on_click(cx.listener(move |this, _, window, cx| this.fork(Some(id.clone()), window, cx))))
+                this.child(crate::window::small_button(SharedString::from(format!("fork-{id}")), glyph::GIT_FORK, 14.0, "Fork from here").opacity(0.0).group_hover("heading", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(move |this, _, window, cx| this.fork(Some(id.clone()), window, cx))))
             })
             .when(!short.is_empty(), |this| this.child(div().id(SharedString::from(format!("facts-{}", message.id))).flex_none().text_size(px(13.5)).text_color(c(MUTED)).tooltip(tip(full)).child(short)))
     }

@@ -297,7 +297,7 @@ impl RoomWindow {
                     .id(("alert", at))
                     .role(Role::Button)
                     .aria_label(item.title.clone())
-                    .tab_index(0)
+                    .tab_index(0).focus_visible(ring)
                     .cursor_pointer()
                     .flex()
                     .items_start()
