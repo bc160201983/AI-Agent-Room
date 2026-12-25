@@ -84,7 +84,7 @@ pub struct NewPull {
 }
 
 /// A name for passwords and keys, or a file in a folder that programs keep them in, such as .ssh.
-fn private_place(path: &str) -> bool {
+pub(super) fn private_place(path: &str) -> bool {
     let mut parts = path.rsplit('/');
     parts.next().is_some_and(is_private) || parts.any(|folder| folder.starts_with('.') && is_private(folder))
 }

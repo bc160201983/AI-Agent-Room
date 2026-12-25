@@ -6,6 +6,7 @@
 
 mod act;
 mod ask;
+mod create;
 mod gh;
 pub(crate) mod phone;
 mod read;
@@ -14,6 +15,7 @@ mod tests;
 
 pub use act::{NewPull, NewRelease, Reason, checked, good_tag, next_tag};
 pub use ask::{Guess, PLACE, Sorting, writers};
+pub use create::{Created, First, LeftOut, NewRepo, Why, repo_name};
 pub use gh::{Call, Gh, Program};
 pub use read::{Asset, Changed, Check, Choice, Comment, Fit, Issue, IssueLine, Label, Named, Overview, Patch, Pull, PullLine, Release, Review, Standing, Which};
 
@@ -211,6 +213,8 @@ pub struct Beside {
     pub uncommitted: usize,
     /// There is work on a branch of its own that no pull request has yet.
     pub can_make: bool,
+    /// Nothing of the folder is on GitHub yet, because the project there is still empty.
+    pub empty: bool,
     /// The open issues, to choose the one that the room works on.
     pub open: Vec<Named>,
 }
@@ -314,6 +318,11 @@ pub fn short(repo: &str) -> &str {
 fn same_folder(one: &str, other: &str) -> bool {
     let plain = |path: &str| path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
     plain(one) == plain(other)
+}
+
+/// Whether agents work in a folder right now.
+fn busy(engine: &Engine, folder: &str) -> bool {
+    engine.running().iter().any(|room| engine.room(room).is_ok_and(|room| room.workspace_path.as_deref().is_some_and(|own| same_folder(own, folder))))
 }
 
 fn slug(title: &str) -> String {
@@ -678,7 +687,11 @@ impl Hub {
         if !followed {
             return Ok(Some(Beside { repo, by_hand: !copy, ..Default::default() }));
         }
-        let overview = self.overview(&repo)?;
+        let mut overview = self.overview(&repo)?;
+        if overview.branch.is_empty() {
+            overview = self.refresh(&repo)?;
+        }
+        let empty = overview.branch.is_empty();
         let folder = room.workspace_path.as_deref().unwrap_or_default();
         let git = git_info(folder);
         // A workstream names its branch. Another room works on whatever its folder is on.
@@ -692,12 +705,12 @@ impl Hub {
         }
         let issue = link.issue.map(|number| read::issue(&*self.gh, &repo, number)).transpose()?;
         let base = &overview.branch;
-        let on_it = copy && git.committed() && git.origin.is_some() && git.branch.is_some() && git.branch == branch && branch.as_ref() != Some(base);
+        let on_it = copy && !empty && git.committed() && git.origin.is_some() && git.branch.is_some() && git.branch == branch && branch.as_ref() != Some(base);
         // After a merge the folder doesn't know yet that GitHub has its work, so what was merged counts, not only the branches here.
         let new = |known: Option<&Pull>| git.dirty || known.is_none_or(|pull| head(folder).as_ref() != Some(&pull.head)) && ahead(folder, base);
         let can_make = on_it && pull.as_ref().is_none_or(|pull| !pull.line.open) && new(pull.as_ref());
         let open = overview.issues.iter().map(|line| Named { number: line.number, title: line.title.clone() }).collect();
-        Ok(Some(Beside { repo, followed, by_hand: !copy, open, issue, pull, branch, base: overview.branch.clone(), ways: if overview.may_write { overview.ways.clone() } else { vec![] }, uncommitted: if copy && git.dirty { uncommitted(folder) } else { 0 }, can_make }))
+        Ok(Some(Beside { repo, followed, by_hand: !copy, open, issue, pull, branch, base: overview.branch.clone(), ways: if overview.may_write { overview.ways.clone() } else { vec![] }, uncommitted: if copy && git.dirty { uncommitted(folder) } else { 0 }, can_make, empty: copy && empty }))
     }
 
     /// A pull request for the work in a room, for the user to look over.
@@ -835,8 +848,7 @@ impl Hub {
             if !self.is_copy(Some(&folder), repo) {
                 return fail(format!("This room’s folder isn’t a copy of {repo}, so its work can’t go there."));
             }
-            let busy = engine.running().iter().any(|other| engine.room(other).is_ok_and(|other| other.workspace_path.as_deref().is_some_and(|own| same_folder(own, &folder))));
-            if busy {
+            if busy(&engine, &folder) {
                 return fail("Agents are still working in this folder. Make the pull request when they are done.");
             }
             let lock = locked(&engine.git).entry(folder.to_lowercase()).or_default().clone();

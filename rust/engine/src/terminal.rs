@@ -386,6 +386,102 @@ pub fn origin(folder: &str) -> Option<String> {
     Some(git(folder, &["config", "--get", "remote.origin.url"])).filter(|said| said.code == 0).map(|said| said.output.trim().to_owned()).filter(|url| !url.is_empty())
 }
 
+/// Recording and sending a whole project for the first time can take this long.
+const WHOLE: Duration = Duration::from_secs(30 * 60);
+
+/// The project's own folder, for a folder inside it.
+pub fn top(folder: &str) -> Option<String> {
+    Some(git(folder, &["rev-parse", "--show-toplevel"])).filter(|said| said.code == 0).map(|said| Path::new(said.output.trim()).components().collect::<PathBuf>().display().to_string())
+}
+
+/// The branch that a project goes to GitHub with: its main one, or else the one it is on.
+pub fn main_branch(folder: &str) -> Option<String> {
+    ["main", "master"].into_iter().find(|name| has_branch(folder, name)).map(str::to_owned).or_else(|| git_info(folder).branch)
+}
+
+pub fn commits(folder: &str, branch: &str) -> usize {
+    git(folder, &["rev-list", "--count", &format!("refs/heads/{branch}")]).output.trim().parse().unwrap_or(0)
+}
+
+/// Every file that a branch ever got, also when a later commit takes it away again.
+pub fn ever_there(folder: &str, branch: &str) -> Outcome<Vec<String>> {
+    let said = git_for(folder, &["log", "--format=", "--name-only", "--diff-filter=ACR", "-z", &format!("refs/heads/{branch}"), "--"], WHOLE, &Cancel::new());
+    let names = said.output.split('\0').map(|name| name.trim_matches(['\r', '\n'])).filter(|name| !name.is_empty()).map(str::to_owned).collect();
+    must("Could not look through the commits", said)?;
+    Ok(names)
+}
+
+/// The files that a first commit of a folder would have. Nothing in the folder changes, also when it isn't in Git yet. A
+/// project of its own inside the folder is one name that ends with a slash.
+pub fn first_files(folder: &str) -> Outcome<Vec<String>> {
+    let list = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
+    let said = if git_info(folder).repo {
+        git_for(folder, &list, WHOLE, &Cancel::new())
+    } else {
+        // Git only answers for a repository, so there is an empty one elsewhere for the time of the question.
+        let away = std::env::temp_dir().join(format!("agent-room-{}", uuid::Uuid::new_v4()));
+        let place = away.display().to_string();
+        let made = git(folder, &["init", "--quiet", "--bare", &place]);
+        let said = if made.code == 0 { git_for(folder, &[&["--git-dir", &place, "--work-tree", folder][..], &list].concat(), WHOLE, &Cancel::new()) } else { made };
+        let _ = fs::remove_dir_all(&away);
+        said
+    };
+    let names = said.output.split('\0').filter(|name| !name.is_empty()).map(str::to_owned).collect();
+    must("Could not look through the folder", said)?;
+    Ok(names)
+}
+
+/// Puts a folder in Git, when it isn't yet, and says where its project is on the internet.
+pub fn settle(folder: &str, url: &str) -> Outcome<()> {
+    if !git_info(folder).repo {
+        must("Could not start Git in the folder", git(folder, &["init", "--quiet", "--initial-branch=main"]))?;
+    }
+    if origin(folder).as_deref() == Some(url) { Ok(()) } else { must("Could not connect the folder", git(folder, &["remote", "add", "origin", url])) }
+}
+
+/// Records everything in a folder for its first commit, except these. Returns what is recorded.
+pub fn record_first(folder: &str, without: &[&str]) -> Outcome<Vec<String>> {
+    must("Could not record the files", git_for(folder, &["add", "--all"], WHOLE, &Cancel::new()))?;
+    // A file that was recorded before stays recorded, whatever .gitignore says.
+    let names: Vec<String> = without.iter().map(|name| format!(":(top,literal){name}")).collect();
+    for some in names.chunks(50) {
+        let options = ["rm", "-r", "--cached", "--force", "--quiet", "--ignore-unmatch", "--"];
+        must("Could not leave out files", git(folder, &options.into_iter().chain(some.iter().map(String::as_str)).collect::<Vec<_>>()))?;
+    }
+    let said = git_for(folder, &["ls-files", "--cached", "-z"], WHOLE, &Cancel::new());
+    let there = said.output.split('\0').filter(|name| !name.is_empty()).map(str::to_owned).collect();
+    must("Could not look through the files", said)?;
+    Ok(there)
+}
+
+pub fn commit_first(folder: &str, message: &str) -> Outcome<()> {
+    must("Could not commit the files", with_identity(folder, &["commit", "--quiet", "-m", message]))
+}
+
+/// Sends a project to its new place on GitHub. GitHub's program tells Git how to sign in with the account that made the
+/// place. When that isn't enough, Git's own sign-in is tried, without opening a window for it.
+pub fn push_first(folder: &str, branch: &str, settings: &[String]) -> Outcome<()> {
+    let push = |settings: &[String]| {
+        let args: Vec<&str> = settings.iter().flat_map(|one| ["-c", one]).chain(["push", "--set-upstream", "origin", branch]).collect();
+        git_for(folder, &args, WHOLE, &Cancel::new())
+    };
+    let said = push(settings);
+    let why = |words: &[&str]| said.code != 0 && words.iter().any(|word| said.errors.contains(word));
+    if why(&["`workflow` scope", "Authentication failed", "could not read Username", "Repository not found", "error: 403"]) && push(&["credential.interactive=false".into()]).code == 0 {
+        return Ok(());
+    }
+    if why(&["GH007", "email privacy"]) {
+        return fail("GitHub refused the commits because they show your email address, which you keep private there. Allow it on GitHub under Settings, Emails, or use GitHub’s noreply address for Git. Then try again.");
+    }
+    if why(&["GH013", "cannot contain secrets"]) {
+        return fail("GitHub found a password or a key inside the files and refused them. Take it out of the commits, then try again.");
+    }
+    if why(&["file size limit", "GH001"]) {
+        return fail("The commits have a file that is larger than the 100 MB GitHub takes. Take it out of them, then try again.");
+    }
+    must("Could not send the project to GitHub", said)
+}
+
 /// Brings a branch into the folder's branch. On a clash the folder is left as it was, and the reason comes back.
 pub fn merge(folder: &str, branch: &str, expected: Option<&str>, message: &str) -> Result<(), String> {
     let now = git(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"]);

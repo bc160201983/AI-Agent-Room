@@ -384,6 +384,11 @@ pub fn mine(gh: &dyn Gh) -> Outcome<Vec<Choice>> {
     Ok(nodes(&data["viewer"]["repositories"]).filter(|node| node["isArchived"] != true).map(|node| Choice { repo: text(&node["nameWithOwner"]), about: text(&node["description"]), private: node["isPrivate"] == true }).collect())
 }
 
+/// The account that is signed in on this PC.
+pub fn me(gh: &dyn Gh) -> Outcome<String> {
+    Ok(text(&ask(gh, "query Viewer{viewer{login}}", json!({}))?["viewer"]["login"]))
+}
+
 /// Everything the lists show, in one request. The name comes back the way GitHub writes it.
 pub fn overview(gh: &dyn Gh, repo: &str, now: f64) -> Outcome<(String, Overview)> {
     let query = format!("query Project($owner:String!,$name:String!){{viewer{{login}} repository(owner:$owner,name:$name){{nameWithOwner url description isPrivate viewerPermission stargazerCount forkCount defaultBranchRef{{name}} mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed refs(refPrefix:\"refs/heads/\",first:50,orderBy:{{field:TAG_COMMIT_DATE,direction:DESC}}){{nodes{{name}}}} labels(first:100,orderBy:{{field:NAME,direction:ASC}}){{nodes{{name color}}}} issues(states:OPEN,first:100,orderBy:{{field:CREATED_AT,direction:DESC}}){{totalCount nodes{{...I}}}} pullRequests(states:OPEN,first:50,orderBy:{{field:CREATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}} releases(first:30,orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{tagName name isDraft isPrerelease isLatest createdAt publishedAt url description releaseAssets(first:30){{nodes{{name size downloadCount}}}}}}}}}}}}{ISSUE}{PULL}");

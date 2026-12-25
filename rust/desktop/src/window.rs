@@ -7,7 +7,7 @@ use crate::console::Fields;
 use crate::editor::OpenFile;
 use crate::find::Find;
 use crate::fit::{Edge, Fits, Widths};
-use crate::github::{Follow, GitHub, Sure};
+use crate::github::{Create, Follow, GitHub, Sure};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, logo};
 use crate::inspector::Panel;
@@ -65,6 +65,8 @@ pub enum Dialog {
     Delete(String),
     /// Chooses a project on GitHub for the app.
     Follow(Follow),
+    /// Makes a repository on GitHub.
+    Create(Create),
     /// Asks before something on GitHub that others see.
     Sure(Sure),
 }
@@ -716,6 +718,7 @@ impl RoomWindow {
             Dialog::PutAway => self.put_away_question(cx),
             Dialog::Delete(room) => self.delete_question(room, cx)?,
             Dialog::Follow(follow) => self.render_follow(follow, window, cx),
+            Dialog::Create(create) => self.render_create(create, window, cx),
             Dialog::Sure(sure) => self.render_sure(sure, cx),
         };
         let top = matches!(dialog, Dialog::Palette(_));

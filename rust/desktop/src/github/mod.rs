@@ -4,11 +4,14 @@
 //! that says so.
 
 mod beside;
+mod create;
 mod issues;
 mod page;
 mod pulls;
 mod releases;
 mod sorting;
+
+pub use create::Create;
 
 use crate::archive::dialog;
 use crate::format::{ago, short_date};
@@ -452,6 +455,7 @@ impl RoomWindow {
             || github.lines.iter().any(|line| line.loading && line.issues.is_none())
             || github.open.as_ref().is_some_and(|project| project.looking || project.page.as_ref().is_none_or(|page| !page.jobs.is_empty()))
             || matches!(&self.dialog, Some(Dialog::Follow(follow)) if follow.choices.is_none() || follow.adding)
+            || matches!(&self.dialog, Some(Dialog::Create(create)) if create.reads())
     }
 
     fn job_runs(&self, job: &str) -> bool {
@@ -627,7 +631,13 @@ impl RoomWindow {
             } else if rows.is_empty() {
                 aside(if typed { "Press Enter to add it." } else { "None of your projects matches. Another one can be added by its address." }).py(px(14.)).into_any_element()
             } else {
-                div().id("choices").max_h(window.viewport_size().height * 0.6).overflow_y_scrollbar().children(rows).into_any_element()
+                div().child(div().id("choices").max_h((window.viewport_size().height - px(230.)).max(px(100.)).min(window.viewport_size().height * 0.6)).overflow_y_scrollbar().children(rows)).into_any_element()
+            })
+            .when(!follow.adding, |this| {
+                this.child(div().flex().pt(px(8.)).border_t_1().border_color(c(LINE)).child(quiet_with("new-repository", glyph::PLUS, "Create a new repository").on_click(cx.listener(|this, _, window, cx| {
+                    let Some(Dialog::Follow(follow)) = &this.dialog else { return };
+                    this.create_project(follow.room.clone(), None, window, cx);
+                }))))
             })
             .into_any_element()
     }

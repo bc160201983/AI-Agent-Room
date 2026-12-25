@@ -182,6 +182,14 @@ Choose **+** beside **GitHub** in the sidebar and pick a project. If one of your
 
 **Connect a room or workstream you already have.** If its folder is a copy of a GitHub project, it is connected by itself. Otherwise choose **Connect to GitHub** beside the folder at the top of the room, or under **Workspace** in the sidebar, and pick the project. In a narrow window, the one at the top is only GitHub's mark. The room can then work on the project's issues. Pull requests need a folder that is a copy of the project, so for those, start a workstream in one. **Disconnect this room** in the same place undoes it and changes nothing on GitHub.
 
+**Create a repository when the project has none.** In a room whose folder isn't on GitHub, choose **Connect to GitHub → Create a new repository**. The app suggests the folder's name. Choose **Private** or **Public** (it starts on Private), and look at **What goes there** before you choose **Create repository**. Nothing is made or changed before that.
+
+- **A folder without Git history** goes there as a first version. Files that look like passwords or keys, installed packages such as `node_modules`, files over 100 MB and other Git projects inside the folder stay on your PC, and the app adds them to `.gitignore`. An empty folder starts with a README.
+- **A folder with commits** sends its main branch as it is. Changes you haven't committed stay on your PC. If a commit has a file that looks like passwords or keys, the app says which one and makes nothing.
+- **If the files don't arrive**, for example because the internet went away, the repository stays there empty, and **Send this folder to GitHub** in the panel tries again.
+
+The app knows files with passwords by their names only, so check the others yourself before you make a repository public. A room without a folder gets a repository with only a README. To make one without a room, choose **+** beside **GitHub** in the sidebar.
+
 **In a connected room or workstream**, **GitHub** in the panel on the right shows the issue the room works on, the branch and the pull request with its checks. Put an issue into your message, make the pull request, and merge it when it is ready. When you make a pull request there, the app commits what isn't committed yet and pushes the branch. It refuses when a file in it looks like one with passwords or keys, such as `.env`, and it never pushes the project's main branch. If the work began from an issue, merging closes that issue.
 
 Everything you post, merge, close or publish is done as you, for everyone who can see the project. The app looks for news every 5 minutes, and alerts you to new issues, comments and pull requests by others.

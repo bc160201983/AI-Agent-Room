@@ -5,6 +5,7 @@ use crate::brain::Brain;
 use agent_room_agents::{AgentError, Reply, Request};
 use agent_room_core::rooms::Access;
 use serde_json::Map;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use uuid::Uuid;
@@ -20,6 +21,11 @@ pub struct Fake {
     pub calls: Mutex<Vec<String>>,
     /// The next change is refused with this.
     pub refuse: Mutex<Option<String>>,
+    /// Where new projects are, with the last one that was made.
+    far: Mutex<Option<PathBuf>>,
+    /// What looks at everything that is sent there.
+    hooks: Mutex<Option<PathBuf>>,
+    made: Mutex<Option<Value>>,
 }
 
 fn list(nodes: Vec<Value>) -> Value {
@@ -60,7 +66,18 @@ impl Fake {
     fn query(&self, query: &str, about: &Value) -> Value {
         let open = |from: &Mutex<Vec<Value>>| locked(from).iter().filter(|node| node["state"] == "OPEN").map(dressed).collect::<Vec<_>>();
         let one = |from: &Mutex<Vec<Value>>| locked(from).iter().find(|node| node["number"] == about["number"]).map_or(Value::Null, dressed);
+        if query.starts_with("query Viewer") {
+            return json!({ "viewer": { "login": "mira" } });
+        }
         if query.starts_with("query Project") {
+            if let Some(made) = locked(&self.made).as_ref().filter(|made| made["name"] == about["name"]) {
+                let name = made["name"].as_str().unwrap();
+                let bare = locked(&self.far).as_ref().unwrap().join(format!("mira/{name}.git"));
+                let branch = git(&bare, &["branch", "--format=%(refname:short)"]);
+                let (main, branches) = (branch.lines().next().map(|name| json!({ "name": name })), branch.lines().map(|name| json!({ "name": name })).collect::<Vec<_>>());
+                let main = if made["auto_init"] == true { Some(json!({ "name": "main" })) } else { main };
+                return json!({ "viewer": { "login": "mira" }, "repository": { "nameWithOwner": format!("mira/{name}"), "description": made["description"], "isPrivate": made["private"], "viewerPermission": "ADMIN", "defaultBranchRef": main, "refs": { "nodes": branches } } });
+            }
             if !format!("{}/{}", about["owner"].as_str().unwrap(), about["name"].as_str().unwrap()).eq_ignore_ascii_case(REPO) {
                 return json!({ "repository": null });
             }
@@ -94,6 +111,16 @@ impl Fake {
             return fail(why);
         }
         locked(&self.calls).push(format!("{method} {} {body}", path.trim_start_matches(&format!("repos/{REPO}/"))));
+        if path == "user/repos" {
+            let name = body["name"].as_str().unwrap();
+            let far = locked(&self.far).clone().unwrap();
+            git(&far, &["init", "-q", "--bare", &format!("mira/{name}.git")]);
+            if let Some(hooks) = &*locked(&self.hooks) {
+                git(&far.join(format!("mira/{name}.git")), &["config", "core.hooksPath", &hooks.display().to_string()]);
+            }
+            *locked(&self.made) = Some(body.clone());
+            return Ok(json!({ "full_name": format!("mira/{name}") }));
+        }
         let parts: Vec<&str> = path.split('/').skip(3).collect();
         let number = parts.get(1).and_then(|one| one.parse::<u64>().ok());
         let by = json!({ "login": "mira" });
@@ -135,6 +162,11 @@ pub fn pull(number: u64, title: &str, branch: &str) -> Value {
 impl Gh for Fake {
     fn there(&self) -> bool {
         true
+    }
+
+    /// What Git sends to GitHub goes to a folder on this PC.
+    fn for_git(&self) -> Vec<String> {
+        locked(&self.far).iter().map(|far| format!("url.{}/.insteadOf=https://github.com/", far.display().to_string().replace('\\', "/"))).collect()
     }
 
     fn run(&self, call: &Call, _: &Cancel) -> Outcome<String> {
@@ -634,4 +666,181 @@ fn a_device_gets_the_same_and_cannot_make_files_public() {
     let release = desk.page().release.unwrap();
     assert!(release.tag == "v2" && release.files.is_empty());
     assert_eq!(act(json!({ "do": "folder", "path": "\\\\server\\share" })).unwrap_err().0, 400);
+}
+
+/// A desk whose GitHub can get new projects, and a folder for one.
+fn new_desk(name: &str) -> (Desk, PathBuf, PathBuf) {
+    let desk = desk();
+    let (far, work) = (desk.dir.path().join("far"), desk.dir.path().join(name));
+    std::fs::create_dir_all(&far).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    *locked(&desk.gh.far) = Some(far.clone());
+    (desk, far, work)
+}
+
+fn put(folder: &Path, files: &[&str]) {
+    for name in files {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    }
+}
+
+fn names(folder: &Path, branch: &str) -> Vec<String> {
+    git(folder, &["ls-tree", "-r", "--name-only", branch]).lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_folder_gets_a_new_repository() {
+    let (desk, far, work) = new_desk("My shop");
+    put(&work, &["index.html", "a.log", ".env", ".env.example", "node_modules/x/index.js", "web/app.js", "web/node_modules/y/index.js", "core/Cargo.toml", "core/target/debug/core.d", "docs/target/a.md", ".ssh/config", "keys/[old] shop.pem"]);
+    std::fs::write(work.join(".gitignore"), "*.log").unwrap();
+    // It has a size without taking the space.
+    std::fs::File::create(work.join("film.dat")).unwrap().set_len(101 * 1024 * 1024).unwrap();
+    put(&work.join("inner"), &["a.txt"]);
+    git(&work.join("inner"), &["init", "-q"]);
+    git(&work.join("inner"), &["add", "."]);
+    git(&work.join("inner"), &["-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-qm", "One"]);
+    let room = desk.engine.store.create_room("Shop", Some(work.display().to_string()), false).unwrap();
+    assert_eq!(desk.hub.beside(&room.id).unwrap(), None);
+
+    let first = desk.hub.first(Some(&room.id)).unwrap();
+    assert_eq!((first.me.as_str(), first.name.as_str(), first.branch.as_str(), first.commits, first.files, first.part), ("mira", "My-shop", "main", 0, 6, false));
+    let left: Vec<(&str, Why)> = first.left_out.iter().map(|one| (one.name.as_str(), one.why)).collect();
+    assert_eq!(left, [(".env", Why::Private), (".ssh", Why::Private), ("keys/[old] shop.pem", Why::Private), ("film.dat", Why::Large), ("inner", Why::OwnProject), ("core/target", Why::Packages), ("node_modules", Why::Packages), ("web/node_modules", Why::Packages)]);
+    // Looking changes nothing.
+    assert!(!work.join(".git").exists() && desk.done().is_empty() && std::fs::read_to_string(work.join(".gitignore")).unwrap() == "*.log");
+
+    // A name that is taken changes nothing either.
+    let new = NewRepo { name: " My shop ".into(), about: "Sells\nthings ".into(), public: false };
+    *locked(&desk.gh.refuse) = Some("GitHub said no: Repository creation failed: name already exists on this account".into());
+    assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap_err().to_string(), "You already have a repository named My-shop. Choose another name, or connect the room to that one.");
+    assert!(!work.join(".git").exists());
+    assert_eq!(desk.hub.create(Some(&room.id), &NewRepo { name: " .. ".into(), ..Default::default() }).unwrap_err().to_string(), "Give the repository a name first.");
+
+    assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap(), Created { repo: "mira/My-shop".into(), problem: None });
+    assert_eq!(desk.done(), [r#"POST user/repos {"name":"My-shop","description":"Sells things","private":true,"auto_init":false}"#]);
+    assert_eq!(names(&far.join("mira/My-shop.git"), "main"), [".env.example", ".gitignore", "core/Cargo.toml", "docs/target/a.md", "index.html", "web/app.js"]);
+    assert_eq!(std::fs::read_to_string(work.join(".gitignore")).unwrap(), "*.log\n/.env\n/.ssh/\n/keys/\\[old\\]\\ shop.pem\n/film.dat\n/inner/\n/core/target/\nnode_modules/\n");
+    // Nothing is left over, so .gitignore really holds all of it back, and nothing was deleted here.
+    assert_eq!(git(&work, &["status", "--porcelain"]), "");
+    assert!([".env", "film.dat", "inner/a.txt", "web/node_modules/y/index.js"].iter().all(|name| work.join(name).exists()));
+    assert_eq!(git(&work, &["config", "--get", "remote.origin.url"]), "https://github.com/mira/My-shop.git");
+    let beside = desk.hub.beside(&room.id).unwrap().unwrap();
+    assert_eq!((beside.repo.as_str(), beside.followed, beside.by_hand, beside.empty, beside.base.as_str(), beside.can_make), ("mira/My-shop", true, false, false, "main", false));
+    assert_eq!(desk.hub.projects()[0].folder.as_deref(), Some(work.display().to_string().as_str()));
+    assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap_err().to_string(), "This folder already belongs to mira/My-shop on GitHub.");
+    assert_eq!(desk.hub.send_first(&room.id).unwrap_err().to_string(), "mira/My-shop isn’t empty any more. Nothing was sent.");
+    assert!(desk.done().is_empty());
+
+    // Work on a branch of its own can become a pull request from here on.
+    git(&work, &["switch", "-qc", "more"]);
+    put(&work, &["more.html"]);
+    assert!(desk.hub.beside(&room.id).unwrap().unwrap().can_make);
+}
+
+#[test]
+fn a_project_with_history_keeps_it() {
+    let (desk, far, work) = new_desk("sky");
+    git(&work, &["init", "-q", "-b", "main"]);
+    git(&work, &["config", "user.email", "mira@example.com"]);
+    git(&work, &["config", "user.name", "Mira"]);
+    put(&work, &["a.rs", "part/b.rs"]);
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "One"]);
+    git(&work, &["switch", "-qc", "moon"]);
+    put(&work, &["moon.rs"]);
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "Two"]);
+    put(&work, &["new.rs", ".env"]);
+    // The room is only in a part of the project.
+    let room = desk.engine.store.create_room("Sky", Some(work.join("part").display().to_string()), false).unwrap();
+    let first = desk.hub.first(Some(&room.id)).unwrap();
+    assert_eq!((first.name.as_str(), first.part, first.branch.as_str(), first.commits, first.waiting, first.left_out.len()), ("sky", true, "main", 1, 2, 0));
+    let new = NewRepo { name: "sky".into(), public: true, ..Default::default() };
+    // A password file in the commits would go along, even when a later commit takes it away.
+    git(&work, &["stash", "-uq"]);
+    git(&work, &["switch", "-q", "main"]);
+    put(&work, &["server/prod.env"]);
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "Oh no"]);
+    git(&work, &["rm", "-q", "server/prod.env"]);
+    git(&work, &["commit", "-qm", "Gone again"]);
+    for told in [desk.hub.first(Some(&room.id)).unwrap_err(), desk.hub.create(Some(&room.id), &new).unwrap_err()] {
+        assert!(told.to_string().starts_with("server/prod.env looks like a file with passwords or keys, and it is in the commits on main."), "{told}");
+    }
+    assert!(desk.done().is_empty());
+    git(&work, &["reset", "-q", "--hard", "HEAD~2"]);
+    git(&work, &["switch", "-q", "moon"]);
+    git(&work, &["stash", "pop", "-q"]);
+
+    assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap().problem, None);
+    assert!(desk.done()[0].contains(r#""private":false"#));
+    let bare = far.join("mira/sky.git");
+    // Only the main branch goes, as it was committed. The rest stays as it was.
+    assert_eq!((git(&bare, &["branch", "--format=%(refname:short)"]), names(&bare, "main")), ("main".into(), vec!["a.rs".into(), "part/b.rs".into()]));
+    assert_eq!((git(&work, &["branch", "--show-current"]), git(&work, &["status", "--porcelain"])), ("moon".into(), "?? .env\n?? new.rs".into()));
+    let beside = desk.hub.beside(&room.id).unwrap().unwrap();
+    assert_eq!((beside.branch.as_deref(), beside.can_make, beside.by_hand), (Some("moon"), true, false));
+
+    // A project that has a place elsewhere keeps it.
+    let (desk, _, work) = new_desk("lab");
+    git(&work, &["init", "-q"]);
+    git(&work, &["remote", "add", "origin", "https://gitlab.com/mira/lab.git"]);
+    let room = desk.engine.store.create_room("Lab", Some(work.display().to_string()), false).unwrap();
+    assert!(desk.hub.create(Some(&room.id), &new).unwrap_err().to_string().starts_with("This folder’s project already has a place outside GitHub"));
+    assert!(desk.done().is_empty());
+}
+
+#[test]
+fn a_project_starts_with_a_readme_when_there_is_nothing_yet() {
+    let (desk, far, work) = new_desk("tides");
+    let room = desk.engine.store.create_room("Tides", Some(work.display().to_string()), false).unwrap();
+    assert_eq!(desk.hub.first(Some(&room.id)).unwrap().files, 0);
+    let new = NewRepo { name: "tides".into(), about: "When the water comes".into(), public: false };
+    assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap().problem, None);
+    assert_eq!(names(&far.join("mira/tides.git"), "main"), ["README.md"]);
+    assert_eq!(std::fs::read_to_string(work.join("README.md")).unwrap(), "# tides\n\nWhen the water comes\n");
+
+    // Without a folder, and without a room, it starts on GitHub itself.
+    let talk = desk.engine.store.create_room("Plans for spring", None, false).unwrap();
+    let first = desk.hub.first(Some(&talk.id)).unwrap();
+    assert_eq!((first.name.as_str(), first.folder), ("Plans-for-spring", None));
+    assert_eq!(desk.hub.create(Some(&talk.id), &NewRepo { name: first.name, ..Default::default() }).unwrap(), Created { repo: "mira/Plans-for-spring".into(), problem: None });
+    assert!(desk.done()[1].contains(r#""auto_init":true"#));
+    let beside = desk.hub.beside(&talk.id).unwrap().unwrap();
+    assert_eq!((beside.repo.as_str(), beside.by_hand, beside.empty), ("mira/Plans-for-spring", true, false));
+    assert_eq!(desk.hub.create(None, &NewRepo { name: "alone".into(), ..Default::default() }).unwrap().repo, "mira/alone");
+    assert_eq!(desk.hub.projects().len(), 3);
+}
+
+#[test]
+fn what_did_not_arrive_can_be_sent_again() {
+    let (desk, far, work) = new_desk("moon");
+    git(&work, &["init", "-q", "-b", "trunk"]);
+    put(&work, &["a.rs", ".env"]);
+    // It was recorded by hand, so .gitignore alone wouldn't hold it back.
+    git(&work, &["add", "--all"]);
+    let room = desk.engine.store.create_room("Moon", Some(work.display().to_string()), false).unwrap();
+    // GitHub takes the project, but not what is sent.
+    let hook = |on: bool| {
+        let path = far.join("hooks/pre-receive");
+        std::fs::create_dir_all(far.join("hooks")).unwrap();
+        std::fs::write(&path, if on { "#!/bin/sh\necho 'error: GH013: Repository rule violations found' >&2\nexit 1\n" } else { "#!/bin/sh\nexit 0\n" }).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    hook(true);
+    *locked(&desk.gh.hooks) = Some(far.join("hooks"));
+    let made = desk.hub.create(Some(&room.id), &NewRepo { name: "moon".into(), ..Default::default() }).unwrap();
+    assert_eq!((made.repo.as_str(), made.problem.as_deref()), ("mira/moon", Some("GitHub found a password or a key inside the files and refused them. Take it out of the commits, then try again.")));
+    let beside = desk.hub.beside(&room.id).unwrap().unwrap();
+    assert_eq!((beside.repo.as_str(), beside.followed, beside.by_hand, beside.empty, beside.can_make), ("mira/moon", true, false, true, false));
+    assert!(desk.hub.send_first(&room.id).is_err());
+    hook(false);
+    desk.hub.send_first(&room.id).unwrap();
+    assert_eq!(names(&far.join("mira/moon.git"), "trunk"), [".gitignore", "a.rs"]);
+    assert!(work.join(".env").exists() && !desk.hub.beside(&room.id).unwrap().unwrap().empty);
+    // The project was made once.
+    assert_eq!(desk.done().len(), 1);
 }

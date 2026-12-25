@@ -161,6 +161,7 @@ impl RoomWindow {
                 }))));
         }
         let page = repo.clone();
+        let folder = self.has_folder();
         div()
             .flex()
             .flex_col()
@@ -177,7 +178,8 @@ impl RoomWindow {
                     .when(!self.github.looking, |this| this.child(small_button("beside-refresh", glyph::REFRESH_CW, 14.0, "Look on GitHub again").on_click(cx.listener(|this, _, window, cx| this.read_beside(window, cx)))))
                     .child(quiet("open-page", "Open the page").on_click(cx.listener(move |this, _, window, cx| this.open_project(&page, window, cx)))),
             )
-            .when(!by_hand, |this| this.child(self.beside_pull(&id, &beside, cx)))
+            .when(beside.empty, |this| this.child(self.beside_empty(&beside.repo, cx)))
+            .when(!by_hand && !beside.empty, |this| this.child(self.beside_pull(&id, &beside, cx)))
             .child(self.beside_issue(&beside, cx))
             .when(by_hand, |this| {
                 this.child(
@@ -185,23 +187,24 @@ impl RoomWindow {
                         .pt(px(12.))
                         .border_t_1()
                         .border_color(c(LINE))
-                        .child(aside("You connected this room yourself. Its folder isn’t a copy of the project, so no pull request can come from here."))
+                        .child(aside(if folder { "You connected this room yourself. Its folder isn’t a copy of the project, so no pull request can come from here." } else { "You connected this room yourself. It has no folder, so no pull request can come from here." }))
                         .child(div().flex().ml(px(-10.)).mt(px(4.)).child(self.disconnect(cx))),
                 )
             })
     }
 
-    /// For a room that belongs to no project yet: the projects in the app, and a way to another one.
+    /// For a room that belongs to no project yet: the projects in the app, a way to another one, and a new one.
     fn connect_panel(&self, cx: &Context<Self>) -> Div {
         let lines = &self.github.lines;
-        let other = |label: &'static str, first: bool| {
-            let choose = cx.listener(|this: &mut Self, _: &ClickEvent, window, cx| {
-                let room = this.room().id.clone();
-                this.choose_project(Some(room), window, cx);
-            });
-            if first { small("connect-other", label, true).child(icon(glyph::GITHUB, 14.0, INK)).child(label).on_click(choose) } else { quiet("connect-other", label).on_click(choose) }
-        };
-        div()
+        let choose = cx.listener(|this: &mut Self, _: &ClickEvent, window, cx| {
+            let room = this.room().id.clone();
+            this.choose_project(Some(room), window, cx);
+        });
+        let create = cx.listener(|this: &mut Self, _: &ClickEvent, window, cx| {
+            let room = this.room().id.clone();
+            this.create_project(Some(room), None, window, cx);
+        });
+        let part = div()
             .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child("Connect this room to GitHub"))
             .child(aside("Choose the project this room works on. Its open issues then show here, and you can give one to the agents. Nothing changes on GitHub.").mt(px(3.)).mb(px(12.)))
             .children(lines.iter().enumerate().map(|(at, line)| {
@@ -219,7 +222,34 @@ impl RoomWindow {
                     .child(div().flex_1().min_w_0().truncate().child(repo.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.connect_room(Some(repo.clone()), window, cx)))
             }))
-            .child(div().flex().map(|this| if lines.is_empty() { this.child(other("Choose a project", true)) } else { this.pt(px(6.)).border_t_1().border_color(c(LINE)).child(other("Another project…", false).ml(px(-10.))) }))
+            .child(if lines.is_empty() {
+                div().flex().child(small("connect-other", "Choose a project", true).child(icon(glyph::GITHUB, 14.0, INK)).child("Choose a project").on_click(choose))
+            } else {
+                div().flex().pt(px(6.)).border_t_1().border_color(c(LINE)).child(quiet("connect-other", "Another project…").ml(px(-10.)).on_click(choose))
+            });
+        let folder = self.has_folder();
+        part.child(
+            div()
+                .mt(px(18.))
+                .child(div().font_weight(FontWeight::MEDIUM).child("Not on GitHub yet?"))
+                .child(aside(if folder { "Create a repository for it. You see what goes there first, and choose who can see it." } else { "Create a repository for it, and choose who can see it." }).mt(px(3.)).mb(px(10.)))
+                .child(div().flex().child(small("connect-new", "Create a new repository", false).child(icon(glyph::PLUS, 14.0, SOFT)).child("Create a new repository").on_click(create))),
+        )
+    }
+
+    fn has_folder(&self) -> bool {
+        self.room().workspace_path.as_ref().is_some_and(|folder| !folder.is_empty())
+    }
+
+    /// For a room whose project on GitHub is still empty.
+    fn beside_empty(&self, repo: &str, cx: &Context<Self>) -> Div {
+        let into = repo.to_owned();
+        div()
+            .child(aside("Nothing from this folder is on GitHub yet."))
+            .child(div().flex().mt(px(10.)).child(small("send-first", "Send this folder to GitHub", true).child("Send this folder to GitHub").on_click(cx.listener(move |this, _, window, cx| {
+                let room = this.room().id.clone();
+                this.create_project(Some(room), Some(into.clone()), window, cx);
+            }))))
     }
 
     fn disconnect(&self, cx: &Context<Self>) -> Stateful<Div> {

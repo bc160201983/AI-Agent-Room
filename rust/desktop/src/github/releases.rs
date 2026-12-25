@@ -11,7 +11,7 @@ use gpui_kit::component::input::Textarea;
 use std::path::Path;
 
 /// The size of a file, in the words people use.
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     match bytes as f64 {
         b if b < 1024.0 => format!("{bytes} bytes"),
         b if b < 1_048_576.0 => format!("{:.0} KB", b / 1024.0),

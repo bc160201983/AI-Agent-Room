@@ -25,6 +25,10 @@ pub trait Gh: Send + Sync {
     /// Whether the program is on this PC.
     fn there(&self) -> bool;
     fn run(&self, call: &Call, cancel: &Cancel) -> Outcome<String>;
+    /// Settings with which Git signs in as the program does. Git asks it directly, so this app never sees a key.
+    fn for_git(&self) -> Vec<String> {
+        vec![]
+    }
 }
 
 /// The program on this PC, when there is one.
@@ -39,6 +43,12 @@ impl Program {
 impl Gh for Program {
     fn there(&self) -> bool {
         self.0.is_some()
+    }
+
+    fn for_git(&self) -> Vec<String> {
+        let path = self.0.as_ref().map(|path| path.display().to_string().replace('\\', "/")).filter(|path| !path.contains('\''));
+        // The empty one takes away the ways to sign in that Git knows already.
+        path.map(|path| vec!["credential.helper=".into(), format!("credential.helper=!'{path}' auth git-credential")]).unwrap_or_default()
     }
 
     fn run(&self, call: &Call, cancel: &Cancel) -> Outcome<String> {
@@ -88,7 +98,7 @@ fn problem(output: &str, errors: &str) -> String {
     }
     match (main, detail) {
         (Some(main), Some(detail)) if main == "Validation Failed" => format!("GitHub said no: {detail}"),
-        (Some(main), Some(detail)) if main != detail => format!("GitHub said no: {main}: {detail}"),
+        (Some(main), Some(detail)) if main != detail => format!("GitHub said no: {}: {detail}", main.trim_end_matches('.')),
         (Some(text), _) | (None, Some(text)) if text == "Not Found" => "GitHub can’t find this, or the account signed in on this PC may not see it.".into(),
         (Some(text), _) | (None, Some(text)) => format!("GitHub said no: {text}"),
         (None, None) => {
