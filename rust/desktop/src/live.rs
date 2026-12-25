@@ -330,6 +330,7 @@ impl RoomWindow {
         }
         self.send_waiting(window, cx);
         self.start_clock(window, cx);
+        self.follow_tray();
         cx.notify();
     }
 

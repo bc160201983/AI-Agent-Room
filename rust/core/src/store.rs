@@ -509,6 +509,19 @@ mod tests {
     }
 
     #[test]
+    fn the_app_stays_running_unless_it_was_turned_off() {
+        let (dir, store) = store(&[("settings.json", json!({ "limitsVersion": 2 }))]);
+        let mut settings = store.settings();
+        assert!(settings.stays_running());
+        // The Electron app doesn't know the setting, so it is only written once it was chosen.
+        store.save_settings(&settings).unwrap();
+        assert!(!fs::read_to_string(dir.path().join("settings.json")).unwrap().contains("runInBackground"));
+        settings.run_in_background = Some(false);
+        store.save_settings(&settings).unwrap();
+        assert!(!store.settings().stays_running());
+    }
+
+    #[test]
     fn costs_take_their_budgets_from_the_settings() {
         let (_dir, store) = store(&[
             ("settings.json", json!({ "sessionBudgetUsd": 25 })),

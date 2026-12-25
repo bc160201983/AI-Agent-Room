@@ -19,6 +19,7 @@ use crate::pictures::OpenPicture;
 use crate::setup::Setup;
 use crate::tasks::View;
 use crate::theme::*;
+use crate::tray::{self, Tray};
 use crate::{ClosePicture, FindInChat, NewRoom, NewStream, NextRoom, OpenPalette, OpenRoom, OpenSettings, OpenShortcuts, PreviousRoom, QuoteSelection, SaveFile, ToggleInspector, ToggleSidebar};
 use agent_room_core::model::{AppSettings, CostSummary, PlanSource, ProviderId, Room};
 use agent_room_agents::CliStatus;
@@ -68,7 +69,7 @@ pub struct Layers {
 }
 
 pub struct RoomWindow {
-    folder: PathBuf,
+    pub folder: PathBuf,
     brain: Arc<dyn Brain>,
     /// Runs the rooms. Missing until the folder is open.
     pub engine: Option<Arc<Engine>>,
@@ -109,6 +110,8 @@ pub struct RoomWindow {
     pub remote: Option<Remote>,
     pub alerts: Alerts,
     pub alert_saves: Arc<Mutex<()>>,
+    /// The icon near the clock, which keeps the app running while its window is closed.
+    pub tray: Option<Tray>,
     /// Asks before closing while agents work.
     leaving: bool,
     pub live: Live,
@@ -163,7 +166,7 @@ impl RoomWindow {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| view.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+        window.on_window_should_close(cx, move |window, cx| view.update(cx, |this, cx| this.closing(window, cx)).unwrap_or(true));
         let mut this = Self {
             folder,
             brain,
@@ -197,6 +200,7 @@ impl RoomWindow {
             remote: None,
             alerts: Alerts::default(),
             alert_saves: Arc::default(),
+            tray: None,
             leaving: false,
             live: Live::default(),
             working: BTreeSet::new(),
@@ -294,6 +298,46 @@ impl RoomWindow {
             this.send_waiting(window, cx);
             cx.notify();
         });
+    }
+
+    /// The user closes the window. It only hides while the icon near the clock can bring it back. False keeps it.
+    fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.settings.stays_running() && self.tray.as_ref().is_some_and(Tray::is_there) {
+            if self.leaving {
+                self.stay(window, cx);
+            }
+            tray::hide(window);
+            self.explain_background(cx);
+            return false;
+        }
+        let may = self.may_close(window, cx);
+        if may {
+            self.tray = None;
+        }
+        may
+    }
+
+    /// Ends the app. Agents at work are stopped first, after asking.
+    pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.leaving && self.may_close(window, cx) {
+            self.leave(window);
+        } else {
+            tray::reveal(window);
+        }
+    }
+
+    /// Ends the app without asking.
+    pub fn end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leaving = true;
+        if self.may_close(window, cx) {
+            self.leave(window);
+        }
+    }
+
+    fn leave(&mut self, window: &mut Window) {
+        // The icon would stay near the clock otherwise.
+        self.tray = None;
+        window.remove_window();
     }
 
     /// Whether the window can close now. Agents at work are stopped first, after asking.
@@ -665,7 +709,7 @@ impl RoomWindow {
                     .child(button("keep-working", "Keep working", false).child("Keep working").on_click(cx.listener(|this, _, window, cx| this.stay(window, cx))))
                     .child(button("stop-and-close", "Stop and close", true).child("Stop and close").on_click(cx.listener(|this, _, window, cx| {
                         if this.may_close(window, cx) {
-                            window.remove_window();
+                            this.leave(window);
                         }
                     }))),
             );

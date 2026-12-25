@@ -20,6 +20,11 @@ cargo run -p agent-room-desktop -- --data C:\some\folder
 
 `--data` opens another folder than your own rooms. Without it, the app opens the ones of the Electron app.
 
+On Windows, closing the window leaves the app running with an icon near the clock: agents go on, and phones and other PCs stay
+connected. Click the icon, or start the app again, to bring the window back. Right-click it to quit. **Settings → General →
+Background** turns this off. On macOS and Linux the app still ends with its window. A build can't replace the program while it
+runs, so quit it first.
+
 ## Installers
 
 The workflow **Rust app** (`.github/workflows/rust-app.yml`) builds and starts them on Windows, macOS and Linux. Start it by

@@ -733,6 +733,9 @@ record!(AppSettings {
     pub notifications: NotificationSettings,
     /// The editor that opens projects and files, or auto for the first one found.
     pub editor: String,
+    /// Closing the window leaves the app running. Not set means yes. The Electron app doesn't know this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_in_background: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picker_models: Option<BTreeMap<ProviderId, Vec<String>>>,
 });
@@ -744,6 +747,12 @@ fn unset() -> ProviderId {
 
 fn usual_test_command() -> String {
     "npm test".into()
+}
+
+impl AppSettings {
+    pub fn stays_running(&self) -> bool {
+        self.run_in_background != Some(false)
+    }
 }
 
 impl RoomMessage {

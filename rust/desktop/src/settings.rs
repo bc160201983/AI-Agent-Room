@@ -281,6 +281,7 @@ impl RoomWindow {
         }, |this, (settings, costs, team, found), window, cx| {
             (this.settings, this.costs, this.team, this.clis) = (settings.into(), costs.into(), Some(team.into()), found);
             this.close_settings(window, cx);
+            this.follow_tray();
             this.send_waiting(window, cx);
             this.tell("Settings saved".into(), cx);
         }, |this, _, cx| this.pref(cx, |prefs| {

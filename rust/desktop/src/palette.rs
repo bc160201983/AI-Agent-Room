@@ -229,6 +229,7 @@ impl RoomWindow {
             act("inspector", glyph::PANEL_RIGHT, format!("{} the inspector", if self.panel.is_some() { "Hide" } else { "Show" }), |this, _, cx| this.toggle_inspector(cx)).keys(crate::keys("J")),
             act("shortcuts", glyph::KEYBOARD, "Keyboard shortcuts".into(), |this, window, cx| this.open_dialog(Dialog::Shortcuts, window, cx)).keys(crate::keys("/")),
             act("help", glyph::CIRCLE_HELP, "Quick guide".into(), |this, window, cx| this.open_dialog(Dialog::Guide, window, cx)),
+            act("quit", glyph::X, "Quit AI Agent Room".into(), |this, window, cx| this.quit(window, cx)),
         ]);
         if busy {
             all.push(act("stop", glyph::SQUARE, "Stop the agents".into(), |this, window, cx| {
@@ -237,7 +238,7 @@ impl RoomWindow {
             }).keys("Esc"));
         }
         if away {
-            const ANYWHERE: [&str; 11] = ["new", "new-workstream", "find", "archived", "settings", "clis", "check", "sidebar", "shortcuts", "help", "stop"];
+            const ANYWHERE: [&str; 12] = ["new", "new-workstream", "find", "archived", "settings", "clis", "check", "sidebar", "shortcuts", "help", "quit", "stop"];
             all.retain(|entry| entry.group != "Actions" || ANYWHERE.contains(&entry.id.as_str()));
         }
         all

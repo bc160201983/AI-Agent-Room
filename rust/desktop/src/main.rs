@@ -40,6 +40,7 @@ mod text;
 mod theme;
 mod timeline;
 mod topbar;
+mod tray;
 mod window;
 mod work;
 
@@ -104,6 +105,10 @@ fn main() {
     let mut args = env::args_os().skip(1);
     let chosen = args.find(|arg| arg == "--data").and_then(|_| args.next()).map(PathBuf::from);
     let folder = chosen.unwrap_or_else(|| app_data().join("ai-agent-room"));
+    // It may still run without its window.
+    if tray::wake(&folder) {
+        return;
+    }
     gpui_kit::application().with_assets(icons::Assets).run(move |cx| {
         gpui_kit::init(cx);
         theme::init(cx);

@@ -458,6 +458,7 @@ pub fn default_settings() -> AppSettings {
             extra: Extra::new(),
         },
         editor: "auto".into(),
+        run_in_background: None,
         picker_models: None,
         extra: Extra::new(),
     }

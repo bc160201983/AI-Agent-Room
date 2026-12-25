@@ -7,6 +7,7 @@ use crate::menu::{Menu, sheet};
 use crate::opening::Heard;
 use crate::settings::Page;
 use crate::theme::*;
+use crate::tray::{self, Said, Tray};
 use crate::window::{RoomWindow, icon_button};
 use agent_room_agents::release::{self, AppUpdates};
 use agent_room_agents::updates::{State, Told};
@@ -33,6 +34,8 @@ pub enum News {
     /// Something about who may connect to this PC is different.
     Phones,
     Pcs(PcEvent),
+    /// The icon near the clock, or another start of the app.
+    Tray(Said),
 }
 
 /// Plays the system's own sound.
@@ -54,6 +57,9 @@ impl RoomWindow {
         let Some(engine) = self.engine.clone() else { return };
         let (tell, news) = async_channel::unbounded();
         self.connect_others(&engine, &heard, tell.clone());
+        let to = tell.clone();
+        self.tray = Tray::start(&self.folder, move |said| drop(to.try_send(News::Tray(said))));
+        self.follow_tray();
         let to = tell.clone();
         self.updater = engine.brain().updater(Box::new(move |told| drop(to.try_send(News::Programs(told)))));
         self.updates = self.updater.as_ref().map(|updater| updater.list()).unwrap_or_default();
@@ -139,11 +145,38 @@ impl RoomWindow {
                 self.update = update;
                 self.start_clock(window, cx);
             }
+            News::Tray(Said::Open) => tray::reveal(window),
+            News::Tray(Said::Quit) => self.quit(window, cx),
+            News::Tray(Said::End) => self.end(window, cx),
             News::Phones => self.access = self.phones.as_ref().map(|phones| phones.status()),
             News::Pcs(event) => return self.hear_pcs(event, window, cx),
             News::App(release::News::Say(title, body)) => self.alert(about_update(title, body, None), window, cx),
         }
         cx.notify();
+    }
+
+    /// Tells what the agents do on the icon near the clock.
+    pub fn follow_tray(&self) {
+        let Some(tray) = &self.tray else { return };
+        let words = match (self.live.asks.len(), self.live.runs.len()) {
+            (0, 0) => "AI Agent Room".to_owned(),
+            (0, 1) => "AI Agent Room: agents are working".into(),
+            (0, rooms) => format!("AI Agent Room: agents are working in {rooms} rooms"),
+            _ => "AI Agent Room: waiting for your approval".into(),
+        };
+        tray.show(self.settings.stays_running(), &words);
+    }
+
+    /// Says once where the app went when its window closed for the first time.
+    pub fn explain_background(&self, cx: &mut Context<Self>) {
+        const FILE: &str = "background.json";
+        let Some(engine) = self.engine.clone() else { return };
+        if crate::watched() || engine.store.read_object(FILE).contains_key("explained") {
+            return;
+        }
+        let body = "Agents keep working, and your phone stays connected. Click the icon near the clock to open the window, or right-click it to quit.";
+        cx.show_system_notification(SystemNotification { tag: "background".into(), title: "AI Agent Room is still running".into(), body: body.into(), actions: vec![] });
+        std::thread::spawn(move || drop(engine.store.write_json(FILE, &std::collections::BTreeMap::from([("explained", true)]))));
     }
 
     /// Makes an alert of an event in a room that the user isn't looking at.
@@ -192,7 +225,7 @@ impl RoomWindow {
             let view = view.clone();
             handle
                 .update(cx, |_, window, cx| {
-                    window.activate_window();
+                    tray::reveal(window);
                     view.update(cx, |this, cx| {
                         if let Some(item) = this.alerts.items.iter().find(|item| item.id == *answer.tag).cloned() {
                             this.open_alert(&item, window, cx);
@@ -302,7 +335,7 @@ impl RoomWindow {
         match app.install() {
             Ok(program) => {
                 // The folder has to be free before the new version opens it.
-                self.claim = None;
+                (self.claim, self.tray) = (None, None);
                 cx.set_restart_path(program);
                 cx.restart();
             }

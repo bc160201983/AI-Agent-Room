@@ -22,7 +22,11 @@ use gpui_kit::*;
 use std::time::Duration;
 
 /// The parts of General, in the order they are shown.
-pub const PARTS: [&str; 5] = ["About and updates", "Notifications", "Editor", "Phone and other PCs", "Other PCs"];
+pub const PARTS: &[&str] = if crate::tray::HERE {
+    &["About and updates", "Background", "Notifications", "Editor", "Phone and other PCs", "Other PCs"]
+} else {
+    &["About and updates", "Notifications", "Editor", "Phone and other PCs", "Other PCs"]
+};
 
 const KINDS: [(NotificationKind, &str, &str); 4] = [
     (NotificationKind::Approval, "Approvals", "An agent wants to run a command."),
@@ -170,7 +174,14 @@ impl RoomWindow {
     }
 
     pub fn general_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        vec![self.about(cx).into_any_element(), self.alert_settings(cx).into_any_element(), self.editor_settings(cx).into_any_element(), self.phone_settings(cx).into_any_element(), self.pc_settings(cx).into_any_element()]
+        let background = crate::tray::HERE.then(|| self.background_settings(cx));
+        [Some(self.about(cx)), background, Some(self.alert_settings(cx)), Some(self.editor_settings(cx)), Some(self.phone_settings(cx)), Some(self.pc_settings(cx))].into_iter().flatten().map(IntoElement::into_any_element).collect()
+    }
+
+    fn background_settings(&self, cx: &Context<Self>) -> Div {
+        let Some(prefs) = &self.prefs else { return div() };
+        let about = "Closing hides the window to an icon near the clock. Agents keep working, and your phone and other PCs stay connected. Click the icon to open the window, or right-click it to quit.";
+        group("Background").child(self.toggle("stay-running", "Keep running when I close the window", about, prefs.draft.stays_running(), true, |s| s.run_in_background = Some(!s.stays_running()), cx))
     }
 
     fn about(&self, cx: &Context<Self>) -> Div {
