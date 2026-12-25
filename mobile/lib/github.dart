@@ -26,7 +26,6 @@ class ProjectLine {
   ProjectLine.fromJson(Map<String, dynamic> j)
     : repo = _s(j['repo']),
       name = _text(j['name']) ?? shortRepo(_s(j['repo'])),
-      folder = _text(j['folder']),
       issues = j['issues'] is num ? _i(j['issues']) : null,
       pulls = j['pulls'] is num ? _i(j['pulls']) : null,
       news = _i(j['news']),
@@ -34,8 +33,6 @@ class ProjectLine {
       problem = _text(j['problem']);
   final String repo;
   final String name;
-  // Where it is on the PC, if the PC knows.
-  final String? folder;
   // How many are open. Null until GitHub answered once.
   final int? issues;
   final int? pulls;
@@ -63,8 +60,7 @@ class IssueLine {
       reason = _text(j['reason']),
       labels = _list(j['labels'], GitLabel.fromJson),
       comments = _i(j['comments']),
-      last = _at(j['last']),
-      lastBy = _s(j['lastBy']);
+      last = _at(j['last']);
   final int number;
   final String title;
   final String by;
@@ -74,9 +70,8 @@ class IssueLine {
   final String? reason;
   final List<GitLabel> labels;
   final int comments;
-  // When something was last said in it, and by whom.
+  // When something was last said in it.
   final DateTime last;
-  final String lastBy;
 
   // It is another one when something in it changed.
   String get mark => [open, reason, comments, last.millisecondsSinceEpoch, title, for (final label in labels) label.name].join('|');
@@ -114,8 +109,7 @@ class PullLine {
       base = _s(j['base']),
       checks = _s(j['checks']),
       comments = _i(j['comments']),
-      last = _at(j['last']),
-      lastBy = _s(j['lastBy']);
+      last = _at(j['last']);
   final int number;
   final String title;
   final String by;
@@ -129,7 +123,6 @@ class PullLine {
   final String checks;
   final int comments;
   final DateTime last;
-  final String lastBy;
 
   String get mark => [open, merged, draft, checks, comments, last.millisecondsSinceEpoch, title, branch, base].join('|');
 }
@@ -238,9 +231,7 @@ class Release {
 // Everything the lists of a project show, from the last time the PC asked GitHub.
 class RepoView {
   RepoView.fromJson(Map<String, dynamic> j)
-    : me = _s(j['me']),
-      about = _s(j['about']),
-      url = _s(j['url']),
+    : url = _s(j['url']),
       mayWrite = j['mayWrite'] == true,
       branch = _s(j['branch']),
       branches = _words(j['branches']),
@@ -252,9 +243,6 @@ class RepoView {
       pullCount = _i(j['pullCount']),
       releases = _list(j['releases'], Release.fromJson),
       at = _i(j['at']);
-  // The account on the PC.
-  final String me;
-  final String about;
   final String url;
   // Closing, labels, merging and releases need this. Anyone may write a comment.
   final bool mayWrite;

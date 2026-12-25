@@ -20,6 +20,10 @@ class FakeRemote extends Remote {
   int loads = 0;
   // An older PC app has none.
   Map<String, dynamic>? plans;
+  // How messages were named, how long one takes, and why it is turned down.
+  final List<String?> names = [];
+  Future<void>? sendTakes;
+  ApiError? sendFails;
   // Why a question beside the chat is turned down.
   ApiError? asideFails;
   ApiError? deleteFails;
@@ -50,10 +54,17 @@ class FakeRemote extends Remote {
   }
 
   @override
-  Future<void> send(String roomId, String text, {bool now = false}) async => asked.add('${now ? 'note' : 'send'} $roomId $text');
+  Future<void> send(String roomId, String text, {bool now = false, String? request}) async {
+    asked.add('${now ? 'note' : 'send'} $roomId $text');
+    names.add(request);
+    await sendTakes;
+    if (sendFails case final err?) throw err;
+  }
+
   @override
-  Future<void> aside(String roomId, String text) async {
+  Future<void> aside(String roomId, String text, {String? request}) async {
     asked.add('aside $roomId $text');
+    names.add(request);
     if (asideFails case final err?) throw err;
   }
 

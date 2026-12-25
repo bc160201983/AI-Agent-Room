@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'markdown.dart';
@@ -36,8 +38,6 @@ class PcScreen extends StatelessWidget {
             ? askColor
             : marks.isNotEmpty
             ? textColor
-            : off
-            ? faint
             : muted,
         fontSize: 12.5,
         height: 1.2,
@@ -499,9 +499,32 @@ class ApprovalCard extends StatefulWidget {
 }
 
 class _ApprovalCardState extends State<ApprovalCard> {
+  // When a card comes or goes, another one may move under a finger that is about to tap. So for a moment none of them
+  // takes an answer, and a second tap never approves a command that nobody read.
+  static int _cards = 0;
+  static Timer? _moving;
   bool _busy = false;
 
+  static void _moved(int by) {
+    _cards += by;
+    _moving?.cancel();
+    _moving = _cards == 0 ? null : Timer(const Duration(milliseconds: 600), () => _moving = null);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _moved(1);
+  }
+
+  @override
+  void dispose() {
+    _moved(-1);
+    super.dispose();
+  }
+
   Future<void> _answer(bool approved) async {
+    if (_moving != null) return;
     setState(() => _busy = true);
     try {
       await widget.onAnswer(approved);

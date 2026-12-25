@@ -133,7 +133,7 @@ class _TaskRow extends StatelessWidget {
               child: Text(
                 '${task.number}',
                 semanticsLabel: 'Task ${task.number}',
-                style: const TextStyle(color: faint, fontSize: 13.5, fontFeatures: tabular),
+                style: const TextStyle(color: muted, fontSize: 13.5, fontFeatures: tabular),
               ),
             ),
             const SizedBox(width: 10),

@@ -11,26 +11,12 @@ import 'room.dart';
 
 // What the pages about GitHub are made of.
 
-const openMark = Icon(Icons.adjust_rounded, size: 20, color: liveColor);
+const openMark = Icon(Icons.adjust_rounded, size: 20, color: liveColor, semanticLabel: 'Open');
 const small = TextStyle(color: muted, fontSize: 14, height: 1.4);
 const wordsColor = Color(0xFFDCDCE0);
 const bigTitle = TextStyle(color: textColor, fontSize: 23, height: 1.25, fontWeight: FontWeight.w600, letterSpacing: -0.6);
 // The second button on a sheet, which is lighter than the page.
 final sheetButton = FilledButton.styleFrom(backgroundColor: const Color(0xFF33333A), foregroundColor: textColor);
-
-const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-// 15 Dec, and the year when it is another one.
-String day(DateTime time) => '${time.day} ${_months[time.month - 1]}${time.year == DateTime.now().year ? '' : ' ${time.year}'}';
-
-// 4h, 9d, and the day after a month.
-String when(DateTime time) {
-  final gap = DateTime.now().difference(time);
-  if (gap.inMinutes < 1) return 'now';
-  if (gap.inHours < 1) return '${gap.inMinutes}m';
-  if (gap.inDays < 1) return '${gap.inHours}h';
-  return gap.inDays < 31 ? '${gap.inDays}d' : day(time);
-}
 
 // 3,725
 String grouped(int n) => '$n'.replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => ',');
@@ -247,7 +233,7 @@ class Talk extends StatelessWidget {
         ),
         const SizedBox(width: 10),
       ] else if (checks == 'running') ...[
-        const Ring(size: 12),
+        Semantics(label: 'Checks are running', child: const Ring(size: 12)),
         const SizedBox(width: 10),
       ],
       if (comments > 0) ...[
@@ -256,7 +242,7 @@ class Talk extends StatelessWidget {
         Text('$comments', style: small),
         const SizedBox(width: 10),
       ],
-      Text(when(last), style: small),
+      Text(ago(last), style: small),
     ],
   );
 }
@@ -264,7 +250,12 @@ class Talk extends StatelessWidget {
 Widget issueRow(IssueLine issue, VoidCallback onTap) => GitRow(
   mark: issue.open
       ? openMark
-      : Icon(issue.reason == null || issue.reason == 'completed' ? Icons.check_circle_outline_rounded : Icons.block_rounded, size: 20, color: muted),
+      : Icon(
+          issue.reason == null || issue.reason == 'completed' ? Icons.check_circle_outline_rounded : Icons.block_rounded,
+          size: 20,
+          color: muted,
+          semanticLabel: 'Closed',
+        ),
   title: issue.title,
   about: '#${issue.number} by ${issue.by}',
   end: Talk(issue.comments, issue.last),
@@ -272,7 +263,7 @@ Widget issueRow(IssueLine issue, VoidCallback onTap) => GitRow(
 );
 
 Widget pullRow(PullLine pull, VoidCallback onTap) => GitRow(
-  mark: Icon(Icons.merge_rounded, size: 20, color: pull.open && !pull.draft ? liveColor : muted),
+  mark: Icon(Icons.merge_rounded, size: 20, color: pull.open && !pull.draft ? liveColor : muted, semanticLabel: pull.open ? 'Open' : null),
   title: pull.title,
   about: ['#${pull.number} by ${pull.by}', if (pull.merged) 'merged' else if (!pull.open) 'closed' else if (pull.draft) 'draft'].join(', '),
   end: Talk(pull.comments, pull.last, checks: pull.open ? pull.checks : ''),
@@ -325,7 +316,7 @@ class SaidView extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
-          Text(DateTime.now().difference(at).inHours < 24 ? when(at) : day(at), style: small),
+          Text(DateTime.now().difference(at).inHours < 24 ? ago(at) : day(at), style: small),
         ],
       ),
       if (body.trim().isNotEmpty) ...[const SizedBox(height: 10), GitWords(body)],

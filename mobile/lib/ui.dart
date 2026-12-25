@@ -89,7 +89,7 @@ ThemeData appTheme() {
       border: FieldBorder(borderSide: BorderSide(color: Colors.transparent)),
       enabledBorder: FieldBorder(borderSide: BorderSide(color: Colors.transparent)),
       focusedBorder: FieldBorder(borderSide: BorderSide(color: muted, width: 1.5)),
-      hintStyle: TextStyle(color: faint),
+      hintStyle: TextStyle(color: muted),
       labelStyle: TextStyle(color: muted),
       floatingLabelStyle: TextStyle(color: muted),
       helperStyle: TextStyle(color: muted, fontSize: 13),
@@ -265,14 +265,13 @@ const _verbs = {
 
 String stepVerb(String kind, String state) {
   final verbs = _verbs[kind] ?? ['Working on', 'Worked on'];
-  return state == 'running'
-      ? verbs[0]
-      : state == 'done'
-      ? verbs[1]
-      : '${verbs[0]} ($state)';
+  return switch (state) {
+    'running' => verbs[0],
+    'done' => verbs[1],
+    // "Ran (failed)". It is over, so it isn't running.
+    _ => '${verbs[1]} ($state)',
+  };
 }
-
-String stepText(String kind, String state, String target) => '${stepVerb(kind, state)} $target';
 
 // What the PC says an agent is doing while a command waits for an answer.
 bool waiting(String doing) => doing == 'Waiting for your approval';
@@ -340,13 +339,19 @@ class _TickingState extends State<Ticking> {
   Widget build(BuildContext context) => widget.builder(context, DateTime.now());
 }
 
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// 15 Dec, and the year when it is another one.
+String day(DateTime time) => '${time.day} ${_months[time.month - 1]}${time.year == DateTime.now().year ? '' : ' ${time.year}'}';
+
+// 25 min, 4 h, 6 d, and the day after a week.
 String ago(DateTime time) {
   final gap = DateTime.now().difference(time);
   if (gap.inSeconds < 60) return 'now';
   if (gap.inMinutes < 60) return '${gap.inMinutes} min';
   if (gap.inHours < 24) return '${gap.inHours} h';
   if (gap.inDays < 7) return '${gap.inDays} d';
-  return '${time.day}/${time.month}/${time.year}';
+  return day(time);
 }
 
 // The app's mark: a white tile with an A.

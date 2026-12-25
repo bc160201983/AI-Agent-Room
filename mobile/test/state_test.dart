@@ -16,6 +16,7 @@ import 'fakes.dart';
 class _Alerts extends Notifier {
   final List<String> shown = [];
   final List<int> taken = [];
+  bool on = true;
   @override
   Future<int?> show(String title, String body, {required String pcId, required String roomId, bool urgent = false}) async {
     shown.add('$title | $body');
@@ -25,7 +26,9 @@ class _Alerts extends Notifier {
   @override
   Future<void> cancel(int id) async => taken.add(id);
   @override
-  Future<bool> askPermission() async => true;
+  Future<bool> askPermission() async => on;
+  @override
+  Future<bool> allowed() async => on;
   @override
   Future<void> keepConnected(bool on) async {}
 }
@@ -185,6 +188,49 @@ void main() {
     expect(alerts.shown, hasLength(2), reason: 'nothing is said twice');
   });
 
+  test('a command that is asked for while the list is on its way stays, and is told once', () async {
+    final app = await both();
+    final pc = app.pcs.last;
+    await pc.refreshRooms();
+    office.listTakes = const Duration(milliseconds: 300);
+    // This list was made before the command was there.
+    final list = pc.refreshRooms();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await office.say('command', {'roomId': 'b', 'request': command('two', 'b', 'npm run build')});
+    await until(() => pc.approvals.isNotEmpty, 'the command');
+    await list;
+    expect(pc.approvals.keys, ['two']);
+    expect((alerts.shown.length, alerts.taken.length), (1, 0));
+  });
+
+  test('what was written is there again after Android ended the app, without words for a PC that is gone', () async {
+    final app = await both();
+    final id = app.pcs.first.id;
+    app.drafts
+      ..['$id/a'] = 'Half a thought'
+      ..['new'] = 'A new goal'
+      ..['new me/shop#7'] = 'Solve it'
+      ..['other/a'] = 'Nobody reads this';
+    app.didChangeAppLifecycleState(AppLifecycleState.paused);
+    await until(() => !app.drafts.changed);
+    final next = start();
+    await next.load();
+    expect(next.drafts, {'$id/a': 'Half a thought', 'new': 'A new goal', 'new me/shop#7': 'Solve it'});
+    expect(next.drafts.changed, isFalse);
+  });
+
+  test('says whether Android shows the alerts, also after it was changed there', () async {
+    final app = await both();
+    expect(app.alerts, isTrue);
+    alerts.on = false;
+    app.didChangeAppLifecycleState(AppLifecycleState.paused);
+    app.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await until(() => !app.alerts);
+    alerts.on = true;
+    await app.askForAlerts();
+    expect(app.alerts, isTrue);
+  });
+
   test('asks a PC for its rooms one request at a time, also while events keep coming', () async {
     final app = await both();
     final pc = app.pcs.last;
@@ -279,11 +325,15 @@ void main() {
     final app = await both();
     await app.rename(app.pcs.first, 'Big machine');
     final before = app.pcs.first;
+    app.drafts['${before.id}/a'] = 'Half a thought';
     final again = await app.paired(await pair(studio.host, 'ABCDEFGH', 'Phone'), as: 'Phone');
     expect(app.pcs, hasLength(2));
     expect(app.pcs.first, same(again));
     expect(again, isNot(same(before)));
     expect(again.name, 'Big machine');
+    // Drafts and earlier alerts name the PC by its id.
+    expect(again.id, before.id);
+    expect(app.drafts['${again.id}/a'], 'Half a thought');
     await until(() => again.link == Link.connected);
     await until(() => studio.keys.length == 1, 'the old pairing to leave the PC');
     expect(studio.keys.single, again.connection.key);

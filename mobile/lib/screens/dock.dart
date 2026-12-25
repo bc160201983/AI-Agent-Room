@@ -34,7 +34,8 @@ class Dock extends StatelessWidget {
   final bool sending;
   final VoidCallback onSend;
   final VoidCallback onStop;
-  final VoidCallback onContinue;
+  // Null while it is asked for.
+  final VoidCallback? onContinue;
   final Future<void> Function(CommandRequest request, bool approved) onAnswer;
 
   @override
@@ -127,7 +128,7 @@ class Dock extends StatelessWidget {
 class _Stopped extends StatelessWidget {
   const _Stopped({required this.room, required this.onContinue});
   final RoomDetail room;
-  final VoidCallback onContinue;
+  final VoidCallback? onContinue;
   @override
   Widget build(BuildContext context) {
     final left = room.tasks.where((t) => t.status == 'todo' || t.status == 'doing').length;

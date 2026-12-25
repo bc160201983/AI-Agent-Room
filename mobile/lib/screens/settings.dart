@@ -55,6 +55,15 @@ class SettingsScreen extends StatelessWidget {
               ),
             ],
           ),
+          if (!app.alerts)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Note(
+                text: 'Android keeps back this app\'s alerts, so you won\'t hear when a command needs your OK. Allow them here, or in Android\'s settings for this app.',
+                action: 'Allow',
+                onAction: app.askForAlerts,
+              ),
+            ),
           const Padding(
             padding: EdgeInsets.fromLTRB(0, 14, 0, 0),
             child: Text('This phone reaches your PCs through your Tailscale network only.', style: TextStyle(color: muted, fontSize: 13.5, height: 1.45)),

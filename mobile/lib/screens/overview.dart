@@ -213,7 +213,7 @@ class _MemberRow extends StatelessWidget {
                         style: const TextStyle(color: muted, fontSize: 14, height: 1.3),
                       ),
                     ),
-                    if (work != null) const Ring(size: 14),
+                    if (work != null) Semantics(label: 'At work', child: const Ring(size: 14)),
                   ],
                 ),
                 Text(modelNames(member.model), style: const TextStyle(color: muted, fontSize: 14, height: 1.45)),

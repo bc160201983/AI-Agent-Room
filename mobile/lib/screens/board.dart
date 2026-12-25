@@ -30,13 +30,24 @@ class _BoardViewState extends State<BoardView> with AutomaticKeepAliveClientMixi
   bool _list = false;
   bool _goalOpen = false;
   late int _at = _start();
-  late final _pages = PageController(viewportFraction: 0.88, initialPage: _at);
+  late PageController _pages = _controller();
   final _names = {
     for (final state in ['todo', 'doing', 'blocked', 'done']) state: GlobalKey(),
   };
 
   @override
   bool get wantKeepAlive => true;
+
+  PageController _controller() => PageController(viewportFraction: 0.88, initialPage: _at);
+
+  // Coming back from the list, the board opens at the column it was left at.
+  void _swap() {
+    if (_list) {
+      _pages.dispose();
+      _pages = _controller();
+    }
+    setState(() => _list = !_list);
+  }
 
   // The same column stays in view when the one for blocked tasks comes or goes.
   @override
@@ -109,17 +120,21 @@ class _BoardViewState extends State<BoardView> with AutomaticKeepAliveClientMixi
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: GestureDetector(
-              onTap: () => setState(() => _goalOpen = !_goalOpen),
-              child: Container(
-                constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
-                padding: const EdgeInsets.only(top: 4),
-                child: SingleChildScrollView(
-                  child: Text(
-                    goal.isEmpty ? 'The orchestrator adds tasks as it plans.' : goal,
-                    maxLines: _goalOpen ? null : 2,
-                    overflow: _goalOpen ? null : TextOverflow.ellipsis,
-                    style: TextStyle(color: goal.isEmpty ? muted : textColor, fontSize: 16, height: 1.4, letterSpacing: -0.2, fontWeight: FontWeight.w500),
+            child: Semantics(
+              button: goal.isNotEmpty,
+              expanded: goal.isEmpty ? null : _goalOpen,
+              child: GestureDetector(
+                onTap: goal.isEmpty ? null : () => setState(() => _goalOpen = !_goalOpen),
+                child: Container(
+                  constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
+                  padding: const EdgeInsets.only(top: 4),
+                  child: SingleChildScrollView(
+                    child: Text(
+                      goal.isEmpty ? 'The orchestrator adds tasks as it plans.' : goal,
+                      maxLines: _goalOpen ? null : 2,
+                      overflow: _goalOpen ? null : TextOverflow.ellipsis,
+                      style: TextStyle(color: goal.isEmpty ? muted : textColor, fontSize: 16, height: 1.4, letterSpacing: -0.2, fontWeight: FontWeight.w500),
+                    ),
                   ),
                 ),
               ),
@@ -128,7 +143,7 @@ class _BoardViewState extends State<BoardView> with AutomaticKeepAliveClientMixi
           IconButton(
             tooltip: _list ? 'Show the board' : 'Show a list',
             icon: Icon(_list ? Icons.view_column_outlined : Icons.format_list_bulleted_rounded, color: soft, size: 22),
-            onPressed: () => setState(() => _list = !_list),
+            onPressed: _swap,
           ),
         ],
       ),
@@ -234,7 +249,7 @@ class _Column extends StatelessWidget {
               border: Border.all(color: line, width: 1.5),
               borderRadius: BorderRadius.circular(18),
             ),
-            child: Text(state == 'done' ? 'Nothing done yet' : 'No tasks here', style: const TextStyle(color: faint, fontSize: 14.5)),
+            child: Text(state == 'done' ? 'Nothing done yet' : 'No tasks here', style: const TextStyle(color: muted, fontSize: 14.5)),
           ),
         for (final (i, task) in tasks.indexed)
           Padding(

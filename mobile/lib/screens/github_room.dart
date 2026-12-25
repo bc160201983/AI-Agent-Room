@@ -175,7 +175,13 @@ class _RoomGitHubState extends State<RoomGitHub> with Follows, Sending {
         ),
         if (beside == null)
           _read.problem == null ? const Text('Asking GitHub', style: small) : Note(text: _read.problem!, action: 'Try again', onAction: _read.load)
-        else
+        else ...[
+          // What is below may be old. While the PC is off, the page says so already.
+          if (_read.problem != null && widget.pc.link == Link.connected)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Note(text: _read.problem!, action: 'Try again', onAction: _read.load),
+            ),
           Group([
             if (!beside.followed)
               FormRow(
@@ -233,6 +239,7 @@ class _RoomGitHubState extends State<RoomGitHub> with Follows, Sending {
                 onTap: sending ? null : _disconnect,
               ),
           ]),
+        ],
         if (button != null) ...[const SizedBox(height: 12), button],
       ],
     );

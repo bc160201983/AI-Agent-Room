@@ -44,7 +44,8 @@ class _PairScreenState extends State<PairScreen> {
     try {
       final name = _name.text.trim().isEmpty ? 'Phone' : _name.text.trim();
       final pc = await widget.app.paired(await pair(_address.text, _code.text, name), as: name);
-      if (added && nav.canPop()) nav.pop();
+      // The user may have gone on to another page meanwhile, which stays.
+      if (added && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) nav.pop();
       messages.showSnackBar(SnackBar(content: Text('${pc.name} is paired')));
     } catch (err) {
       if (mounted) setState(() => _error = '$err');

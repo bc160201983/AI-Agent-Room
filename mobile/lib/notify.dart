@@ -31,9 +31,16 @@ class Notifier {
   }
 
   Future<bool> askPermission() async {
-    if (!_ready) return false;
+    if (!_ready) return true;
     final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     return await android?.requestNotificationsPermission() ?? true;
+  }
+
+  // Whether Android shows them.
+  Future<bool> allowed() async {
+    if (!_ready) return true;
+    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    return await android?.areNotificationsEnabled() ?? true;
   }
 
   // Returns the alert's number, to take it down later.

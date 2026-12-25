@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../drafts.dart';
 import '../models.dart';
 import '../state.dart';
 import '../ui.dart';
@@ -39,19 +40,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   // The messages on screen. They hold still while you read further up.
   List<Message> _shown = const [];
   String? _error;
-  final Map<String, String> _live = {};
-  late final _text = TextEditingController(text: widget.app.drafts[_key]);
+  // The replies being written. They change many times a second, so only the conversation follows them.
+  final _live = ValueNotifier<Map<String, String>>(const {});
+  late final _text = KeptText(widget.app.drafts, _key);
   final _scroll = ScrollController();
   // What you write in the side chat stays apart from a message to the room.
-  late final _question = TextEditingController(text: widget.app.drafts['$_key/side']);
+  late final _question = KeptText(widget.app.drafts, '$_key/side');
   List<Section> _sections = const [Section.chat];
   late TabController _tabs = _controller(0);
   StreamSubscription<RemoteEvent>? _events;
   Timer? _reload;
   late OneAtATime _loading = OneAtATime(_fetch);
+  final _told = GlobalKey<ScaffoldMessengerState>();
+  final _part = GlobalKey();
   bool _sending = false;
   bool _askingAside = false;
   bool _stoppedHere = false;
+  bool _acting = false;
   bool _deleting = false;
   bool _away = false;
   late Link _link = widget.pc.link;
@@ -73,11 +78,6 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   void dispose() {
     widget.app.left(_pc, widget.roomId);
     widget.app.removeListener(_changed);
-    if (widget.app.pcs.contains(_pc)) {
-      for (final (key, field) in [(_key, _text), ('$_key/side', _question)]) {
-        field.text.trim().isEmpty ? widget.app.drafts.remove(key) : widget.app.drafts[key] = field.text;
-      }
-    }
     _events?.cancel();
     _reload?.cancel();
     _text.dispose();
@@ -85,6 +85,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _scroll.dispose();
     _tabs.dispose();
     _latest.dispose();
+    _live.dispose();
     super.dispose();
   }
 
@@ -99,6 +100,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _sections = next;
     _tabs = _controller(at < 0 ? 0 : at);
     WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  // Says something above the bar where the user writes, so it never covers the button they need next. With the keyboard
+  // open on a small phone there is no space left there.
+  void _say(Object words) {
+    final there = (_part.currentContext?.size?.height ?? 0) > 200 ? _told.currentState : null;
+    (there ?? ScaffoldMessenger.of(context)).showSnackBar(SnackBar(content: Text('$words')));
   }
 
   // Words for the room, after what is already in the message box.
@@ -140,11 +148,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   void _event(RemoteEvent event) {
     if (event.roomId != widget.roomId) return;
     if (event.type == 'live') {
-      setState(() => _live['${event.data['agent']}'] = '${event.data['text'] ?? ''}');
+      _live.value = {..._live.value, '${event.data['agent']}': '${event.data['text'] ?? ''}'};
       return;
     }
     if (event.type == 'run' && event.data['state'] != 'started') {
-      _live.clear();
+      _live.value = const {};
       _stoppedHere = event.data['state'] == 'stopped';
     }
     // Events that keep coming don't put it off.
@@ -168,15 +176,24 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         _latest.value = room;
         if (!_away) _shown = room.messages;
         _error = null;
-        if (!room.busy) {
-          _live.clear();
-        } else {
-          room.live.forEach((agent, text) => _live.putIfAbsent(agent, () => text));
-        }
+        _live.value = room.busy ? {...room.live, ..._live.value} : const {};
       });
     } catch (err) {
-      if (mounted && identical(loading, _loading)) setState(() => _error = '$err');
+      if (!mounted || !identical(loading, _loading)) return;
+      if (err is ApiError && err.status == 404 && _room != null && !_deleting) return _gone('$err');
+      setState(() => _error = '$err');
     }
+  }
+
+  // Somebody deleted the room or put it into the archive, and its page goes with it.
+  void _gone(String why) {
+    final page = ModalRoute.of(context);
+    if (page == null || !page.isActive) return;
+    unawaited(_pc.refreshRooms());
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(why)));
+    Navigator.of(context)
+      ..popUntil((route) => route == page)
+      ..pop();
   }
 
   void _toLatest() {
@@ -190,15 +207,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   Future<void> _send() async {
     final text = _text.text.trim();
-    final remote = _pc.remote;
-    if (text.isEmpty || remote == null) return;
+    if (text.isEmpty) return;
     final busy = _room?.busy ?? false;
     setState(() => _sending = true);
     try {
-      await remote.send(widget.roomId, text, now: busy);
-      _text.clear();
+      await _pc.say(widget.roomId, text, now: busy);
+      _text.sent(text);
       if (busy && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Sent. The agents read it at their next step.')));
+        _say('Sent. The agents read it at their next step.');
       }
       _stoppedHere = false;
       await _load();
@@ -207,9 +223,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       if (err.busy && !busy && mounted) {
         // The agents started working while this was being written.
         await _load();
-        if (mounted) showProblem(context, 'Agents started working. Send again to pass it to them now.');
+        if (mounted) _say('Agents started working. Send again to pass it to them now.');
       } else if (mounted) {
-        showProblem(context, err);
+        _say(err);
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -218,29 +234,37 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   // Asks beside the work. The answer comes with the room.
   Future<void> _askAside(String text) async {
-    final remote = _pc.remote;
-    if (text.trim().isEmpty || remote == null) return;
+    if (text.trim().isEmpty) return;
     setState(() => _askingAside = true);
     try {
-      await remote.aside(widget.roomId, text.trim());
-      if (_question.text.trim() == text.trim()) _question.clear();
+      await _pc.askAside(widget.roomId, text.trim());
+      _question.sent(text);
       await _load();
     } catch (err) {
-      if (mounted) showProblem(context, err);
+      if (mounted) _say(err);
     } finally {
       if (mounted) setState(() => _askingAside = false);
     }
   }
 
+  // One press at a time, so a second tap doesn't ask for the same thing again.
   Future<void> _act(Future<void> Function(Remote remote) work) async {
-    final remote = _pc.remote;
-    if (remote == null) return;
+    if (_acting) return;
+    setState(() => _acting = true);
     try {
-      await work(remote);
+      await work(_pc.line);
       await _load();
     } catch (err) {
-      if (mounted) showProblem(context, err);
+      if (mounted) _say(err);
+    } finally {
+      if (mounted) setState(() => _acting = false);
     }
+  }
+
+  // Pulled down by the user, so they hear it when nothing newer came.
+  Future<void> _refresh() async {
+    await _load();
+    if (mounted && _room != null && _error != null) _say(_error!);
   }
 
   Future<void> _delete() async {
@@ -266,7 +290,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     } catch (err) {
       if (!mounted) return;
       setState(() => _deleting = false);
-      showProblem(context, err);
+      _say(err);
     }
   }
 
@@ -303,11 +327,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       room: room,
       error: _error,
       shown: _shown,
-      live: _away ? const {} : _live,
+      live: _live,
       scroll: _scroll,
       away: _away,
       fresh: _away && room != null && _shown.lastOrNull?.id != room.messages.lastOrNull?.id,
-      onRefresh: _load,
+      onRefresh: _refresh,
       onLatest: _toLatest,
     );
     return Scaffold(
@@ -348,58 +372,71 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             : null,
       ),
       body: LayoutBuilder(
-        builder: (context, box) => Column(
-          children: [
-            Expanded(
-              child: room == null || _sections.length == 1
-                  ? chat
-                  : TabBarView(
-                      controller: _tabs,
-                      // The board has its own columns to swipe through.
-                      physics: section == Section.board ? const NeverScrollableScrollPhysics() : null,
-                      children: [
-                        for (final part in _sections)
-                          switch (part) {
-                            Section.chat => chat,
-                            Section.aside => SideView(chat: room.side!, orchestrated: room.orchestrated, onAsk: _askAside),
-                            Section.board => BoardView(room: room, latest: _latest, onRefresh: _load),
-                            Section.overview => OverviewView(
-                              room: room,
-                              overview: room.overview!,
-                              onRefresh: _load,
-                              load: (change) async => await _pc.remote?.change(widget.roomId, change.id) ?? (throw ApiError('This PC is no longer connected.')),
-                              github: room.github != null
-                                  ? RoomGitHub(key: ValueKey(room.github), pc: _pc, room: room, repo: room.github!, onWords: _write, onChanged: _load)
-                                  : _pc.creates
-                                  ? RoomConnect(pc: _pc, room: room, onChanged: _load)
-                                  : null,
-                            ),
-                          },
-                      ],
-                    ),
-            ),
-            Dock(
-              room: room,
-              offline: _pc.state == Link.offline ? _pc.name : null,
-              approvals: approvals,
-              canContinue: canContinue,
-              text: aside ? _question : _text,
-              sending: aside ? _askingAside || (room?.side?.answering ?? false) : _sending,
-              hint: !aside
-                  ? null
-                  : room!.orchestrated
-                  ? 'Ask the orchestrator'
-                  : 'Ask on the side',
-              onSend: aside ? () => _askAside(_question.text) : _send,
-              onStop: _stop,
-              onContinue: () => _act((remote) => remote.carryOn(widget.roomId)),
-              onAnswer: (request, ok) async {
-                await _pc.answer(request, ok);
-                await _load();
-              },
-              maxHeight: math.max(box.maxHeight * 0.72, math.min(box.maxHeight, 100)),
-            ),
-          ],
+        builder: (context, box) => ScaffoldMessenger(
+          key: _told,
+          child: Column(
+            children: [
+              Expanded(
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeBottom: true,
+                  child: Scaffold(
+                    key: _part,
+                    primary: false,
+                    resizeToAvoidBottomInset: false,
+                    body: room == null || _sections.length == 1
+                        ? chat
+                        : TabBarView(
+                            controller: _tabs,
+                            // The board has its own columns to swipe through.
+                            physics: section == Section.board ? const NeverScrollableScrollPhysics() : null,
+                            children: [
+                              for (final part in _sections)
+                                switch (part) {
+                                  Section.chat => chat,
+                                  Section.aside => SideView(chat: room.side!, orchestrated: room.orchestrated, onAsk: _askAside),
+                                  Section.board => BoardView(room: room, latest: _latest, onRefresh: _refresh),
+                                  Section.overview => OverviewView(
+                                    room: room,
+                                    overview: room.overview!,
+                                    onRefresh: _refresh,
+                                    load: (change) async =>
+                                        await _pc.remote?.change(widget.roomId, change.id) ?? (throw ApiError('This PC is no longer connected.')),
+                                    github: room.github != null
+                                        ? RoomGitHub(key: ValueKey(room.github), pc: _pc, room: room, repo: room.github!, onWords: _write, onChanged: _load)
+                                        : _pc.creates
+                                        ? RoomConnect(pc: _pc, room: room, onChanged: _load)
+                                        : null,
+                                  ),
+                                },
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+              Dock(
+                room: room,
+                offline: _pc.state == Link.offline ? _pc.name : null,
+                approvals: approvals,
+                canContinue: canContinue,
+                text: aside ? _question : _text,
+                sending: aside ? _askingAside || (room?.side?.answering ?? false) : _sending,
+                hint: !aside
+                    ? null
+                    : room!.orchestrated
+                    ? 'Ask the orchestrator'
+                    : 'Ask on the side',
+                onSend: aside ? () => _askAside(_question.text) : _send,
+                onStop: _stop,
+                onContinue: _acting ? null : () => _act((remote) => remote.carryOn(widget.roomId)),
+                onAnswer: (request, ok) async {
+                  await _pc.answer(request, ok);
+                  await _load();
+                },
+                maxHeight: math.max(box.maxHeight * 0.72, math.min(box.maxHeight, 100)),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -465,7 +502,7 @@ class _Chat extends StatefulWidget {
   final RoomDetail? room;
   final String? error;
   final List<Message> shown;
-  final Map<String, String> live;
+  final ValueListenable<Map<String, String>> live;
   final ScrollController scroll;
   final bool away;
   // Something was said since the messages on screen.
@@ -496,8 +533,12 @@ class _ChatState extends State<_Chat> with AutomaticKeepAliveClientMixin {
               ),
       );
     }
+    return ValueListenableBuilder(valueListenable: widget.live, builder: (context, live, _) => _talk(room, widget.away ? const {} : live));
+  }
+
+  Widget _talk(RoomDetail room, Map<String, String> live) {
     final shown = widget.shown;
-    if (shown.isEmpty && widget.live.isEmpty) {
+    if (shown.isEmpty && live.isEmpty) {
       return Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(32),
@@ -510,7 +551,7 @@ class _ChatState extends State<_Chat> with AutomaticKeepAliveClientMixin {
       );
     }
     // A reply being written belongs in its message; one the PC hasn't listed yet comes last.
-    final writing = Map.of(widget.live)..removeWhere((_, text) => text.trim().isEmpty);
+    final writing = Map.of(live)..removeWhere((_, text) => text.trim().isEmpty);
     final replies = <String, String>{};
     for (final message in shown.reversed.takeWhile((m) => m.role != 'user')) {
       final text = message.content.trim().isEmpty ? writing.remove(message.agent) : null;

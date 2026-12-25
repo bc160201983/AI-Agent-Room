@@ -64,9 +64,21 @@ class _WaitingReplyState extends State<WaitingReply> with Sending {
   }
 
   Future<void> _edit(Draft draft) async {
-    final next = await showSheet<String>(context, (_) => WriteSheet(title: 'Your reply', text: draft.text, no: 'Discard', yes: 'Save'));
-    if (next == null || next == draft.text) return;
-    await send(() => _desk.act(next.isEmpty ? {'do': 'dropReply', 'number': _number} : {'do': 'keepReply', 'number': _number, 'text': next}));
+    final (drafts, key) = (_desk.pc.app.drafts, '${_desk.pc.id}/github/${_desk.repo}#$_number reply');
+    final next = await showSheet<String>(
+      context,
+      (_) => WriteSheet(
+        title: 'Your reply',
+        text: drafts.edited(key, draft.text),
+        no: 'Discard',
+        yes: 'Save',
+        onChanged: (text) => drafts.edit(key, draft.text, text),
+      ),
+    );
+    if (next == null) return;
+    if (next == draft.text) return drafts.editDone(key);
+    final act = next.isEmpty ? {'do': 'dropReply', 'number': _number} : {'do': 'keepReply', 'number': _number, 'text': next};
+    if (await send(() => _desk.act(act))) drafts.editDone(key);
   }
 
   @override

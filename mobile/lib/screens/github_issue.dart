@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../desk.dart';
+import '../drafts.dart';
 import '../form.dart';
 import '../github.dart';
 import '../ui.dart';
@@ -31,7 +32,7 @@ class _IssueScreenState extends State<IssueScreen> with Follows, Sending {
   int get _number => widget.number;
   late final _read = Read(() => desk.issue(_number))..addListener(_loaded);
   late final String _key = '${desk.pc.id}/github/${desk.repo}#$_number';
-  late final _text = TextEditingController(text: desk.pc.app.drafts[_key]);
+  late final _text = KeptText(desk.pc.app.drafts, _key);
   final _scroll = ScrollController();
   late final String _place = gitPlace(desk.repo, number: _number);
   String _hint = '';
@@ -48,7 +49,6 @@ class _IssueScreenState extends State<IssueScreen> with Follows, Sending {
   @override
   void dispose() {
     desk.pc.app.left(desk.pc, _place);
-    _text.text.trim().isEmpty ? desk.pc.app.drafts.remove(_key) : desk.pc.app.drafts[_key] = _text.text;
     _read.dispose();
     _text.dispose();
     _scroll.dispose();
@@ -73,7 +73,7 @@ class _IssueScreenState extends State<IssueScreen> with Follows, Sending {
     final text = _text.text.trim();
     await send(() async {
       await desk.act({'do': 'comment', 'number': _number, 'text': text});
-      _text.clear();
+      _text.sent(text);
       if (!mounted) return;
       await _read.load();
       _toEnd();
@@ -86,7 +86,7 @@ class _IssueScreenState extends State<IssueScreen> with Follows, Sending {
     await send(() async {
       await desk.act({'do': 'write', 'number': _number, 'hint': hint});
       _hint = hint;
-      _text.clear();
+      _text.sent(hint);
       _toEnd();
     });
   }
@@ -310,27 +310,25 @@ class IssueForm extends StatefulWidget {
 class _IssueFormState extends State<IssueForm> with Follows, Sending {
   @override
   Desk get desk => widget.desk;
-  Map<String, String> get _drafts => desk.pc.app.drafts;
   late final String _key = '${desk.pc.id}/github/${desk.repo}/new';
-  late final _title = TextEditingController(text: _drafts['$_key title']);
-  late final _text = TextEditingController(text: _drafts[_key]);
+  late final _title = KeptText(desk.pc.app.drafts, '$_key title');
+  late final _text = KeptText(desk.pc.app.drafts, _key);
   List<String> _labels = const [];
 
   @override
   void dispose() {
-    for (final (key, field) in [('$_key title', _title), (_key, _text)]) {
-      field.text.trim().isEmpty ? _drafts.remove(key) : _drafts[key] = field.text;
-      field.dispose();
-    }
+    _title.dispose();
+    _text.dispose();
     super.dispose();
   }
 
   Future<void> _post() async {
     final nav = Navigator.of(context);
+    final (title, text) = (_title.text.trim(), _text.text.trim());
     await send(() async {
-      final number = await desk.act({'do': 'newIssue', 'title': _title.text.trim(), 'text': _text.text.trim(), 'labels': _labels});
-      _title.clear();
-      _text.clear();
+      final number = await desk.act({'do': 'newIssue', 'title': title, 'text': text, 'labels': _labels});
+      _title.sent(title);
+      _text.sent(text);
       if (!mounted) return;
       number == null
           ? nav.pop()

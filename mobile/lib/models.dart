@@ -291,8 +291,7 @@ class Plan {
 
 class RoomDetail extends RoomSummary {
   RoomDetail.fromJson(super.j)
-    : status = j['status'] is String ? j['status'] as String : null,
-      started = _time(j['started'], _offset(j)),
+    : started = _time(j['started'], _offset(j)),
       plans = _list(j['plans'], Plan.fromJson),
       live = j['live'] is Map ? Map<String, String>.from((j['live'] as Map).map((k, v) => MapEntry('$k', '$v'))) : {},
       goal = j['goal'] is String ? j['goal'] as String : null,
@@ -306,7 +305,6 @@ class RoomDetail extends RoomSummary {
       overview = j['overview'] is Map ? Overview.fromJson(Map<String, dynamic>.from(j['overview'] as Map)) : null,
       github = _text(j['github']),
       super.fromJson();
-  final String? status;
   // When the agents started this run, by the phone's clock.
   final DateTime? started;
   final List<Plan> plans;

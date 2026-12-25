@@ -42,6 +42,7 @@ flutter test
 | `test/widget_test.dart` | The screens with made-up PCs, also on small phones, with large text and with the keyboard open |
 | `test/new_test.dart` | Starting a workstream or a room: what each choice asks the PC for, and what an older or unreachable PC shows |
 | `test/github_test.dart` | Issues, sorting, pull requests, releases and the GitHub part of a room: what each choice asks the PC for |
+| `test/drafts_test.dart` | Which unsent words stay, and which go once they are sent |
 | `test/state_test.dart` | Several PCs at once, against stand-in PCs on this computer: one going off and coming back, alerts, removing, renaming and pairing again |
 | `test/markdown_test.dart` | How replies are formatted |
 | `test/api_test.dart`, `test/pcs_e2e_test.dart` | The PC app's real phone server, with one PC and with several |
@@ -59,6 +60,7 @@ The real phone server is `rust/engine/src/phones.rs`. In `rust/`, `cargo test -p
 | `lib/state.dart` | The paired PCs, each with its connection, rooms and approvals |
 | `lib/github.dart`, `lib/desk.dart` | What a PC knows about a project on GitHub, and what is asked of it |
 | `lib/screens/` | Home, a PC, a room, a new room, GitHub, settings and pairing |
+| `lib/drafts.dart` | Words that were written but not sent yet |
 | `lib/widgets.dart` | The PC screens, work cards, room rows and approval cards |
 | `lib/form.dart` | Rows, choices and sheets for the page that starts work |
 | `lib/markdown.dart` | Formats the agents' replies |

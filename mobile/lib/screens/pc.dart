@@ -7,10 +7,34 @@ import 'home.dart';
 import 'pair.dart';
 
 // One PC: whether it is connected, what runs there, and all its rooms.
-class PcPage extends StatelessWidget {
+class PcPage extends StatefulWidget {
   const PcPage({super.key, required this.app, required this.pc});
   final AppState app;
   final Pc pc;
+  @override
+  State<PcPage> createState() => _PcPageState();
+}
+
+class _PcPageState extends State<PcPage> {
+  AppState get app => widget.app;
+  Pc get pc => widget.pc;
+
+  @override
+  void initState() {
+    super.initState();
+    app.addListener(_moved);
+  }
+
+  @override
+  void dispose() {
+    app.removeListener(_moved);
+    super.dispose();
+  }
+
+  // The PC removed this phone, so there is nothing left to show about it.
+  void _moved() {
+    if (mounted && !app.pcs.contains(pc)) Navigator.of(context).popUntil((route) => route.isFirst);
+  }
 
   Future<void> _rename(BuildContext context) async {
     final field = TextEditingController(text: pc.name);

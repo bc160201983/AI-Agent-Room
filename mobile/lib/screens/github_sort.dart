@@ -53,12 +53,22 @@ class _SortScreenState extends State<SortScreen> with Follows, Sending {
   }
 
   Future<void> _reply(Guess guess) async {
+    final first = guess.reply ?? '';
+    final (drafts, key) = (desk.pc.app.drafts, '${desk.pc.id}/github/${desk.repo}#${guess.number} sorted');
     final next = await showSheet<String>(
       context,
-      (_) => WriteSheet(title: 'Reply to #${guess.number}', about: guess.title, text: guess.reply ?? '', no: 'No reply', yes: 'Save'),
+      (_) => WriteSheet(
+        title: 'Reply to #${guess.number}',
+        about: guess.title,
+        text: drafts.edited(key, first),
+        no: 'No reply',
+        yes: 'Save',
+        onChanged: (text) => drafts.edit(key, first, text),
+      ),
     );
-    if (next == null || next == guess.reply) return;
-    await send(() => desk.act({'do': 'reword', 'number': guess.number, 'text': next.isEmpty ? null : next}));
+    if (next == null) return;
+    if (next == first) return drafts.editDone(key);
+    if (await send(() => desk.act({'do': 'reword', 'number': guess.number, 'text': next.isEmpty ? null : next}))) drafts.editDone(key);
   }
 
   Future<void> _apply(List<Guess> ticked, int others) async {

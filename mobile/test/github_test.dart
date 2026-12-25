@@ -246,8 +246,15 @@ void main() {
     await tap(tester, find.text('Edit'));
     await tester.enterText(find.byType(TextField).last, 'Does it still happen in 0.5.1? What is your FPS cap?');
     await tester.pump();
+    // The PC doesn't answer, and what was changed isn't lost.
+    hub.remote.gitFails = ApiError('The PC did not answer.');
     await tap(tester, find.text('Save'));
-    expect(hub.did('keepReply').single['text'], 'Does it still happen in 0.5.1? What is your FPS cap?');
+    hub.remote.gitFails = null;
+    await tap(tester, find.text('Edit'));
+    expect(tester.widget<TextField>(find.byType(TextField).last).controller!.text, 'Does it still happen in 0.5.1? What is your FPS cap?');
+    await tap(tester, find.text('Save'));
+    expect(hub.did('keepReply').last['text'], 'Does it still happen in 0.5.1? What is your FPS cap?');
+    expect(app.drafts, isEmpty);
     await tap(tester, find.text('Post reply'));
     expect(hub.did('comment').last['text'], 'Does it still happen in 0.5.1? What is your FPS cap?');
     expect(find.text('Not sent'), findsNothing);
@@ -724,6 +731,11 @@ void main() {
     expect(find.textContaining('2 files aren\'t committed yet, so they are committed first.'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'Keep Kratos alive');
     await tester.pump();
+    // The page can be left and opened again.
+    await tester.tap(find.byTooltip('Back').last);
+    await settle(tester);
+    await tap(tester, find.text('Make a pull request'));
+    expect(find.text('Keep Kratos alive'), findsOneWidget);
     beside = {...beside, 'pull': hub.pull75, 'canMake': false, 'uncommitted': 0};
     await tap(tester, find.text('Make pull request'));
     expect(hub.did('newPull').single, {
@@ -736,6 +748,7 @@ void main() {
       'draft': false,
     });
     expect(find.byType(PullScreen), findsOneWidget);
+    expect(app.drafts, isEmpty);
     await tester.tap(find.byTooltip('Back').last);
     await settle(tester);
     expect(on(RoomScreen, 'Pull request 75, checks passed, no conflicts'), findsOneWidget);

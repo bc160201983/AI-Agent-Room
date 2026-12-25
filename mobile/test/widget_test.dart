@@ -194,6 +194,140 @@ void main() {
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'Half a thought');
   });
 
+  testWidgets('an alert for the room on screen leaves what is being written', (tester) async {
+    final app = await open(tester);
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    await tester.enterText(find.byType(TextField), 'Half a thought');
+    // The page closes and opens again, and the new one is there before the old one is gone.
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    expect(find.byType(RoomScreen), findsOneWidget);
+    expect(find.text('Half a thought'), findsOneWidget);
+  });
+
+  testWidgets('a message that is still on its way when the page closes is not kept as a draft', (tester) async {
+    final app = await open(tester);
+    final remote = app.pcs.first.remote! as FakeRemote;
+    final takes = Completer<void>();
+    remote.sendTakes = takes.future;
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    await tester.enterText(find.byType(TextField), 'Use port 3000');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send now'));
+    await tester.pump();
+    await tester.pageBack();
+    await settle(tester);
+    // Nobody knows yet whether it arrives.
+    expect(app.drafts.values, ['Use port 3000']);
+    takes.complete();
+    await settle(tester);
+    expect(app.drafts, isEmpty);
+  });
+
+  testWidgets('what is written while a message is on its way stays', (tester) async {
+    final app = await open(tester);
+    final takes = Completer<void>();
+    (app.pcs.first.remote! as FakeRemote).sendTakes = takes.future;
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    await tester.enterText(find.byType(TextField), 'Use port 3000');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send now'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'And test it');
+    takes.complete();
+    await settle(tester);
+    expect(find.text('And test it'), findsOneWidget);
+    expect(app.drafts.values, ['And test it']);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a message whose answer got lost is the same message when it is sent again', (tester) async {
+    final app = await open(tester);
+    final remote = app.pcs.first.remote! as FakeRemote..sendFails = ApiError('The PC did not answer.');
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    Future<void> send() async {
+      await tester.enterText(find.byType(TextField), 'Use port 3000');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send now'));
+      await settle(tester);
+    }
+
+    await send();
+    // What went wrong is said above the message box, and the words are still in it.
+    expect(tester.getBottomLeft(find.text('The PC did not answer.')).dy, lessThan(tester.getTopLeft(find.byType(TextField)).dy));
+    expect(find.text('Use port 3000'), findsOneWidget);
+    remote.sendFails = null;
+    await send();
+    // Written once more later on, it is another message.
+    await send();
+    expect(remote.names[1], remote.names[0]);
+    expect(remote.names[2], isNot(remote.names[1]));
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a second tap does not approve the next command', (tester) async {
+    final app = await open(tester);
+    final pc = app.pcs.first;
+    pc.approvals['c2'] = CommandRequest.fromJson({...seedCommand, 'id': 'c2', 'command': 'rm -rf build'});
+    app.refreshScreens();
+    await settle(tester);
+    // Both stand on the first page, and the second moves up when the first is answered.
+    final button = tester.getCenter(find.text('Run command').first);
+    await tester.tapAt(button);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(find.text('Run command'), findsOneWidget);
+    await tester.tap(find.text('Run command'));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(asked(pc), ['run c1']);
+    // Once the user can have read it, it takes an answer.
+    await settle(tester);
+    await tester.tap(find.text('Run command'));
+    await settle(tester);
+    expect(asked(pc), ['run c1', 'run c2']);
+  });
+
+  testWidgets('a room that is deleted on the PC closes, and one that is already gone says so', (tester) async {
+    final app = await open(tester);
+    final pc = app.pcs.first;
+    openRoom(app, 'Studio PC', 'none');
+    await settle(tester);
+    expect(find.byType(RoomScreen), findsOneWidget);
+    expect(find.text('This room no longer exists.'), findsOneWidget);
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    (pc.remote! as FakeRemote).details = {};
+    pc.link = Link.offline;
+    app.refreshScreens();
+    pc.link = Link.connected;
+    app.refreshScreens();
+    await settle(tester);
+    expect(find.byType(RoomScreen), findsNothing);
+    expect(find.text('This room no longer exists.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('Continue asks once, also when it is tapped twice', (tester) async {
+    final app = await open(tester);
+    final remote = app.pcs.first.remote! as FakeRemote;
+    remote
+      ..details = {
+        'checkout': {...checkoutDetail(asking: false), 'busy': false, 'work': <Object>[], 'canContinue': true},
+      }
+      ..roomTakes = const Duration(milliseconds: 300);
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    await tester.tap(find.text('Continue'));
+    await tester.pump();
+    await tester.tap(find.text('Continue'), warnIfMissed: false);
+    await settle(tester);
+    expect(remote.asked.where((ask) => ask.startsWith('continue')), ['continue checkout']);
+  });
+
   testWidgets('reading further up holds still while agents write', (tester) async {
     final app = await open(tester);
     final remote = app.pcs.first.remote! as FakeRemote;
@@ -291,6 +425,49 @@ void main() {
     await tester.tap(find.text('Close'));
     await settle(tester);
     expect(find.text('Studio PC removed this phone.'), findsNothing);
+  });
+
+  testWidgets('the page of a PC closes when that PC removes this phone', (tester) async {
+    final app = await open(tester);
+    await tester.tap(find.bySemanticsLabel('Studio PC, 1 needs you'));
+    await settle(tester);
+    expect(find.byType(PcPage), findsOneWidget);
+    await app.remove(app.pcs.first, why: 'Studio PC removed this phone.');
+    await settle(tester);
+    expect(find.byType(PcPage), findsNothing);
+    expect(find.text('Studio PC removed this phone.'), findsOneWidget);
+  });
+
+  testWidgets('a PC whose rooms can not be read says so, and is asked again', (tester) async {
+    final app = await open(tester);
+    app.pcs[2]
+      ..link = Link.connected
+      ..problem = 'The PC answered with error 500.';
+    app.refreshScreens();
+    await settle(tester);
+    await tester.scrollUntilVisible(find.text('The PC answered with error 500.'), 300, scrollable: find.byType(Scrollable).first);
+    expect(find.text('Loading its rooms'), findsNothing);
+    await tester.tap(find.text('Try again'));
+    await settle(tester);
+    expect(find.text('The PC answered with error 500.'), findsNothing);
+    expect(find.text('No rooms yet. Start one with New.'), findsOneWidget);
+  });
+
+  testWidgets('settings say when Android keeps back alerts', (tester) async {
+    final app = await open(tester);
+    await tester.tap(find.byTooltip('Settings'));
+    await settle(tester);
+    expect(find.text('Allow'), findsNothing);
+    app
+      ..alerts = false
+      ..refreshScreens();
+    await settle(tester);
+    await tester.ensureVisible(find.text('Allow'));
+    await settle(tester);
+    await tester.tap(find.text('Allow'));
+    await settle(tester);
+    expect(app.alerts, isTrue);
+    expect(find.text('Allow'), findsNothing);
   });
 
   testWidgets('settings list the PCs and add another', (tester) async {
@@ -537,6 +714,23 @@ void main() {
     expect(within(TaskSheet, find.textContaining('Round only once.', findRichText: true)), findsWidgets);
   });
 
+  testWidgets('the board comes back from the list at the column it was left at', (tester) async {
+    final app = await open(tester);
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    await tester.tap(find.text('Board 2/5'));
+    await settle(tester);
+    await tester.tap(find.text('Done'));
+    await settle(tester);
+    double left() => tester.getTopLeft(find.text('Remove the unused legacy file')).dx;
+    final before = left();
+    await tester.tap(find.byTooltip('Show a list'));
+    await settle(tester);
+    await tester.tap(find.byTooltip('Show the board'));
+    await settle(tester);
+    expect(left(), before);
+  });
+
   testWidgets('the overview says who did what, and opens a changed file', (tester) async {
     final (_, remote) = await openFull(tester);
     remote.changes = {
@@ -697,7 +891,12 @@ void main() {
     expect(room.tasks.single.stoppedPartway, isTrue);
     expect(room.messages.single.task, 'TASK-2 Build');
     expect(room.messages.single.notes, ['Hurry']);
-    expect(stepText(room.messages.single.steps.single.kind, 'running', 'npm run build'), 'Running npm run build');
+    expect(
+      [
+        for (final state in ['running', 'done', 'failed']) stepVerb(room.messages.single.steps.single.kind, state),
+      ],
+      ['Running', 'Ran', 'Ran (failed)'],
+    );
     expect(room.earlier, 3);
   });
 

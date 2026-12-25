@@ -204,7 +204,7 @@ class DiffView extends StatelessWidget {
                                   child: Text(
                                     number == null ? '' : '$number',
                                     textAlign: TextAlign.right,
-                                    style: const TextStyle(fontFamily: 'monospace', color: faint, fontSize: 12, height: 1.5),
+                                    style: const TextStyle(fontFamily: 'monospace', color: muted, fontSize: 12, height: 1.5),
                                   ),
                                 ),
                                 SizedBox(

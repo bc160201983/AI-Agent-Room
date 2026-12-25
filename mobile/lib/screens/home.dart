@@ -185,6 +185,18 @@ class HomeScreen extends StatelessWidget {
             ],
           ),
         )
+      else if (!pc.roomsLoaded && pc.problem != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(side, 0, 4, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(pc.problem!, style: const TextStyle(color: muted, fontSize: 14.5, height: 1.4)),
+              ),
+              TextButton(onPressed: pc.refreshRooms, child: const Text('Try again')),
+            ],
+          ),
+        )
       else if (!pc.roomsLoaded)
         const Padding(
           padding: EdgeInsets.fromLTRB(side, 4, side, 8),

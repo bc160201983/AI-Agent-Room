@@ -311,7 +311,7 @@ class WordsBox extends StatelessWidget {
                       style: TextStyle(color: textColor, fontSize: 16.5, height: 1.45, letterSpacing: code ? 0 : -0.1),
                       decoration: InputDecoration.collapsed(
                         hintText: hint,
-                        hintStyle: const TextStyle(color: faint),
+                        hintStyle: const TextStyle(color: muted),
                       ).copyWith(filled: false),
                     ),
                   ),

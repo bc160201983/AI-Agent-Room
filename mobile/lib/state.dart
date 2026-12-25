@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api.dart';
 import 'desk.dart';
+import 'drafts.dart';
 import 'github.dart';
 import 'models.dart';
 import 'notify.dart';
@@ -46,6 +47,8 @@ class Pc extends ChangeNotifier {
   DateTime? _heard;
   // Runs whose end was already announced, so a refresh doesn't say it twice.
   final Set<String> _ended = {};
+  // Messages whose answer got lost. Sent again, they are the same message, which the PC doesn't take twice.
+  final _requests = Requests();
   // The alert shown for each waiting command, taken down once it is answered.
   final Map<String, Future<int?>> _alerts = {};
   bool _gone = false;
@@ -65,6 +68,14 @@ class Pc extends ChangeNotifier {
 
   // The line to it, for a request that can't wait.
   Remote get line => remote ?? (throw ApiError('$name can\'t be reached now.'));
+
+  // Writes to the agents in a room. While they work, it goes to them at their next step.
+  Future<void> say(String roomId, String text, {bool now = false}) =>
+      _requests.once('message $roomId', {'text': text}, (request) => line.send(roomId, text, now: now, request: request));
+
+  // Asks beside the work.
+  Future<void> askAside(String roomId, String text) =>
+      _requests.once('question $roomId', {'text': text}, (request) => line.aside(roomId, text, request: request));
 
   // What the pages about one of its projects share.
   Desk desk(String repo) => _desks.putIfAbsent(repo.toLowerCase(), () => Desk(this, repo));
@@ -260,12 +271,15 @@ class Pc extends ChangeNotifier {
     if (client == null) return;
     final asking = _asking;
     bool old() => !identical(client, remote) || !identical(asking, _asking);
+    // A command that is asked for while the answer is on its way may not be in it.
+    var known = approvals.keys.toSet();
     try {
       final next = await client.rooms();
       if (old()) return;
       final before = {for (final room in busy) room.id};
       rooms = next;
       roomsLoaded = true;
+      if (link == Link.connected) problem = null;
       for (final room in next) {
         // Work that ended while the line was down.
         if (!room.busy && before.contains(room.id) && !_ended.contains(room.id) && !app.foreground) {
@@ -278,15 +292,16 @@ class Pc extends ChangeNotifier {
         for (final room in next)
           if (room.asking > 0) room.id: room.asking,
       };
-      for (final request in approvals.values.where((r) => !waits.containsKey(r.roomId)).toList()) {
+      for (final request in approvals.values.where((r) => known.contains(r.id) && !waits.containsKey(r.roomId)).toList()) {
         _answered(request.id);
       }
       for (final MapEntry(key: roomId, value: count) in waits.entries) {
         if (approvals.values.where((r) => r.roomId == roomId).length == count) continue;
+        known = approvals.keys.toSet();
         final detail = await client.room(roomId);
         if (old()) return;
         final waiting = {for (final request in detail.commands) request.id};
-        for (final request in approvals.values.where((r) => r.roomId == roomId && !waiting.contains(r.id)).toList()) {
+        for (final request in approvals.values.where((r) => r.roomId == roomId && known.contains(r.id) && !waiting.contains(r.id)).toList()) {
           _answered(request.id);
         }
         for (final request in detail.commands) {
@@ -392,7 +407,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   String phoneName = 'My phone';
   bool foreground = true;
   // Messages written but not sent yet, by room.
-  final Map<String, String> drafts = {};
+  final drafts = Drafts();
+  // Android lets this app show alerts.
+  bool alerts = true;
   // What is on screen, with what is under it.
   final List<(String, String)> _open = [];
 
@@ -457,12 +474,53 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {
       // What can't be read is left as it is, and pairing again replaces it.
     }
+    await _loadDrafts();
     loaded = true;
     notifyListeners();
     for (final pc in pcs) {
       pc.start();
     }
+    if (pcs.isNotEmpty) unawaited(lookAtAlerts());
     if (keepConnected && pcs.isNotEmpty) await Notifier.instance.keepConnected(true);
+  }
+
+  // What was written before Android ended the app. Words for a PC that is gone went with it.
+  Future<void> _loadDrafts() async {
+    try {
+      final saved = await _storage.read(key: 'drafts');
+      if (saved == null) return;
+      for (final MapEntry(:key, :value) in (jsonDecode(saved) as Map).entries) {
+        final here = key is String && (!key.contains('/') || key.startsWith('new ') || pcs.any((pc) => key.startsWith('${pc.id}/')));
+        if (here && value is String) drafts[key] = value;
+      }
+      drafts.changed = false;
+    } catch (_) {
+      // Then nothing was written.
+    }
+  }
+
+  Future<void> _saveDrafts() async {
+    if (!loaded || !drafts.changed) return;
+    drafts.changed = false;
+    try {
+      await _storage.write(key: 'drafts', value: jsonEncode(drafts));
+    } catch (_) {
+      // They are saved the next time.
+      drafts.changed = true;
+    }
+  }
+
+  // Whether alerts can be seen at all, which may have changed in Android's settings.
+  Future<void> lookAtAlerts() async {
+    final next = await Notifier.instance.allowed();
+    if (next == alerts) return;
+    alerts = next;
+    notifyListeners();
+  }
+
+  Future<void> askForAlerts() async {
+    alerts = await Notifier.instance.askPermission();
+    notifyListeners();
   }
 
   Pc _make(Connection connection) => Pc(this, connection)..addListener(refreshScreens);
@@ -474,7 +532,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   // Adds a PC, or replaces the pairing when that PC was paired before.
   Future<Pc> paired(Connection next, {String? as}) async {
     final old = pcs.indexWhere((pc) => pc.connection.host == next.host);
-    final pc = _make(old < 0 ? next : next.renamed(pcs[old].connection.name));
+    // The PC keeps the id it has here, because drafts and earlier alerts name it.
+    final pc = _make(old < 0 ? next : next.insteadOf(pcs[old].connection));
     if (old < 0) {
       pcs = [...pcs, pc];
     } else {
@@ -492,7 +551,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await _saveAll();
     notifyListeners();
     pc.start();
-    await Notifier.instance.askPermission();
+    await askForAlerts();
     if (keepConnected) await Notifier.instance.keepConnected(true);
     return pc;
   }
@@ -530,7 +589,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     keepConnected = on;
     notifyListeners();
     await _storage.write(key: 'keepConnected', value: on ? 'yes' : 'no');
-    if (on) await Notifier.instance.askPermission();
+    if (on) await askForAlerts();
     await Notifier.instance.keepConnected(on && pcs.isNotEmpty);
   }
 
@@ -552,6 +611,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       for (final pc in pcs) {
         pc.resumed();
       }
+      if (pcs.isNotEmpty) unawaited(lookAtAlerts());
+    } else {
+      // Android may end the app at any time from now on.
+      unawaited(_saveDrafts());
     }
   }
 

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../desk.dart';
+import '../drafts.dart';
 import '../form.dart';
 import '../github.dart';
 import '../models.dart';
@@ -76,7 +77,7 @@ class _PullScreenState extends State<PullScreen> with Follows, Sending {
   String _hint = '';
   Timer? _again;
 
-  Map<String, String> get _drafts => desk.pc.app.drafts;
+  Drafts get _drafts => desk.pc.app.drafts;
   PullLine? get _line => page?.overview?.pulls.where((pull) => pull.number == _number).firstOrNull;
 
   @override
@@ -147,14 +148,14 @@ class _PullScreenState extends State<PullScreen> with Follows, Sending {
     await send(() async {
       final words = await desk.wanted(_number, text);
       try {
-        await pc.line.send(worker.room, words, now: busy);
+        await pc.say(worker.room, words, now: busy);
       } on ApiError catch (err) {
         if (!err.busy || busy) rethrow;
         // The agents started working while this was being written.
         await pc.refreshRooms();
         throw ApiError('Agents started working there. Send again to pass it to them now.');
       }
-      _drafts.remove('$_key wanted');
+      _drafts.sent('$_key wanted', text);
       unawaited(pc.refreshRooms());
       say(busy ? 'Sent. The agents read it at their next step.' : 'Sent. The agents are starting.');
     });
@@ -190,7 +191,7 @@ class _PullScreenState extends State<PullScreen> with Follows, Sending {
     if (write && (page?.writers.isEmpty ?? true)) return showProblem(context, noWriter(desk.pc));
     await send(() async {
       await desk.act(write ? {'do': 'write', 'number': _number, 'hint': text} : {'do': 'comment', 'number': _number, 'text': text});
-      _drafts.remove(_key);
+      _drafts.sent(_key, text);
       if (write) {
         _hint = text;
       } else {
@@ -480,8 +481,9 @@ class PullForm extends StatefulWidget {
 class _PullFormState extends State<PullForm> with Follows, Sending {
   @override
   Desk get desk => widget.desk;
-  late final _title = TextEditingController(text: widget.start.title);
-  late final _text = TextEditingController(text: widget.start.text);
+  late final String _key = '${desk.pc.id}/github/${desk.repo}/pull ${widget.start.room ?? ''}';
+  late final _title = KeptText(desk.pc.app.drafts, '$_key title', first: widget.start.title);
+  late final _text = KeptText(desk.pc.app.drafts, _key, first: widget.start.text);
   late String _branch = widget.start.branch;
   late String _base = widget.start.base;
   bool _draft = false;
@@ -503,16 +505,19 @@ class _PullFormState extends State<PullForm> with Follows, Sending {
 
   Future<void> _make() async {
     final nav = Navigator.of(context);
+    final (title, text) = (_title.text.trim(), _text.text.trim());
     await send(() async {
       final number = await desk.act({
         'do': 'newPull',
-        'title': _title.text.trim(),
-        'text': _text.text.trim(),
+        'title': title,
+        'text': text,
         'branch': _branch,
         'base': _into,
         'room': ?widget.start.room,
         'draft': _draft,
       });
+      _title.sent(title);
+      _text.sent(text);
       if (!mounted) return;
       number == null
           ? nav.pop()

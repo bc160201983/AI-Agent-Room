@@ -31,6 +31,8 @@ class Connection {
   final String? name;
   String get label => name ?? pc;
   Connection renamed(String? next) => Connection(id: id, host: host, key: key, pc: pc, name: next);
+  // Paired again. The id and the name it has on this phone stay.
+  Connection insteadOf(Connection old) => Connection(id: old.id, host: host, key: key, pc: pc, name: old.name);
   Map<String, dynamic> toJson() => {'id': id, 'host': host, 'key': key, 'pc': pc, 'name': ?name};
   static Connection? fromJson(Map<String, dynamic> j) => j['host'] is String && j['key'] is String
       ? Connection(
@@ -146,10 +148,12 @@ class Remote {
 
   Future<RoomDetail> room(String id) async => RoomDetail.fromJson(Map<String, dynamic>.from(await _get('/rooms/${Uri.encodeComponent(id)}') as Map));
 
-  Future<void> send(String roomId, String text, {bool now = false}) => _post('/rooms/${Uri.encodeComponent(roomId)}/messages', {'text': text, 'now': now});
+  // Asking again with the same "request" is the same message. An older PC app takes it as a new one.
+  Future<void> send(String roomId, String text, {bool now = false, String? request}) =>
+      _post('/rooms/${Uri.encodeComponent(roomId)}/messages', {'text': text, 'now': now, 'request': ?request});
 
   // A question beside the chat. The answer comes with the room.
-  Future<void> aside(String roomId, String text) => _post('/rooms/${Uri.encodeComponent(roomId)}/side', {'text': text});
+  Future<void> aside(String roomId, String text, {String? request}) => _post('/rooms/${Uri.encodeComponent(roomId)}/side', {'text': text, 'request': ?request});
 
   Future<Change> change(String roomId, String id) async =>
       Change.fromJson(Map<String, dynamic>.from(await _get('/rooms/${Uri.encodeComponent(roomId)}/changes/${Uri.encodeComponent(id)}') as Map));

@@ -4,6 +4,7 @@ import 'dart:math' show min;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../drafts.dart';
 import '../form.dart';
 import '../github.dart';
 import '../models.dart';
@@ -118,7 +119,7 @@ class NewPage extends StatefulWidget {
 class _NewPageState extends State<NewPage> {
   // The words are kept until they are sent, also when the page closes.
   late final String _draft = _brief == null ? 'new' : 'new ${_brief.repo}#${_brief.number}';
-  late final _text = TextEditingController(text: widget.app.drafts[_draft] ?? _brief?.goal);
+  late final _text = KeptText(widget.app.drafts, _draft, first: _brief?.goal ?? '');
   final _focus = FocusNode();
   final _scroll = ScrollController();
   final Map<String, _Form> _forms = {};
@@ -276,7 +277,7 @@ class _NewPageState extends State<NewPage> {
     final messages = ScaffoldMessenger.of(context);
     try {
       final made = await pc.remote!.make({...wanted, 'request': _asked!.$2});
-      app.drafts.remove(_draft);
+      _text.sent(text);
       pc.refreshRooms();
       // The next issue starts in the same folder.
       if (_brief != null && _brief.folder == null && form.folder != null) pc.desk(_brief.repo).tell({'do': 'folder', 'path': form.folder});
@@ -367,12 +368,7 @@ class _NewPageState extends State<NewPage> {
             lines: _stream ? 3 : 2,
             most: 9,
             onChanged: (text) => _set(() {
-              if (text.trim().isEmpty) {
-                app.drafts.remove(_draft);
-              } else {
-                app.drafts[_draft] = text;
-                _noGoal = false;
-              }
+              if (text.trim().isNotEmpty) _noGoal = false;
             }),
           ),
           const _Heading('Where it runs'),
