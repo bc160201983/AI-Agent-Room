@@ -158,7 +158,7 @@ impl RoomWindow {
             .flex()
             .flex_col()
             .child(
-                div().flex_1().min_h_0().child(div().id(("pull-body", number as usize)).size_full().overflow_y_scrollbar().child(
+                div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("read-pull-{}-{number}", page.line.repo))).child(
                     div()
                         .px(px(28.))
                         .pt(px(22.))

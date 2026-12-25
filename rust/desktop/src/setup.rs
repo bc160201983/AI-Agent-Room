@@ -19,6 +19,7 @@ use agent_room_engine::Outcome;
 use agent_room_engine::github::{Act, Brief};
 use agent_room_engine::terminal::{GitInfo, git_info};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -431,7 +432,7 @@ impl RoomWindow {
             .child(
                 div().flex().flex_none().items_center().justify_between().pt(px(17.)).pr(px(17.)).pb(px(11.)).pl(px(26.)).child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(heading)).child(icon_button("close-setup", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.close_setup(window, cx)))),
             )
-            .child(div().id("setup-body").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(div().flex_1().min_h_0().overflow_y_scrollbar().id(SharedString::from(format!("setup-body-{choosing}-{:?}", setup.page))).child(body))
             .children(setup.error.clone().map(|error| div().flex_none().px(px(26.)).pb(px(14.)).text_size(px(13.5)).text_color(c(0xf3a198)).child(error)))
             .child(foot);
         backdrop("setup-layer", &self.layers.setup).child(card).into_any_element()
@@ -465,7 +466,9 @@ impl RoomWindow {
 
     fn details(&self, setup: &Setup, changing: bool, cx: &Context<Self>) -> Div {
         let (committed, locked) = (setup.committed(), setup.read_only);
-        let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(19.));
+        // Side by side, or under each other in a small window.
+        let small = self.fits.window < 760.0;
+        let column = || div().map(|this| if small { this.w_full().flex_none() } else { this.flex_1().min_w_0() }).flex().flex_col().gap(px(19.));
         let goal = field("Goal").child(div().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(&setup.goal).appearance(false).bordered(false).aria_label("Goal").text_size(px(14.)).line_height(px(21.))));
         let folder = field("Where it runs")
             .child(
@@ -534,7 +537,7 @@ impl RoomWindow {
             .when(!same, |this| this.child(self.model_field("Agent", "Does the tasks.", &setup.agent, |setup| &mut setup.agent, cx)))
             .child(self.helpers(setup, cx))
             .child(self.at_once(setup, cx));
-        div().flex().gap(px(34.)).px(px(26.)).pt(px(6.)).pb(px(22.)).child(left).child(right)
+        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(26.)).pt(px(6.)).pb(px(22.)).child(left).child(right)
     }
 
     fn branches(&self, setup: &Setup, cx: &Context<Self>) -> Div {

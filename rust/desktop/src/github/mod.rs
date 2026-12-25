@@ -224,6 +224,8 @@ pub struct Follow {
     choices: Option<Vec<Choice>>,
     problem: Option<String>,
     adding: bool,
+    /// The room that is connected to the project. Without one its page opens.
+    room: Option<String>,
 }
 
 /// A name for something on its way to GitHub, so that its button can't be pressed twice.
@@ -525,6 +527,11 @@ impl RoomWindow {
     // --- Adding a project
 
     pub fn follow_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_project(None, window, cx);
+    }
+
+    /// Asks for a project, for the app or for a room.
+    fn choose_project(&mut self, room: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search your projects, or paste an address from github.com"));
         cx.subscribe_in(&query, window, |this, state, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => {
@@ -536,7 +543,7 @@ impl RoomWindow {
         })
         .detach();
         let there = self.github.there;
-        self.open_dialog(Dialog::Follow(Follow { query: query.clone(), choices: (!there).then(Vec::new), problem: None, adding: false }), window, cx);
+        self.open_dialog(Dialog::Follow(Follow { query: query.clone(), choices: (!there).then(Vec::new), problem: None, adding: false, room }), window, cx);
         if !there {
             return;
         }
@@ -559,19 +566,25 @@ impl RoomWindow {
             return;
         }
         (follow.adding, follow.problem) = (true, None);
+        let room = follow.room.clone();
+        let connecting = room.is_some();
         // The open room's folder is the project's own when it belongs to it.
         let folder = self.room().workspace_path.clone();
         self.with_hub(window, cx, move |hub| {
             let own = folder.filter(|folder| hub.repo_of(folder).zip(agent_room_engine::github::repo_in(&text)).is_some_and(|(here, asked)| here.eq_ignore_ascii_case(&asked)));
-            hub.follow(&text, own)
-        }, |this, added, window, cx| {
+            let repo = hub.follow(&text, own)?;
+            if let Some(room) = room {
+                hub.connect(&room, Some(&repo))?;
+            }
+            Ok(repo)
+        }, move |this, added, window, cx| {
             match added {
                 Ok(repo) => {
                     if matches!(this.dialog, Some(Dialog::Follow(_))) {
                         this.dialog = None;
                     }
-                    this.github.room = None;
-                    this.open_project(&repo, window, cx);
+                    this.look_for_repo(window, cx);
+                    if connecting { this.read_github(window, cx) } else { this.open_project(&repo, window, cx) }
                 }
                 Err(problem) => {
                     if let Some(Dialog::Follow(follow)) = &mut this.dialog {
@@ -586,14 +599,15 @@ impl RoomWindow {
     }
 
     pub fn render_follow(&self, follow: &Follow, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let title = if follow.room.is_some() { "Connect this room to GitHub" } else { "Add a GitHub project" };
         if !self.github.there {
-            return dialog(480., "Add a GitHub project", cx)
+            return dialog(480., title, cx)
                 .child(aside("The app uses GitHub’s own program, gh, so it never sees your password. It isn’t on this computer yet. Install it from cli.github.com, sign in with gh auth login, and open this app again.").text_size(px(13.5)).line_height(px(21.)))
                 .child(div().flex().mt(px(14.)).child(small("get-gh", "Open cli.github.com", false).child("Open cli.github.com").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://cli.github.com")))))
                 .into_any_element();
         }
         let words = follow.query.read(cx).value().trim().to_lowercase();
-        let known = |repo: &str| self.github.lines.iter().any(|line| line.repo.eq_ignore_ascii_case(repo));
+        let known = |repo: &str| follow.room.is_none() && self.github.lines.iter().any(|line| line.repo.eq_ignore_ascii_case(repo));
         let here = self.repo_here().filter(|repo| !known(repo));
         let own = follow.choices.iter().flatten().filter(|choice| !known(&choice.repo) && here.as_deref() != Some(&choice.repo) && (words.is_empty() || choice.repo.to_lowercase().contains(&words) || choice.about.to_lowercase().contains(&words)));
         let row = |at: usize, repo: &str, about: String| {
@@ -603,7 +617,7 @@ impl RoomWindow {
         let typed = agent_room_engine::github::repo_in(&words).is_some();
         let mut rows: Vec<Stateful<Div>> = here.iter().map(|repo| row(0, repo, "The project in this room’s folder".into())).collect();
         rows.extend(own.enumerate().map(|(at, choice)| row(at + 1, &choice.repo, if choice.private { format!("Private. {}", choice.about) } else { choice.about.clone() })));
-        dialog(520., "Add a GitHub project", cx)
+        dialog(520., title, cx)
             .child(well(Input::new(&follow.query).aria_label("Project").prefix(icon(glyph::SEARCH, 15.0, MUTED))).mb(px(8.)))
             .children(follow.problem.clone().map(|problem| div().py(px(6.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(ASKS)).child(problem)))
             .child(if follow.adding {

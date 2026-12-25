@@ -196,6 +196,8 @@ pub struct Beside {
     pub repo: String,
     /// The project has a page in this app.
     pub followed: bool,
+    /// The user connected the room to the project. Its folder isn’t a copy of the project, so no pull request can come from it.
+    pub by_hand: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue: Option<Issue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -601,6 +603,43 @@ impl Hub {
         linked.or_else(|| self.repo_of(room.workspace_path.as_deref().filter(|folder| !folder.is_empty())?))
     }
 
+    /// Whether a folder is a copy of a project, so that work can go from there to GitHub.
+    fn is_copy(&self, folder: Option<&str>, repo: &str) -> bool {
+        folder.filter(|folder| !folder.is_empty()).and_then(|folder| self.repo_of(folder)).is_some_and(|own| own.eq_ignore_ascii_case(repo))
+    }
+
+    /// Looks again at a folder that belonged to no project, because it may have been connected to GitHub since.
+    pub fn look_again(&self, room: &Room) -> Option<String> {
+        if let Some(folder) = &room.workspace_path {
+            let mut state = locked(&self.state);
+            if state.folders.get(folder).is_some_and(Option::is_none) {
+                state.folders.remove(folder);
+            }
+        }
+        self.repo_of_room(room)
+    }
+
+    /// Connects a room to a project in the app, whatever its folder is. Without a project the room goes back to what its folder belongs to.
+    pub fn connect(&self, room: &str, repo: Option<&str>) -> Outcome<()> {
+        if self.store.room(room)?.is_none() {
+            return fail("This room is gone.");
+        }
+        if let Some(repo) = repo {
+            let repo = self.project(repo)?.repo;
+            return self.change_link(room, &repo, |_| ());
+        }
+        let left = {
+            let mut state = locked(&self.state);
+            let left = state.saved.rooms.remove(room);
+            self.save(&state)?;
+            left
+        };
+        if let Some(link) = left {
+            self.tell(&link.repo);
+        }
+        Ok(())
+    }
+
     /// Notes which issue a room works on.
     pub fn link(&self, room: &str, repo: &str, issue: Option<u64>) -> Outcome<()> {
         let repo = self.project(repo).map_or_else(|_| repo.to_owned(), |project| project.repo);
@@ -609,7 +648,7 @@ impl Hub {
 
     /// The issue a room works on from now on, and the words that tell its agents about it. Without a number it works on none.
     pub fn choose_issue(&self, room: &str, issue: Option<u64>) -> Outcome<Option<Brief>> {
-        let Some(repo) = self.store.room(room)?.and_then(|room| self.repo_of_room(&room)) else { return fail("This room’s folder doesn’t belong to a project on GitHub.") };
+        let Some(repo) = self.store.room(room)?.and_then(|room| self.repo_of_room(&room)) else { return fail("This room isn’t connected to a project on GitHub.") };
         let brief = issue.map(|number| self.brief(&repo, number)).transpose()?;
         self.link(room, &repo, issue)?;
         Ok(brief)
@@ -635,15 +674,17 @@ impl Hub {
         let Some(repo) = self.repo_of_room(&room) else { return Ok(None) };
         let link = locked(&self.state).saved.rooms.get(&room.id).cloned().unwrap_or_default();
         let followed = self.project(&repo).is_ok();
+        let copy = self.is_copy(room.workspace_path.as_deref(), &repo);
         if !followed {
-            return Ok(Some(Beside { repo, ..Default::default() }));
+            return Ok(Some(Beside { repo, by_hand: !copy, ..Default::default() }));
         }
         let overview = self.overview(&repo)?;
         let folder = room.workspace_path.as_deref().unwrap_or_default();
         let git = git_info(folder);
         // A workstream names its branch. Another room works on whatever its folder is on.
         let own = room.workstream.as_ref().and_then(|stream| stream.branch.as_ref()).filter(|branch| branch.mode != BranchMode::Current).and_then(|branch| branch.name.clone());
-        let branch = own.or(git.branch.clone());
+        // The branches of another project have nothing to do with this one, even when they have the same name.
+        let branch = own.or(git.branch.clone()).filter(|_| copy);
         let known = link.pull.or_else(|| overview.pulls.iter().find(|pull| Some(&pull.branch) == branch.as_ref()).map(|pull| pull.number));
         let pull = known.map(|number| read::pull(&*self.gh, &repo, number)).transpose()?;
         if let (Some(number), None) = (known, link.pull) {
@@ -651,18 +692,18 @@ impl Hub {
         }
         let issue = link.issue.map(|number| read::issue(&*self.gh, &repo, number)).transpose()?;
         let base = &overview.branch;
-        let on_it = git.committed() && git.origin.is_some() && git.branch.is_some() && git.branch == branch && branch.as_ref() != Some(base);
+        let on_it = copy && git.committed() && git.origin.is_some() && git.branch.is_some() && git.branch == branch && branch.as_ref() != Some(base);
         // After a merge the folder doesn't know yet that GitHub has its work, so what was merged counts, not only the branches here.
         let new = |known: Option<&Pull>| git.dirty || known.is_none_or(|pull| head(folder).as_ref() != Some(&pull.head)) && ahead(folder, base);
         let can_make = on_it && pull.as_ref().is_none_or(|pull| !pull.line.open) && new(pull.as_ref());
         let open = overview.issues.iter().map(|line| Named { number: line.number, title: line.title.clone() }).collect();
-        Ok(Some(Beside { repo, followed, open, issue, pull, branch, base: overview.branch.clone(), ways: if overview.may_write { overview.ways.clone() } else { vec![] }, uncommitted: if git.dirty { uncommitted(folder) } else { 0 }, can_make }))
+        Ok(Some(Beside { repo, followed, by_hand: !copy, open, issue, pull, branch, base: overview.branch.clone(), ways: if overview.may_write { overview.ways.clone() } else { vec![] }, uncommitted: if copy && git.dirty { uncommitted(folder) } else { 0 }, can_make }))
     }
 
     /// A pull request for the work in a room, for the user to look over.
     pub fn pull_for(&self, room: &str) -> Outcome<NewPull> {
         let found = self.engine()?.room(room)?;
-        let Some(beside) = self.beside(room)? else { return fail("This room’s folder doesn’t belong to a project on GitHub.") };
+        let Some(beside) = self.beside(room)? else { return fail("This room isn’t connected to a project on GitHub.") };
         let last = found.messages.iter().rev().find(|message| message.role == MessageRole::Assistant && !message.content.trim().is_empty());
         // What the app added for the user is not for GitHub.
         let own = |part: &&str| !part.starts_with(crate::stream::NOT_CONFIRMED);
@@ -783,7 +824,7 @@ impl Hub {
             let engine = self.engine()?;
             let room = engine.room(id)?;
             if self.repo_of_room(&room).as_deref() != Some(repo) {
-                return fail("This room’s folder belongs to another project.");
+                return fail("This room is connected to another project.");
             }
             // The project's main branch is never sent there from here, whatever it is compared with.
             let main = self.page(repo)?.overview.map(|overview| overview.branch.clone());
@@ -791,6 +832,9 @@ impl Hub {
                 return fail(format!("The work is on {} itself. A pull request needs a branch of its own.", new.branch));
             }
             let Some(folder) = room.workspace_path.clone().filter(|folder| !folder.is_empty()) else { return fail("This room has no folder.") };
+            if !self.is_copy(Some(&folder), repo) {
+                return fail(format!("This room’s folder isn’t a copy of {repo}, so its work can’t go there."));
+            }
             let busy = engine.running().iter().any(|other| engine.room(other).is_ok_and(|other| other.workspace_path.as_deref().is_some_and(|own| same_folder(own, &folder))));
             if busy {
                 return fail("Agents are still working in this folder. Make the pull request when they are done.");

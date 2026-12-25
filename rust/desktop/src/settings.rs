@@ -345,6 +345,8 @@ impl RoomWindow {
         let page = prefs.page;
         let newer = self.updates.iter().any(|cli| cli.ready());
         let scroll = prefs.scroll.clone();
+        // In a small window the pages are only their icons.
+        let small = view.width < px(760.);
         let nav = PAGES.map(|(id, title, glyph)| {
             let on = id == page;
             pressable(SharedString::from(format!("page-{title}")), title)
@@ -358,12 +360,12 @@ impl RoomWindow {
                 .when(on, |this| this.bg(c(HOVER)))
                 .hover(|s| s.text_color(c(TEXT)))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_page(id, window, cx)))
-                .child(icon(glyph, 16.0, MUTED))
-                .child(div().flex_1().child(title))
+                .child(icon(glyph, 16.0, if on && small { TEXT } else { MUTED }))
+                .map(|this| if small { this.tooltip(tip(title)) } else { this.child(div().flex_1().child(title)) })
                 .when(id == Page::Manage && newer, |this| this.child(div().size(px(7.)).rounded_full().bg(c(LIVE))))
         });
         let reading = scroll.top_item();
-        let parts = (page == Page::General).then(|| {
+        let parts = (page == Page::General && !small).then(|| {
             div().flex().flex_col().mt(px(4.)).ml(px(17.)).border_l_1().border_color(c(EDGE)).children(PARTS.iter().enumerate().map(|(at, title)| {
                 let scroll = scroll.clone();
                 pressable(("part", at), *title).flex().items_center().h(px(29.)).pl(px(18.)).text_size(px(13.5)).text_color(c(if at == reading { TEXT } else { MUTED })).hover(|s| s.text_color(c(TEXT))).child(*title).on_click(cx.listener(move |_, _, _, cx| {
@@ -395,7 +397,7 @@ impl RoomWindow {
             .rounded(px(14.))
             .bg(c(CARD))
             .shadow_lg()
-            .child(div().w(px(if view.width < px(960.) { 176. } else { 224. })).flex_none().h_full().px(px(11.)).py(px(17.)).border_r_1().border_color(c(EDGE)).bg(c(0x121214)).children(nav).children(parts))
+            .child(div().w(px(if small { 61. } else if view.width < px(960.) { 176. } else { 224. })).flex_none().h_full().px(px(11.)).py(px(17.)).border_r_1().border_color(c(EDGE)).bg(c(0x121214)).children(nav).children(parts))
             .child(
                 div()
                     .flex_1()
@@ -456,7 +458,7 @@ impl RoomWindow {
             .justify_between()
             .gap(px(20.))
             .pb(px(13.))
-            .child(words(MUTED, "Turn on the agents you want in your rooms and choose how each one connects."))
+            .child(words(MUTED, "Turn on the agents you want in your rooms and choose how each one connects.").min_w_0())
             .child(
                 button("detect", "Detect Local CLIs", false)
                     .tooltip(tip("Looks again for the claude, codex, agy and gemini programs on this computer, and their versions"))
@@ -553,7 +555,8 @@ impl RoomWindow {
     fn connection_fields(&self, agent: &Agent, config: &ProviderConfig, found: bool, cx: &Context<Self>) -> Div {
         let id = agent.id.clone();
         let label = |text: String| div().flex().justify_between().gap(px(8.)).mb(px(6.)).text_size(px(13.5)).text_color(c(MUTED)).child(div().min_w_0().truncate().child(text));
-        let field = || div().w(relative(0.25)).min_w_0().px(px(5.5)).text_size(px(14.));
+        let small_window = self.fits.window < 860.0;
+        let field = || div().w(relative(if small_window { 0.5 } else { 0.25 })).min_w_0().px(px(5.5)).text_size(px(14.));
         let small = |text: String| div().mt(px(6.)).text_size(px(12.5)).line_height(px(17.5)).text_color(c(MUTED)).child(text);
         let name = |part: &str| format!("{part}-{id}");
         let own = id.clone();
@@ -618,7 +621,7 @@ impl RoomWindow {
         } else {
             field().child(label("Ollama address".into())).child(well(Input::new(&agent.address).aria_label("Ollama address")))
         };
-        div().flex().mx(px(-5.5)).mt(px(14.)).child(field().child(label("Role".into())).child(role)).child(model).child(field().child(label("Effort".into())).child(effort_field)).child(last)
+        div().flex().flex_wrap().gap_y(px(12.)).mx(px(-5.5)).mt(px(14.)).child(field().child(label("Role".into())).child(role)).child(model).child(field().child(label("Effort".into())).child(effort_field)).child(last)
     }
 
     fn collaboration_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {

@@ -290,8 +290,7 @@ impl RoomWindow {
         .detach();
         state.update(cx, |state, cx| state.focus(window, cx));
         self.browse.renaming = Some(state);
-        self.sidebar = true;
-        cx.notify();
+        self.show_bar(cx);
     }
 
     /// Ends the renaming. The new name is saved unless it was given up.

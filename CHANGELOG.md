@@ -13,12 +13,15 @@ Each section below is also the notes for that version's GitHub release.
 - **Delete a room in one step**, on the phone and in the Rust app: the bin at the top of a room on the phone, or **Room actions → Delete room** on the PC. Both ask first, and can archive the room instead.
 
 - **Your GitHub projects in the app**, on the PC (Rust app) and the phone. A page for each project has its issues, pull requests and releases. Read, search, answer, label and close issues, look through a pull request and merge it, and publish releases with notes and files. An agent can sort the open issues, or write a reply or release notes for you to check first. **Give it to agents** turns an issue into a workstream on its own branch, and the room's **GitHub** panel makes the pull request that closes it. Nothing is posted, merged or published until you choose it. It uses GitHub's own program, `gh`, so the app never sees your password.
+- **Connect any room to GitHub** in the Rust app: choose **Connect to GitHub** beside the folder at the top of a room, or under **Workspace** in the sidebar. Before, GitHub only showed up in rooms whose folder was a copy of a project.
+- **The Rust app fits small windows**, down to 600 by 440. The sidebar and the panel make way for the room, forms and settings go into one column, and nothing overlaps or runs out of the window.
 - **The app in Rust keeps running when you close its window** (Windows): agents go on and your phone stays connected. An icon near the clock opens the window again or quits the app. You can turn this off in **Settings → General → Background**.
 
 - **A workstream can start read only** in the Rust app: agents read the project and write what they would change, but can't change files or run commands. Switch on **Read only** in the form, and allow changes later at the top of the workstream.
 
 ### Fixes
 
+- Scrolling in the Rust app: each panel, issue, pull request and release keeps its own place instead of starting where the last one was. The side chat opens at your last question, and a long message scrolls in its box.
 - The Rust app shows Claude's 5-hour and weekly limits again. Newer versions of Claude Code add words to those lines, and the app skipped them. Antigravity's limits now say which models they cover.
 - Phones can connect to the Rust app on Windows again. It did not find the PC's Tailscale address, so it never started listening.
 - The phone app notices a connection that went dead without closing, and loads the open room again when it is back. Commands and finished work from the time it was offline now give an alert.

@@ -209,8 +209,7 @@ impl RoomWindow {
 
     pub(super) fn choose_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_folder(window, cx, |this, folder, window, cx| {
-            this.github.room = None;
-            this.on_page(Act::Folder { path: Some(folder) }, "", window, cx, |_, _, _, _| {});
+            this.on_page(Act::Folder { path: Some(folder) }, "", window, cx, |this, _, window, cx| this.look_for_repo(window, cx));
         });
     }
 
@@ -285,17 +284,12 @@ impl RoomWindow {
             .gap(px(14.))
             .flex_none()
             .h(px(52.))
-            .pl(px(if self.sidebar { 24. } else { 12. }))
+            .pl(px(if self.fits.bar { 24. } else { 12. }))
             .pr(px(14.))
             .border_b_1()
             .border_color(c(LINE))
             .text_color(c(MUTED))
-            .when(!self.sidebar, |this| {
-                this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, "Show the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar = true;
-                    cx.notify();
-                })))
-            })
+            .when(!self.fits.bar, |this| this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, "Show the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
             .child(div().id("project-name").min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).tooltip(tip(project.repo.clone())).child(title_of(&project.repo)))
             .child(
                 pressable("project-folder", "Folder of this project")
@@ -312,7 +306,7 @@ impl RoomWindow {
                     .child(div().min_w_0().truncate().child(folder.as_deref().map_or("Choose its folder", folder_name).to_owned())),
             )
             .child(div().flex_1())
-            .children(overview.map(|overview| aside(format!("{} stars, {} forks", grouped(overview.stars as f64), grouped(overview.forks as f64))).flex_none()))
+            .children(overview.filter(|_| self.fits.main >= 640.0).map(|overview| aside(format!("{} stars, {} forks", grouped(overview.stars as f64), grouped(overview.forks as f64))).flex_none()))
             .child(
                 div()
                     .flex()
@@ -432,7 +426,7 @@ impl RoomWindow {
             )
             .child(
                 div().flex_1().min_h_0().child(
-                    div().id("project-list").size_full().overflow_y_scrollbar().child(
+                    div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("list-{}-{:?}", project.repo, project.tab))).child(
                         div().pb(px(12.)).children(rows)
                             .when(project.looking, |this| this.child(waiting("Searching on GitHub…", self.beat).h(px(60.))))
                             .when(empty && !project.looking, |this| this.child(aside(if typed { "Nothing here has these words." } else { none }).px(px(22.)).py(px(12.))))

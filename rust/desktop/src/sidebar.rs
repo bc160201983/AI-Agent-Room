@@ -120,6 +120,7 @@ impl RoomWindow {
             .children(self.render_pcs(cx))
             .child(section("Workspace").when(folder.is_some(), |this| this.child(div().flex_1()).child(small_button("refresh-files", glyph::REFRESH_CW, 14.0, "Refresh project").on_click(cx.listener(|this, _, window, cx| this.look_at_files(window, cx))))))
             .child(self.render_project(folder, cx))
+            .children(self.connection_row(cx))
             .when(self.browse.open && folder.is_some(), |this| this.child(self.render_files(cx)))
             .child(
                 named(row().id("playbooks"), &"Playbooks".into())
@@ -173,7 +174,7 @@ impl RoomWindow {
                 }))
         });
         div()
-            .w(px(268.))
+            .w(px(crate::fit::BAR))
             .h_full()
             .flex_none()
             .flex()
@@ -194,10 +195,7 @@ impl RoomWindow {
                     .font_weight(FontWeight::MEDIUM)
                     .child(logo(25.0))
                     .child(div().flex_1().child("AI Agent Room"))
-                    .child(icon_button("hide-sidebar", glyph::PANEL_LEFT, "Hide the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar = false;
-                        cx.notify();
-                    }))),
+                    .child(icon_button("hide-sidebar", glyph::PANEL_LEFT, "Hide the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| this.hide_bar(cx)))),
             )
             .child(
                 pressable("new-room", "New room")

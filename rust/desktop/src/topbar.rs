@@ -44,6 +44,8 @@ impl RoomWindow {
         };
         let locked = room.read_only_workspace;
         let folder = room.workspace_path.as_deref();
+        // In a narrow room only what can't be found in the panel stays.
+        let main = self.fits.main;
         let fact = |id: &'static str, label: String| pressable(id, label.clone()).flex().items_center().flex_none().h(px(32.)).text_size(px(13.5)).hover(|s| s.text_color(c(TEXT))).child(label);
         div()
             .flex()
@@ -51,17 +53,12 @@ impl RoomWindow {
             .gap(px(14.))
             .flex_none()
             .h(px(52.))
-            .pl(px(if self.sidebar { 24. } else { 12. }))
+            .pl(px(if self.fits.bar { 24. } else { 12. }))
             .pr(px(14.))
             .border_b_1()
             .border_color(c(LINE))
             .text_color(c(MUTED))
-            .when(!self.sidebar, |this| {
-                this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, "Show the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar = true;
-                    cx.notify();
-                })))
-            })
+            .when(!self.fits.bar, |this| this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, "Show the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
             .child(div().id("room-name").max_w(relative(0.34)).min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).tooltip(tip(room.name.clone())).child(room.name.clone()))
             .child(
                 pressable("header-folder", "Project folder")
@@ -74,11 +71,12 @@ impl RoomWindow {
                     .hover(|s| s.text_color(c(TEXT)))
                     .tooltip(tip(folder.unwrap_or("Choose the folder the agents work in").to_owned()))
                     .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx)))
-                    .child(icon(glyph::FOLDER_OPEN, 15.0, MUTED))
-                    .child(div().min_w_0().truncate().child(folder.map_or("No project open", folder_name).to_owned())),
+                    .child(icon(glyph::FOLDER_OPEN, 15.0, MUTED).flex_none())
+                    .when(main >= 560.0, |this| this.child(div().min_w_0().truncate().child(folder.map_or("No project open", folder_name).to_owned()))),
             )
+            .children(self.connection_mark(cx))
             .child(div().flex_1())
-            .when(health.active > 0, |this| {
+            .when(health.active > 0 && main >= 740.0, |this| {
                 this.child(
                     fact("context", format!("{percent}% context"))
                         .when(percent >= 80.0, |this| this.text_color(c(ASK)))
@@ -86,7 +84,7 @@ impl RoomWindow {
                         .on_click(cx.listener(|this, _, _, cx| this.set_panel(Some(Panel::Memory), cx))),
                 )
             })
-            .child(fact("spend", format!("${:.2}", *self.costs.total_cost_usd)).tooltip(tip("Spent on paid APIs since the last reset. Work on plans isn’t in it. Click for tokens, cache and costs.")).on_click(cx.listener(|this, _, _, cx| this.set_panel(Some(Panel::Costs), cx))))
+            .when(main >= 660.0, |this| this.child(fact("spend", format!("${:.2}", *self.costs.total_cost_usd)).tooltip(tip("Spent on paid APIs since the last reset. Work on plans isn’t in it. Click for tokens, cache and costs.")).on_click(cx.listener(|this, _, _, cx| this.set_panel(Some(Panel::Costs), cx)))))
             .child(
                 pressable("lock", if locked { "Allow file changes" } else { "Lock project files" })
                     .flex()
@@ -99,14 +97,14 @@ impl RoomWindow {
                     .tooltip(tip(if locked { "Agents can’t change files. Click to allow it again." } else { "Agents can change files here. Click to lock them, which also stops the work." }))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_lock(window, cx)))
                     .child(icon(if locked { glyph::LOCK_KEYHOLE } else { glyph::LOCK_KEYHOLE_OPEN }, 14.0, if locked { ASK } else { MUTED }))
-                    .child(if locked { "Read only" } else { "Writable" }),
+                    .when(main >= 560.0, |this| this.child(if locked { "Read only" } else { "Writable" })),
             )
             .child(div().flex_none().mr(px(-10.)).child(self.render_alerts(cx)))
             .child(
                 div()
                     .relative()
                     .flex_none()
-                    .child(icon_button("inspector", glyph::PANEL_RIGHT, "Tasks, memory, changes, terminal and costs").on_click(cx.listener(move |this, _, _, cx| {
+                    .child(icon_button("inspector", glyph::PANEL_RIGHT, "Tasks, memory, changes, terminal, costs and GitHub").on_click(cx.listener(move |this, _, _, cx| {
                         let next = if this.panel.is_some() { None } else { Some(first) };
                         this.set_panel(next, cx);
                     })))

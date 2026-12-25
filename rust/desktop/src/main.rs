@@ -15,6 +15,7 @@ mod dock;
 mod editor;
 mod figures;
 mod find;
+mod fit;
 mod format;
 mod general;
 mod github;
@@ -145,7 +146,7 @@ fn main() {
             focus: !watched,
             show: !watched,
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, START, cx))),
-            window_min_size: Some(size(px(850.), px(620.))),
+            window_min_size: Some(size(px(600.), px(440.))),
             // On Linux the desktop finds the app's name and icon by this.
             app_id: Some("ai-agent-room-rust".into()),
             titlebar: Some(TitlebarOptions { title: Some("AI Agent Room".into()), ..Default::default() }),

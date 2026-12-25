@@ -229,8 +229,8 @@ impl RoomWindow {
                 this.open_settings(Page::Manage, window, cx);
                 this.check_updates(window, cx);
             }),
-            act("sidebar", glyph::PANEL_LEFT, format!("{} the sidebar", if self.sidebar { "Hide" } else { "Show" }), |this, _, cx| {
-                this.sidebar = !this.sidebar;
+            act("sidebar", glyph::PANEL_LEFT, format!("{} the sidebar", if self.fits.bar { "Hide" } else { "Show" }), |this, _, cx| {
+                this.toggle_bar(cx);
                 cx.notify();
             }).keys(crate::keys("B")),
             act("inspector", glyph::PANEL_RIGHT, format!("{} the inspector", if self.panel.is_some() { "Hide" } else { "Show" }), |this, _, cx| this.toggle_inspector(cx)).keys(crate::keys("J")),

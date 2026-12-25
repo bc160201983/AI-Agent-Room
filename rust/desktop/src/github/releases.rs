@@ -106,7 +106,7 @@ impl RoomWindow {
         let (url, repo, tag) = (release.url.clone(), page.line.repo.clone(), release.tag.clone());
         let publish = format!("Publish {tag}…");
         let title = if release.name.trim().is_empty() { release.tag.clone() } else { release.name.clone() };
-        div().flex_1().min_w_0().child(div().id(SharedString::from(format!("release-body-{}", release.tag))).size_full().overflow_y_scrollbar().child(
+        div().flex_1().min_w_0().child(div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("release-body-{}", release.tag))).child(
             div()
                 .px(px(28.))
                 .pt(px(22.))

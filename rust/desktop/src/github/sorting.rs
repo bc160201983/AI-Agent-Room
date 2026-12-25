@@ -57,7 +57,7 @@ impl RoomWindow {
         let trigger = look("Sort with an agent").tooltip(tip("An agent reads the open issues and suggests labels, duplicates and replies. Nothing changes on GitHub until you agree.")).child(match page.writers.first() {
             Some(by) if page.writers.len() == 1 => mark(by, 14.0),
             _ => icon(glyph::SPARKLES, 14.0, MUTED),
-        }).child("Sort with an agent");
+        }).child(if self.fits.main < 640.0 { "Sort" } else { "Sort with an agent" });
         if page.writers.len() < 2 {
             return trigger.on_click(cx.listener(|this, _, window, cx| this.start_sorting(None, window, cx))).into_any_element();
         }

@@ -55,6 +55,8 @@ pub struct Writing {
     pictures: HashMap<(String, u64), Arc<Image>>,
     /// Files that are still being read.
     reading: usize,
+    /// How many lines the message box shows at most.
+    lines: usize,
     /// Suggestions show while typing, until one is chosen or Escape is pressed.
     suggesting: bool,
     chosen: usize,
@@ -66,6 +68,16 @@ pub struct Writing {
 }
 
 impl Writing {
+    /// A long message scrolls in its box instead of pushing the box out of a low window.
+    pub fn keep_in_view(&mut self, lines: usize, cx: &mut App) {
+        if self.lines != lines {
+            self.lines = lines;
+            for field in [&self.prompt, &self.remote] {
+                field.update(cx, |state, cx| state.set_auto_grow(1, lines, cx));
+            }
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<RoomWindow>) -> Self {
         let prompt = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 15).submit_on_enter(true).indent_with_tab(false));
         let side = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).indent_with_tab(false));
@@ -116,6 +128,7 @@ impl Writing {
             reading: 0,
             suggesting: false,
             chosen: 0,
+            lines: 15,
             found: None,
             looking: None,
             recalled: None,
@@ -241,6 +254,7 @@ impl RoomWindow {
             state.set_value(text.to_owned(), window, cx);
             state.set_selected_range(caret..caret, cx);
         });
+        self.back_to_room();
     }
 
     pub fn focus_prompt(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -437,7 +451,7 @@ impl RoomWindow {
         }
         self.choose_folder(window, cx, move |this, folder, window, cx| {
             this.work(window, cx, move |engine| engine.change_room(&room, |r| Ok(r.workspace_path = Some(folder))).map(drop), |this, (), window, cx| {
-                this.sidebar = true;
+                this.show_bar(cx);
                 this.browse.open = true;
                 this.look_at_files(window, cx);
                 this.look_for_repo(window, cx);
@@ -955,12 +969,11 @@ impl RoomWindow {
             .when(self.writing.reading > 0, |this| this.child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child("Reading files…")))
     }
 
-    fn suggestion_list(&self, suggestions: Vec<Suggestion>, cx: &Context<Self>) -> Stateful<Div> {
+    fn suggestion_list(&self, suggestions: Vec<Suggestion>, shown: usize, cx: &Context<Self>) -> Stateful<Div> {
         let at = self.writing.chosen.min(suggestions.len() - 1);
         // Only the part around the chosen one is drawn, so the list never has to scroll by itself.
-        const SHOWN: usize = 9;
-        let from = (at + 1).saturating_sub(SHOWN);
-        let rows = suggestions.into_iter().enumerate().skip(from).take(SHOWN).map(|(n, suggestion)| {
+        let from = (at + 1).saturating_sub(shown);
+        let rows = suggestions.into_iter().enumerate().skip(from).take(shown).map(|(n, suggestion)| {
             let agent = if let Choice::Agent(id) = &suggestion.choice { Some(mark(id, 17.0)) } else { None };
             let (blocked, detail) = (!suggestion.blocked.is_empty(), if suggestion.blocked.is_empty() { suggestion.detail.clone() } else { suggestion.blocked.to_owned() });
             div()
@@ -1017,9 +1030,9 @@ impl RoomWindow {
     pub fn render_composer(&mut self, room: &Arc<Room>, empty: bool, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = room.id.clone();
         let busy = self.live.busy(&id);
-        // What is left for the message box beside the side bar and the panel.
-        let beside = if self.sidebar { px(268.) } else { px(0.) } + if self.panel.is_some() { px(340.) } else { px(0.) };
-        let narrow = window.viewport_size().width - beside < px(760.);
+        let narrow = self.fits.main < 760.0;
+        let height = crate::fit::height(f32::from(window.viewport_size().height), empty);
+        self.writing.keep_in_view(height.lines, cx);
         let text = self.prompt_text(cx);
         let files = self.drafts.get(&id).map(|d| d.files.clone()).unwrap_or_default();
         let stream = room.workstream.as_ref();
@@ -1084,15 +1097,15 @@ impl RoomWindow {
             .when(too_many, |this| this.child(div().mb(px(8.)).text_size(px(12.)).text_color(c(ASK)).child(format!("Attach up to {MAX_FILES} files per message. Remove {} to send.", files.len() - MAX_FILES))))
             .child(div().min_h(px(if empty { 56. } else { 25. })).mx(px(-6.)).child(field))
             .child(tools)
-            .when(!suggestions.is_empty(), |this| this.child(deferred(self.suggestion_list(suggestions, cx)).with_priority(1)));
+            .when(!suggestions.is_empty(), |this| this.child(deferred(self.suggestion_list(suggestions, height.offers, cx)).with_priority(1)));
         let column = div()
             .w_full()
             .max_w(px(COLUMN))
-            .when(empty, |this| this.child(self.welcome()))
+            .when(empty, |this| this.child(self.welcome(height)))
             .children(queue.map(|queue| self.queue(room, &queue, docked, cx)))
             .child(box_)
             .child(route)
-            .when(empty, |this| this.child(self.starters(cx)));
+            .when(empty && height.starters, |this| this.child(self.starters(cx)));
         div()
             .id("composer")
             .flex()
@@ -1100,19 +1113,22 @@ impl RoomWindow {
             .px(px(GUTTER))
             .on_drop(cx.listener(|this, file: &crate::browse::Dragged, window, cx| this.attach(vec![file.0.clone()], window, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach(paths.paths().to_vec(), window, cx)))
-            .when(empty, |this| this.flex_1().min_h_0().items_center().pb(px(48.)))
+            .when(empty, |this| this.flex_1().min_h_0().items_center().pb(px(if height.marks { 48. } else { 16. })))
             .when(!empty, |this| this.flex_none().pt(px(if docked { 0. } else { 8. })).pb(px(14.)))
             .child(column)
     }
 
-    fn welcome(&self) -> Div {
+    fn welcome(&self, height: crate::fit::Height) -> Div {
+        if !height.starters {
+            return div().flex().justify_center().mb(px(14.)).text_size(px(22.)).font_weight(FontWeight::MEDIUM).line_height(px(30.)).child("What are we working on?");
+        }
         let team = [ProviderId::Claude, ProviderId::ChatGpt, ProviderId::Gemini];
         div()
             .flex()
             .flex_col()
             .items_center()
             .mb(px(28.))
-            .child(div().flex().gap(px(18.)).mb(px(18.)).children(team.iter().map(|id| mark(id, 26.0))))
+            .when(height.marks, |this| this.child(div().flex().gap(px(18.)).mb(px(18.)).children(team.iter().map(|id| mark(id, 26.0)))))
             .child(div().text_size(px(34.)).font_weight(FontWeight::MEDIUM).line_height(px(41.)).child("What are we working on?"))
             .child(div().mt(px(9.)).text_size(px(15.)).text_color(c(MUTED)).child("Bring your AI agents together to plan, build, and review code."))
     }
@@ -1182,13 +1198,15 @@ impl RoomWindow {
                 Some(TaskMode::Pipeline) => glyph::GIT_BRANCH,
                 _ => glyph::SPARKLES,
             };
-            let trigger = chip("task-mode").child(icon(glyph, 15.0, MUTED)).child(crate::rules::mode_name(mode)).child(arrow());
+            let name = crate::rules::mode_name(mode);
+            let trigger = chip("task-mode").child(icon(glyph, 15.0, MUTED)).map(|this| if self.fits.main < 540.0 { this.tooltip(tip(name)) } else { this.child(name) }).child(arrow());
             self.menu(Menu::Mode, Anchor::BottomLeft, trigger, Self::task_mode_rows, cx)
         });
         let mode = match &room.workstream {
             Some(stream) => {
                 let level = stream.autonomy.clone();
-                let trigger = chip("autonomy").child(icon(autonomy_glyph(&level), 15.0, MUTED)).child(autonomy_title(&level)).child(arrow());
+                let name = autonomy_title(&level);
+                let trigger = chip("autonomy").child(icon(autonomy_glyph(&level), 15.0, MUTED)).map(|this| if self.fits.main < 640.0 { this.tooltip(tip(name)) } else { this.child(name) }).child(arrow());
                 self.menu(Menu::Autonomy, Anchor::BottomLeft, trigger, move |_, _, cx| autonomy_rows(&level, Self::set_autonomy, cx), cx).into_any_element()
             }
             None => {
@@ -1406,6 +1424,7 @@ impl RoomWindow {
 
     /// The line under the box: who does the next message, or what is happening now.
     fn route(&self, room: &Room, text: &str, busy: bool, cx: &Context<Self>) -> Div {
+        let main = self.fits.main;
         let scope = |id: &'static str, glyph: Glyph, color: u32, words: &'static str| div().id(id).flex().flex_none().items_center().gap(px(6.)).text_color(c(color)).child(icon(glyph, 14.0, color)).child(words);
         let line = || div().flex_1().min_w_0().truncate();
         let words = if busy {
@@ -1433,7 +1452,7 @@ impl RoomWindow {
             .text_size(px(13.))
             .text_color(c(MUTED))
             .child(words)
-            .when(room.workspace_path.is_some(), |this| this.child(scope("scope", glyph::FOLDER_OPEN, MUTED, "Project-wide access").tooltip(tip("Agents can search and read files throughout the open project. Attach files to highlight them."))))
+            .when(room.workspace_path.is_some() && main >= 700.0, |this| this.child(scope("scope", glyph::FOLDER_OPEN, MUTED, "Project-wide access").tooltip(tip("Agents can search and read files throughout the open project. Attach files to highlight them."))))
             .when(room.workstream.is_none() && room.auto_commands == Some(true), |this| {
                 this.child(
                     scope("auto-commands", glyph::SHIELD_OFF, ASK, "Commands run without asking · Ask again")
@@ -1444,7 +1463,7 @@ impl RoomWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.patch(window, cx, |room| room.auto_commands = Some(false)))),
                 )
             })
-            .child(div().flex_none().child(keys))
+            .when(busy || main >= 600.0, |this| this.child(div().flex_none().child(keys)))
     }
 }
 

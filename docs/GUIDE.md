@@ -158,6 +158,10 @@ When a new version is out, the bell shows **AI Agent Room … is available**. Ch
 
 The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions shortly after it starts and every 6 hours. Turn this off under **Manage agents → Account → Check every 6 hours**. A green dot on **Manage agents**, a mark on the agent in the sidebar and an alert show when an update is ready. Nothing is installed or updated until you choose **Update…** and confirm the exact command shown. The command matches how the CLI was installed: npm, Bun, Homebrew, or the CLI's own `update` command for Claude Code's native install, Codex and Antigravity. If an agent is using the CLI, the update waits for it to finish, and new work waits for the update. The output stays visible, and a failure explains likely causes such as a file still in use.
 
+## Small windows
+
+The native Rust app fits windows down to 600 by 440. When a room would get too narrow, the sidebar goes first, and then the panel takes the room's place until you close it. The button at the top left, or **Ctrl+B**, opens the sidebar over the room. Choose a room, click beside it or press **Escape** to close it again. A long message scrolls inside its box.
+
 ## GitHub
 
 The native Rust app shows your projects on GitHub, on the PC and in the phone app. It works through GitHub's own program, [`gh`](https://cli.github.com/), with the account signed in there. The app never asks for or keeps a password or token. If `gh` is missing, install it, run `gh auth login` in a terminal and open the app again.
@@ -172,7 +176,9 @@ Choose **+** beside **GitHub** in the sidebar and pick a project. If one of your
 - **Pull requests.** Read the description, checks, reviews and changed files, then merge, comment or close. **Ask for changes** sends your words to the agents that made it, not to GitHub.
 - **Releases.** Choose a version, a title and a branch, write the notes or let an agent write them from what was merged, and add files. The app adds `SHA256SUMS.txt`. **Save draft** puts it on GitHub where only you see it. **Publish** asks once more, because everyone can see it. Files are chosen on the PC, and uploaded by it.
 
-**In a room or workstream** whose folder belongs to a GitHub project, the panel on the right has **GitHub**. It shows the issue the room works on, the branch and the pull request with its checks. Put an issue into your message, make the pull request, and merge it when it is ready. When you make a pull request there, the app commits what isn't committed yet and pushes the branch. It refuses when a file in it looks like one with passwords or keys, such as `.env`, and it never pushes the project's main branch. If the work began from an issue, merging closes that issue.
+**Connect a room or workstream you already have.** If its folder is a copy of a GitHub project, it is connected by itself. Otherwise choose **Connect to GitHub** beside the folder at the top of the room, or under **Workspace** in the sidebar, and pick the project. In a narrow window, the one at the top is only GitHub's mark. The room can then work on the project's issues. Pull requests need a folder that is a copy of the project, so for those, start a workstream in one. **Disconnect this room** in the same place undoes it and changes nothing on GitHub.
+
+**In a connected room or workstream**, **GitHub** in the panel on the right shows the issue the room works on, the branch and the pull request with its checks. Put an issue into your message, make the pull request, and merge it when it is ready. When you make a pull request there, the app commits what isn't committed yet and pushes the branch. It refuses when a file in it looks like one with passwords or keys, such as `.env`, and it never pushes the project's main branch. If the work began from an issue, merging closes that issue.
 
 Everything you post, merge, close or publish is done as you, for everyone who can see the project. The app looks for news every 5 minutes, and alerts you to new issues, comments and pull requests by others.
 

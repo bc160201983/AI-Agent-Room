@@ -4,7 +4,7 @@ use super::pulls::{counts, fits};
 use super::*;
 use crate::inspector::Panel;
 use crate::menu::plain;
-use crate::window::{heading, mono, small_button, tip};
+use crate::window::{heading, mono, named, small_button, tip};
 use agent_room_engine::github::Standing;
 use gpui_kit::component::input::Textarea;
 
@@ -18,19 +18,80 @@ impl RoomWindow {
         (self.rooms.get(self.open)?.id == *room).then(|| repo.clone())?
     }
 
+    /// The project of the open room, beside its folder in the top bar. It opens the panel, where a room is connected too.
+    pub fn connection_mark(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let (_, repo) = self.github.room.as_ref().filter(|(room, _)| *room == self.room().id)?;
+        let words = repo.as_ref().map_or_else(|| "Connect this room to GitHub".into(), |repo| format!("{repo} on GitHub"));
+        let name = match repo {
+            Some(repo) if self.fits.main >= 800.0 => Some(title_of(repo)),
+            None if self.fits.main >= 900.0 => Some("Connect to GitHub".into()),
+            _ => None,
+        };
+        Some(
+            pressable("header-github", words.clone())
+                .group("mark")
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .min_w(px(15.))
+                .h(px(32.))
+                .max_w(relative(0.2))
+                .text_size(px(13.5))
+                .hover(|s| s.text_color(c(TEXT)))
+                .tooltip(tip(words))
+                .on_click(cx.listener(|this, _, window, cx| this.open_beside(window, cx)))
+                .child(icon(glyph::GITHUB, 15.0, if repo.is_some() { MUTED } else { FAINT }).flex_none().group_hover("mark", |s| s.text_color(c(TEXT))))
+                .children(name.map(|name| div().min_w_0().truncate().child(name))),
+        )
+    }
+
+    /// The same in the side bar, under the room's folder.
+    pub fn connection_row(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let (_, repo) = self.github.room.as_ref().filter(|(room, _)| *room == self.room().id)?;
+        let words: SharedString = if repo.is_some() { "This room’s project on GitHub" } else { "Connect to GitHub" }.into();
+        let name = repo.as_ref().map_or_else(|| words.to_string(), |repo| title_of(repo).to_string());
+        let about = repo.clone().map_or_else(|| "See a project’s issues in this room, give one to its agents and make the pull request here".into(), |repo| format!("{repo}. Its issues and pull request open beside the room."));
+        Some(
+            named(div().id("connection"), &words)
+                .role(Role::Button)
+                .aria_label(words)
+                .tab_index(0)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .w_full()
+                .h(px(31.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .text_color(c(SOFT))
+                .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)))
+                .tooltip(tip(about))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if !this.room_shows() {
+                        this.show(this.open, window, cx);
+                    }
+                    this.drawer = false;
+                    this.open_beside(window, cx);
+                }))
+                .child(icon(glyph::GITHUB, 15.0, FAINT))
+                .child(div().flex_1().min_w_0().truncate().child(name)),
+        )
+    }
+
     /// Finds out whether the open room's folder belongs to a project on GitHub. It asks Git on this computer only.
     pub fn look_for_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let room = self.room();
         let id = room.id.clone();
-        self.with_hub(window, cx, move |hub| Ok(hub.repo_of_room(&room)), move |this, repo, window, cx| {
+        self.with_hub(window, cx, move |hub| Ok(hub.look_again(&room)), move |this, repo, window, cx| {
             let Ok(repo) = repo else { return };
             if this.rooms.get(this.open).is_none_or(|room| room.id != id) {
                 return;
             }
-            let none = repo.is_none();
+            let found = repo.is_some();
             this.github.room = Some((id, repo));
-            if this.panel == Some(Panel::GitHub) {
-                if none { this.set_panel(None, cx) } else { this.read_beside(window, cx) }
+            if found && this.panel == Some(Panel::GitHub) {
+                this.read_beside(window, cx);
             }
             cx.notify();
         });
@@ -74,21 +135,22 @@ impl RoomWindow {
         let id = self.room().id.clone();
         let looking = || div().flex().items_center().gap(px(9.)).text_color(c(MUTED)).child(spinner(14.0, self.beat)).child("Looking on GitHub…");
         let Some(repo) = self.repo_here() else {
-            return if self.github.room.as_ref().is_some_and(|(room, _)| *room == id) { aside("This room’s folder doesn’t belong to a project on GitHub.") } else { looking() };
+            return if self.github.room.as_ref().is_some_and(|(room, _)| *room == id) { self.connect_panel(cx) } else { looking() };
         };
         let beside = match self.github.beside.as_ref().filter(|(room, _)| *room == id).map(|(_, beside)| beside.clone()) {
             None => return looking(),
             Some(Err(problem)) => return div().child(div().text_size(px(13.5)).line_height(px(21.)).text_color(c(ASKS)).child(problem)).child(div().flex().mt(px(10.)).child(small("beside-again", "Try again", false).child("Try again").on_click(cx.listener(|this, _, window, cx| this.read_beside(window, cx))))),
             Some(Ok(beside)) => beside,
         };
+        let by_hand = beside.by_hand;
         if !beside.followed {
             let name = repo.clone();
             return div()
                 .child(div().font_weight(FontWeight::MEDIUM).child(repo))
-                .child(aside("This room’s folder belongs to this project. Add it to the app to see its issues, pull requests and releases here and on your phone.").mt(px(4.)))
-                .child(div().flex().mt(px(12.)).child(small("follow-here", "Add the project", true).child("Add the project").on_click(cx.listener(move |this, _, window, cx| {
+                .child(aside(if by_hand { "You connected this room to this project, which was removed from the app. Add it again to see its issues here." } else { "This room’s folder belongs to this project. Add it to the app to see its issues, pull requests and releases here and on your phone." }).mt(px(4.)))
+                .child(div().flex().gap(px(6.)).mt(px(12.)).when(by_hand, |this| this.child(self.disconnect(cx))).child(small("follow-here", "Add the project", true).child("Add the project").on_click(cx.listener(move |this, _, window, cx| {
                     let repo = name.clone();
-                    let folder = this.room().workspace_path.clone();
+                    let folder = this.room().workspace_path.clone().filter(|_| !by_hand);
                     this.with_hub(window, cx, move |hub| hub.follow(&repo, folder), |this, added, window, cx| {
                         if let Err(problem) = added {
                             this.tell(problem.to_string(), cx);
@@ -115,8 +177,64 @@ impl RoomWindow {
                     .when(!self.github.looking, |this| this.child(small_button("beside-refresh", glyph::REFRESH_CW, 14.0, "Look on GitHub again").on_click(cx.listener(|this, _, window, cx| this.read_beside(window, cx)))))
                     .child(quiet("open-page", "Open the page").on_click(cx.listener(move |this, _, window, cx| this.open_project(&page, window, cx)))),
             )
-            .child(self.beside_pull(&id, &beside, cx))
+            .when(!by_hand, |this| this.child(self.beside_pull(&id, &beside, cx)))
             .child(self.beside_issue(&beside, cx))
+            .when(by_hand, |this| {
+                this.child(
+                    div()
+                        .pt(px(12.))
+                        .border_t_1()
+                        .border_color(c(LINE))
+                        .child(aside("You connected this room yourself. Its folder isn’t a copy of the project, so no pull request can come from here."))
+                        .child(div().flex().ml(px(-10.)).mt(px(4.)).child(self.disconnect(cx))),
+                )
+            })
+    }
+
+    /// For a room that belongs to no project yet: the projects in the app, and a way to another one.
+    fn connect_panel(&self, cx: &Context<Self>) -> Div {
+        let lines = &self.github.lines;
+        let other = |label: &'static str, first: bool| {
+            let choose = cx.listener(|this: &mut Self, _: &ClickEvent, window, cx| {
+                let room = this.room().id.clone();
+                this.choose_project(Some(room), window, cx);
+            });
+            if first { small("connect-other", label, true).child(icon(glyph::GITHUB, 14.0, INK)).child(label).on_click(choose) } else { quiet("connect-other", label).on_click(choose) }
+        };
+        div()
+            .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child("Connect this room to GitHub"))
+            .child(aside("Choose the project this room works on. Its open issues then show here, and you can give one to the agents. Nothing changes on GitHub.").mt(px(3.)).mb(px(12.)))
+            .children(lines.iter().enumerate().map(|(at, line)| {
+                let repo = line.repo.clone();
+                pressable(("connect", at), format!("Connect to {repo}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .py(px(9.))
+                    .border_t_1()
+                    .border_color(c(LINE))
+                    .text_color(c(SOFT))
+                    .hover(|s| s.text_color(c(TEXT)))
+                    .child(icon(glyph::GITHUB, 15.0, MUTED))
+                    .child(div().flex_1().min_w_0().truncate().child(repo.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.connect_room(Some(repo.clone()), window, cx)))
+            }))
+            .child(div().flex().map(|this| if lines.is_empty() { this.child(other("Choose a project", true)) } else { this.pt(px(6.)).border_t_1().border_color(c(LINE)).child(other("Another project…", false).ml(px(-10.))) }))
+    }
+
+    fn disconnect(&self, cx: &Context<Self>) -> Stateful<Div> {
+        quiet("disconnect-room", "Disconnect this room").tooltip(tip("Nothing changes on GitHub.")).on_click(cx.listener(|this, _, window, cx| this.connect_room(None, window, cx)))
+    }
+
+    fn connect_room(&mut self, repo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.room().id.clone();
+        self.with_hub(window, cx, move |hub| hub.connect(&id, repo.as_deref()), |this, done, window, cx| {
+            if let Err(problem) = done {
+                this.tell(problem.to_string(), cx);
+            }
+            this.github.beside = None;
+            this.look_for_repo(window, cx);
+        });
     }
 
     fn beside_pull(&self, room: &str, beside: &Beside, cx: &Context<Self>) -> Div {

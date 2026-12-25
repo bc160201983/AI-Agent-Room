@@ -350,17 +350,12 @@ impl RoomWindow {
             .gap(px(14.))
             .flex_none()
             .h(px(52.))
-            .pl(px(if self.sidebar { 24. } else { 12. }))
+            .pl(px(if self.fits.bar { 24. } else { 12. }))
             .pr(px(22.))
             .border_b_1()
             .border_color(c(LINE))
             .text_color(c(MUTED))
-            .when(!self.sidebar, |this| {
-                this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, "Show the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar = true;
-                    cx.notify();
-                })))
-            })
+            .when(!self.fits.bar, |this| this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, "Show the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
             .child(div().id("room-name").max_w(relative(0.4)).min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).tooltip(tip(title.clone())).child(title))
             .child(div().id("remote-pc").flex().items_center().gap(px(7.)).min_w_0().max_w(relative(0.28)).text_size(px(13.5)).tooltip(tip(about)).child(icon(glyph::MONITOR, 15.0, MUTED)).child(div().min_w_0().truncate().child(name.to_owned())))
             .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(px(13.5)).child(format!("{done} of {} tasks done", tasks.len()))))
@@ -391,6 +386,7 @@ impl RoomWindow {
             self.writing.remote_hint = hint.clone();
             self.writing.remote.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
         }
+        self.writing.keep_in_view(crate::fit::height(f32::from(window.viewport_size().height), false).lines, cx);
         let writing = self.writing.remote.read(cx).focus_handle(cx).is_focused(window);
         let sending = self.remote.as_ref().is_some_and(|remote| remote.sending);
         let can_send = online && !sending && !self.writing.remote.read(cx).value().trim().is_empty();

@@ -150,22 +150,40 @@ impl RoomWindow {
         let mut card = div().border_1().border_color(c(EDGE)).rounded(px(10.)).bg(c(CARD)).overflow_hidden().text_size(px(13.5)).child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(9.))
+                .gap_x(px(9.))
                 .min_h(px(40.))
+                .py(px(4.))
                 .pl(px(13.))
                 .pr(px(7.))
-                .child(icon(glyph, 16.0, MUTED))
-                .when(named, |this| this.child(div().flex().flex_none().items_center().gap(px(6.)).text_color(c(SOFT)).child(mark(&change.proposed_by, 15.0)).child(short_label(&change.proposed_by).to_owned())))
-                .when_some(kind, |this, (text, color)| this.child(div().flex_none().text_color(c(color)).child(text)))
-                .child(div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).child(change_label(change).to_string()))
-                .child(size(change, cx))
-                .child(div().flex_1())
-                .child(div().flex().flex_none().items_center().gap(px(5.)).text_size(px(13.)).text_color(c(color)).when(applied, |this| this.child(icon(glyph::CHECK, 14.0, LIVE))).child(capitalized(change.status.as_str())))
+                // In a narrow room the buttons go under the name.
                 .child(
-                    pressable(SharedString::from(key.clone()), label).aria_expanded(open).flex_none().px(px(10.)).py(px(4.)).rounded(px(7.)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(label),
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w(px(150.))
+                        .min_h(px(30.))
+                        .items_center()
+                        .gap(px(9.))
+                        .child(icon(glyph, 16.0, MUTED).flex_none())
+                        .when(named, |this| this.child(div().flex().flex_none().items_center().gap(px(6.)).text_color(c(SOFT)).child(mark(&change.proposed_by, 15.0)).child(short_label(&change.proposed_by).to_owned())))
+                        .when_some(kind, |this, (text, color)| this.child(div().flex_none().text_color(c(color)).child(text)))
+                        .child(div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).child(change_label(change).to_string()))
+                        .child(size(change, cx)),
                 )
-                .children(buttons),
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(9.))
+                        .child(div().flex().flex_none().items_center().gap(px(5.)).text_size(px(13.)).text_color(c(color)).when(applied, |this| this.child(icon(glyph::CHECK, 14.0, LIVE))).child(capitalized(change.status.as_str())))
+                        .child(
+                            pressable(SharedString::from(key.clone()), label).aria_expanded(open).flex_none().px(px(10.)).py(px(4.)).rounded(px(7.)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(label),
+                        )
+                        .children(buttons),
+                ),
         );
         let there = self.away().filter(|_| change.status == ProposalStatus::Pending).map(|pc| (format!("Apply or reject it on {pc}."), true));
         if let Some((text, asks)) = there.or_else(|| note(room, change)) {

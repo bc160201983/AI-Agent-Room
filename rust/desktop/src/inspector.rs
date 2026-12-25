@@ -2,7 +2,6 @@
 
 use crate::glyphs as glyph;
 use crate::icons::{icon, mark, spinner};
-use crate::tasks::View;
 use crate::text::answer;
 use crate::theme::*;
 use crate::topbar::badge;
@@ -23,7 +22,7 @@ pub enum Panel {
     Changes,
     Terminal,
     Costs,
-    /// Only in a room whose folder belongs to a project on GitHub.
+    /// The project on GitHub that the room belongs to, or a way to connect it to one.
     GitHub,
 }
 
@@ -37,7 +36,7 @@ fn item() -> Div {
 }
 
 impl RoomWindow {
-    pub fn render_panel(&mut self, panel: Panel, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub fn render_panel(&mut self, panel: Panel, room: &Room, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.follow_fields(room, window, cx);
         let pending = room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending).count();
         let stream = room.board().is_some();
@@ -50,7 +49,6 @@ impl RoomWindow {
             (Panel::Costs, "Costs", glyph::COINS),
             (Panel::GitHub, "GitHub", glyph::GITHUB),
         ];
-        let project = panel == Panel::GitHub || self.repo_here().is_some();
         let bar = div()
             .flex()
             .items_center()
@@ -60,7 +58,7 @@ impl RoomWindow {
             .px(px(12.))
             .border_b_1()
             .border_color(c(LINE))
-            .children(tabs.into_iter().filter(|tab| (stream || tab.0 != Panel::Tasks) && (project || tab.0 != Panel::GitHub)).map(|(id, label, glyph)| {
+            .children(tabs.into_iter().filter(|tab| stream || tab.0 != Panel::Tasks).map(|(id, label, glyph)| {
                 let on = panel == id;
                 pressable(SharedString::from(format!("panel-{label}")), label)
                     .relative()
@@ -82,6 +80,9 @@ impl RoomWindow {
             }))
             .child(div().flex_1())
             .child(icon_button("close-panel", glyph::X, "Close inspector").on_click(cx.listener(|this, _, _, cx| this.set_panel(None, cx))));
+        if panel != Panel::Side {
+            self.side_seen = None;
+        }
         let body = match panel {
             Panel::Tasks => self.render_tasks_panel(room, cx),
             Panel::Side => self.side_chat(room, cx),
@@ -92,19 +93,19 @@ impl RoomWindow {
             Panel::GitHub => self.github_panel(cx),
         };
         let foot = (panel == Panel::Side).then(|| self.side_box(room, cx));
-        let board = panel == Panel::Tasks && self.view == View::Board;
-        let width = if board { (window.viewport_size().width * 0.44).min(px(660.)) } else if project && stream { px(382.) } else { px(344.) };
         div()
             .flex()
             .flex_col()
-            .w(width)
             .h_full()
-            .flex_none()
-            .border_l_1()
-            .border_color(c(LINE))
+            .map(|this| if self.fits.alone { this.flex_1().min_w_0() } else { this.flex_none().w(px(width)).border_l_1().border_color(c(LINE)) })
             .child(bar)
-            // The terminal's output scrolls by itself.
-            .child(div().flex_1().min_h_0().map(|this| if panel == Panel::Terminal { this.child(body.p(px(18.))) } else { this.child(div().id(SharedString::from(format!("body-{panel:?}-{}", room.id))).size_full().overflow_y_scrollbar().child(body.p(px(18.)))) }))
+            .child(div().flex_1().min_h_0().map(|this| match panel {
+                // The terminal's output scrolls by itself.
+                Panel::Terminal => this.child(body.p(px(18.))),
+                Panel::Side => this.child(body.p(px(18.)).id("side-list").size_full().overflow_y_scroll().track_scroll(&self.side_list).vertical_scrollbar(&self.side_list)),
+                // Every room and panel has its own place to scroll to.
+                _ => this.child(div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("body-{panel:?}-{}", room.id))).child(body.p(px(18.)))),
+            }))
             .children(foot)
     }
 
@@ -122,6 +123,12 @@ impl RoomWindow {
             return div().child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(title)).child(words(MUTED, about).mt(px(3.)).mb(px(12.))).children(ideas.map(|idea| {
                 pressable(idea, idea).w_full().py(px(9.)).border_t_1().border_color(c(LINE)).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).child(idea).on_click(cx.listener(move |this, _, window, cx| this.ask_side(idea.into(), window, cx)))
             }));
+        }
+        // A new question comes to the top, with its answer under it.
+        let seen = (room.id.clone(), side.len(), asking);
+        if self.side_seen.as_ref() != Some(&seen) {
+            self.side_list.scroll_to_top_of_item(side.iter().rposition(|message| message.role == MessageRole::User).unwrap_or(0));
+            self.side_seen = Some(seen);
         }
         let messages: Vec<_> = side
             .iter()
@@ -153,7 +160,7 @@ impl RoomWindow {
                     .into_any_element()
             })
             .collect();
-        div().flex().flex_col().gap(px(17.)).children(messages).when(asking, |this| this.child(div().flex().items_center().gap(px(8.)).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child("Looking…")))
+        div().flex().flex_col().gap(px(17.)).children(messages.into_iter().map(|message| div().flex_none().w_full().child(message))).when(asking, |this| this.child(div().flex().flex_none().items_center().gap(px(8.)).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child("Looking…")))
     }
 
     /// Where a side question is written, and who answers it.

@@ -566,6 +566,55 @@ fn work_in_a_room_becomes_a_pull_request() {
 }
 
 #[test]
+fn a_room_somewhere_else_is_connected_by_hand() {
+    let desk = Desk::followed();
+    let work = desk.dir.path().join("notes");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "fix/12-stars"]);
+    git(&work, &["config", "user.email", "mira@example.com"]);
+    git(&work, &["config", "user.name", "Mira"]);
+    std::fs::write(work.join("a.md"), "a").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "First"]);
+    git(&work, &["remote", "add", "origin", "https://github.com/mira/notes.git"]);
+    std::fs::write(work.join("a.md"), "b").unwrap();
+    let there = desk.engine.store.create_room("Notes", Some(work.display().to_string()), false).unwrap();
+    let nowhere = desk.engine.store.create_room("Talk", None, false).unwrap();
+    let see = |id: &str| desk.hub.beside(id).unwrap();
+    assert_eq!((see(&there.id).unwrap().repo.as_str(), see(&nowhere.id)), ("mira/notes", None));
+    assert_eq!(desk.hub.connect(&nowhere.id, Some("mira/unknown")).unwrap_err().to_string(), "This project isn’t in the app any more.");
+    assert!(desk.hub.connect("gone", Some(REPO)).is_err());
+
+    for id in [&there.id, &nowhere.id] {
+        desk.hub.connect(id, Some(&REPO.to_uppercase())).unwrap();
+        let beside = see(id).unwrap();
+        // Its folder belongs to something else, so neither its branch nor its files count, though the branch has a name this project knows.
+        assert_eq!((beside.repo.as_str(), beside.followed, beside.by_hand, beside.branch, beside.can_make, beside.uncommitted, beside.open.len()), (REPO, true, true, None, false, 0, 3));
+    }
+    let new = NewPull { title: "Notes".into(), branch: "fix/12-stars".into(), base: "main".into(), room: Some(there.id.clone()), ..Default::default() };
+    assert_eq!(desk.hub.act(REPO, Act::NewPull(new)).unwrap_err().to_string(), format!("This room’s folder isn’t a copy of {REPO}, so its work can’t go there."));
+    assert!(desk.done().is_empty());
+    assert_eq!(desk.hub.choose_issue(&nowhere.id, Some(12)).unwrap().unwrap().name, "Stars vanish after midnight");
+    assert_eq!(see(&nowhere.id).unwrap().issue.unwrap().line.number, 12);
+
+    // Afterwards a room belongs to what its folder belongs to, or to nothing.
+    for id in [&there.id, &nowhere.id] {
+        desk.hub.connect(id, None).unwrap();
+    }
+    assert_eq!((see(&there.id).unwrap().repo.as_str(), see(&nowhere.id)), ("mira/notes", None));
+
+    // A folder that is connected to GitHub while the app runs is found when its room is opened again.
+    let later = desk.dir.path().join("later");
+    std::fs::create_dir_all(&later).unwrap();
+    git(&later, &["init", "-q"]);
+    let room = desk.engine.store.create_room("Later", Some(later.display().to_string()), false).unwrap();
+    assert_eq!(desk.hub.look_again(&room), None);
+    git(&later, &["remote", "add", "origin", &format!("https://github.com/{REPO}.git")]);
+    assert_eq!((desk.hub.repo_of_room(&room), desk.hub.look_again(&room).as_deref()), (None, Some(REPO)));
+    assert!(!see(&room.id).unwrap().by_hand);
+}
+
+#[test]
 fn a_device_gets_the_same_and_cannot_make_files_public() {
     let desk = Desk::followed();
     let post = |parts: &[&str], input: Value| phone::route(&desk.hub, false, parts, input.as_object().unwrap(), &[]);
