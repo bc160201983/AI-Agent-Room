@@ -14,7 +14,7 @@ use agent_room_agents::updates::{State, Told};
 use agent_room_core::model::{AppNotification, NotificationKind};
 use agent_room_core::rooms::now_ms;
 use agent_room_engine::{Engine, Event};
-use agent_room_engine::notify::{Alerts, about_update, about_usage};
+use agent_room_engine::notify::{Alerts, about_github, about_update, about_usage};
 use agent_room_engine::pcs::{PcEvent, Pcs};
 use agent_room_engine::phones::{Phones, tailscale_address, this_pc};
 use gpui_kit::prelude::FluentBuilder;
@@ -182,7 +182,11 @@ impl RoomWindow {
     /// Makes an alert of an event in a room that the user isn't looking at.
     pub fn notice_event(&mut self, room_id: &str, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.place(room_id);
-        let seen = window.is_window_active() && at == Some(self.open) && self.remote.is_none();
+        let looks = match event {
+            Event::GitHubNews(news) => self.github.open.as_ref().is_some_and(|project| project.repo == news.repo),
+            _ => at == Some(self.open) && self.room_shows(),
+        };
+        let seen = window.is_window_active() && looks;
         let room = at.map(|at| self.rooms[at].clone());
         if let Some(item) = self.alerts.observe(room_id, event, room.as_deref(), seen) {
             self.alert(item, window, cx);
@@ -246,9 +250,13 @@ impl RoomWindow {
         if self.dialog.is_some() {
             return;
         }
+        if let Some(news) = about_github(item) {
+            self.prefs = None;
+            return self.open_project_at(&news.repo, news.number, news.pull, window, cx);
+        }
         if about_usage(item) {
             self.prefs = None;
-            if self.remote.is_some() {
+            if !self.room_shows() {
                 self.show(self.open, window, cx);
             }
             self.set_panel(Some(crate::inspector::Panel::Costs), cx);
@@ -280,6 +288,7 @@ impl RoomWindow {
                     NotificationKind::Approval => (glyph::CIRCLE_ALERT, ASK),
                     NotificationKind::Failed => (glyph::CIRCLE_X, BAD),
                     NotificationKind::Update if about_usage(item) => (glyph::GAUGE, ASK),
+                    NotificationKind::Update if about_github(item).is_some() => (glyph::GITHUB, MUTED),
                     NotificationKind::Update => (glyph::CIRCLE_ARROW_UP, MUTED),
                     _ => (glyph::CIRCLE_CHECK, LIVE),
                 };

@@ -158,6 +158,26 @@ When a new version is out, the bell shows **AI Agent Room … is available**. Ch
 
 The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions shortly after it starts and every 6 hours. Turn this off under **Manage agents → Account → Check every 6 hours**. A green dot on **Manage agents**, a mark on the agent in the sidebar and an alert show when an update is ready. Nothing is installed or updated until you choose **Update…** and confirm the exact command shown. The command matches how the CLI was installed: npm, Bun, Homebrew, or the CLI's own `update` command for Claude Code's native install, Codex and Antigravity. If an agent is using the CLI, the update waits for it to finish, and new work waits for the update. The output stays visible, and a failure explains likely causes such as a file still in use.
 
+## GitHub
+
+The native Rust app shows your projects on GitHub, on the PC and in the phone app. It works through GitHub's own program, [`gh`](https://cli.github.com/), with the account signed in there. The app never asks for or keeps a password or token. If `gh` is missing, install it, run `gh auth login` in a terminal and open the app again.
+
+Choose **+** beside **GitHub** in the sidebar and pick a project. If one of your rooms uses a folder of that project, the app finds it. Otherwise, choose the folder at the top of the project's page, so that agents can work in it. A project can be removed from the app in its menu, which changes nothing on GitHub.
+
+**On the project's page:**
+
+- **Issues.** Read, search, answer, label, close and reopen them, and write new ones. **Let an agent write it** drafts a reply. It stays **Not sent** until you check it and post it.
+- **Sort with an agent.** An agent reads the open issues and suggests labels, duplicates and replies. Untick what you don't agree with, then choose **Apply**. Nothing changes on GitHub before that.
+- **Give it to agents.** Opens the form for a workstream with the issue as its goal, on a branch of its own. You look it over and start it.
+- **Pull requests.** Read the description, checks, reviews and changed files, then merge, comment or close. **Ask for changes** sends your words to the agents that made it, not to GitHub.
+- **Releases.** Choose a version, a title and a branch, write the notes or let an agent write them from what was merged, and add files. The app adds `SHA256SUMS.txt`. **Save draft** puts it on GitHub where only you see it. **Publish** asks once more, because everyone can see it. Files are chosen on the PC, and uploaded by it.
+
+**In a room or workstream** whose folder belongs to a GitHub project, the panel on the right has **GitHub**. It shows the issue the room works on, the branch and the pull request with its checks. Put an issue into your message, make the pull request, and merge it when it is ready. When you make a pull request there, the app commits what isn't committed yet and pushes the branch. It refuses when a file in it looks like one with passwords or keys, such as `.env`, and it never pushes the project's main branch. If the work began from an issue, merging closes that issue.
+
+Everything you post, merge, close or publish is done as you, for everyone who can see the project. The app looks for news every 5 minutes, and alerts you to new issues, comments and pull requests by others.
+
+Issues are written by strangers, so the agents that sort, draft replies and write notes get them as text and have no tools: they can't read files, run commands or change GitHub. Claude, ChatGPT and agents connected with an API key can do these jobs. Antigravity can't, because it always has tools of its own. They use your plan or API like any message. A workstream that begins with an issue has the access you choose in its form, so read the issue first.
+
 ## Alerts, forks and shortcuts
 
 - The bell lists approvals, finished replies and failures. **Settings → General** chooses which kinds to keep, whether to show desktop alerts while you are away, and a sound. Clicking a desktop alert opens its room.
@@ -165,7 +185,7 @@ The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions short
 - The side chat works in every room. Start a message with `/btw`, or select text in a reply and choose **Ask in side chat**. **Quote** (Ctrl + L) adds the selected text to your message.
 - **Ctrl + K** searches rooms, actions and project files. **Ctrl + /** lists every shortcut, and **Ctrl + F** finds text in the chat.
 - **Room actions → Open in** opens the project in an installed editor such as VS Code, Cursor, Windsurf or Zed. Choose the editor in **Settings → General**.
-- In the archive, the bin icon deletes an archived room for good after you confirm. Project files and attached images are not touched.
+- **Room actions → Delete room** in the Rust app deletes the open room for good after you confirm, or archives it instead. In both apps, the bin icon in the archive deletes an archived room for good. Project files and attached images are not touched.
 
 ## Phone
 
@@ -173,10 +193,16 @@ The Android app in `mobile/` controls this app from your phone, wherever you are
 
 - See all your PCs on one screen: the commands waiting for your OK first, then the rooms where agents work now on any PC, then each PC's other rooms.
 - See what each agent is doing, with the same plan, live line and timers as the PC.
-- Read the conversation in **Chat** and a workstream's goal and tasks in **Tasks**.
+- Read the conversation in **Chat**.
+- Ask a question in **Side chat** while the work goes on. Where there is an orchestrator, it answers, and the phone shows when it passed a change on to the work.
+- Follow the tasks on the **Board**, with a column for each state to swipe between, or as a list. Tap a task for its result, evidence, time and tokens.
+- See in **Overview** what each agent did and with which model, the changed files line by line, the tokens, what the agents remember, and how the room is set up. Approving a change stays on the PC.
+- Start a workstream or a room with **New**, on any PC that is connected. Only what is possible there can be chosen: its connected agents and their models, and branches where the folder is a Git project. In a room you choose which agent leads. Its model is the one set on the PC. The room opens on the phone, and on the PC it is added to the list without changing what is open there.
 - Send a message. While agents work, it goes to them as **Send now**, and they read it at their next step.
 - Approve or decline a command an agent wants to run, from the first screen or in its room.
 - **Stop** the work, or **Continue** a workstream.
+- Look after your projects on [GitHub](#github) through one of your PCs: answer and sort issues, give one to agents, merge pull requests and publish releases. **GitHub** is on the first screen. In a room of such a project, **Overview** has its issue, branch and pull request.
+- Delete a room with the bin at the top of it. It asks first, and can archive the room instead, so that you can restore it on the PC. Agents at work there are stopped. Project files stay.
 
 The phone reaches each PC through [Tailscale](https://tailscale.com/). Install it on the PC and the phone, and sign in to both with the same account. Then:
 
@@ -184,13 +210,13 @@ The phone reaches each PC through [Tailscale](https://tailscale.com/). Install i
 2. Choose **Pair a phone or PC**. An 8-letter code appears. It works once, for 10 minutes, and 5 wrong tries end it.
 3. In the phone app, enter the address and the code. The first time, also name the phone.
 
-To follow another PC, do the same on that PC, then tap **Add a PC** on the phone. Each PC has its own connection, so one that is off doesn't affect the others: it shows as offline, and connects again by itself when it is back. Tap a PC to see all its rooms. Its menu renames it on this phone, pairs it again, or removes it, which also takes the phone off that PC's list.
+To follow another PC, do the same on that PC, then tap **Add a PC** on the phone. Each PC has its own connection, so one that is off doesn't affect the others: it shows as offline, and connects again by itself when it is back. Tap a PC to see all its rooms. The page also shows how much of the Claude and ChatGPT plans on that PC is used, and when they start again. The PC asks the installed programs for that, at most every 5 minutes, and no model gets a message. Its menu renames it on this phone, pairs it again, or removes it, which also takes the phone off that PC's list.
 
 The phone appears under **Paired phones and PCs**, with when it last connected. **Remove** shuts it out at once. Turning off **Let phones and other PCs connect** stops listening. These changes take effect at once, without **Save Settings**.
 
-The app listens only on the Tailscale address, never on your local network or the internet. Every request but pairing needs a paired phone's key, and the PC keeps only a hash of it.
+The app listens only on the Tailscale address, never on your local network or the internet. Every request but pairing needs a paired phone's key, and the PC keeps only a hash of it. A paired phone can list the folders on the PC to choose a project, but not the files in them, and not hidden folders.
 
-The phone shows the last 60 messages of a room, and cuts very long replies, with a note that the full text is on the PC. Files and new rooms stay on the PC.
+The phone shows the last 60 messages of a room, and cuts very long replies, with a note that the full text is on the PC. Files stay on the PC. **New**, **GitHub**, **Side chat**, **Overview**, the plan limits and deleting a room need the native Rust app on the PC. With the Electron app, a room shows **Chat** and, for a workstream, **Board**.
 
 The phone app alerts you when a command needs approval or work finishes or stops. By default that works while the app is open. The alert says which room and PC it is about, and opens that room. Turn on **Stay connected in the background** in the phone app's settings to keep all PCs connected while it is in the background, with a quiet notification. Android may still delay alerts while the phone is idle, and closing the app from Recents disconnects it.
 

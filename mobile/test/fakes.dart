@@ -18,6 +18,19 @@ class FakeRemote extends Remote {
   StreamController<RemoteEvent>? line;
   Duration roomTakes = Duration.zero;
   int loads = 0;
+  // An older PC app has none.
+  Map<String, dynamic>? plans;
+  // Why a question beside the chat is turned down.
+  ApiError? asideFails;
+  ApiError? deleteFails;
+  Map<String, Map<String, dynamic>> changes = {};
+  // What a new room can use. An older PC app has none.
+  Map<String, dynamic>? offers;
+  Map<String, Map<String, dynamic>> places = {};
+  Map<String, Map<String, dynamic>> gits = {};
+  final List<Map<String, dynamic>> wanted = [];
+  ApiError? makeFails;
+  String? startFails;
   int _loading = 0;
   int mostAtOnce = 0;
   @override
@@ -39,12 +52,70 @@ class FakeRemote extends Remote {
   @override
   Future<void> send(String roomId, String text, {bool now = false}) async => asked.add('${now ? 'note' : 'send'} $roomId $text');
   @override
+  Future<void> aside(String roomId, String text) async {
+    asked.add('aside $roomId $text');
+    if (asideFails case final err?) throw err;
+  }
+
+  @override
+  Future<Change> change(String roomId, String id) async =>
+      Change.fromJson(changes[id] ?? (throw ApiError('This change is no longer in the room.', status: 404)));
+  @override
+  Future<Limits> limits() async {
+    asked.add('limits');
+    return Limits.fromJson(plans ?? (throw ApiError('Not found.', status: 404)));
+  }
+
+  @override
   Future<void> stop(String roomId) async => asked.add('stop $roomId');
+  @override
+  Future<void> delete(String roomId, {required bool archive}) async {
+    asked.add('${archive ? 'archive' : 'delete'} $roomId');
+    if (deleteFails case final err?) throw err;
+    list = list.where((room) => room.id != roomId).toList();
+  }
+
+  @override
+  Future<NewChoices> choices() async => NewChoices.fromJson(offers ?? (throw ApiError('Not found.', status: 404)));
+  @override
+  Future<FolderList> folders(String path) async =>
+      FolderList.fromJson(places[path] ?? (throw ApiError('This PC doesn’t let the app look into that folder.', status: 400)));
+  @override
+  Future<FolderInfo> folder(String path) async => FolderInfo.fromJson(gits[path] ?? (throw ApiError('This folder is no longer on the PC.', status: 400)));
+  @override
+  Future<Made> make(Map<String, dynamic> wanted) async {
+    this.wanted.add(wanted);
+    if (makeFails case final err?) throw err;
+    final made = madeRoom(workstream: wanted['workstream'] == true);
+    details = {
+      ...details,
+      'made': {...made, 'messages': <Object>[]},
+    };
+    list = [RoomSummary.fromJson(made), ...list];
+    return Made.fromJson({'id': 'made', 'name': 'Made here', 'problem': startFails});
+  }
+
+  // What GitHub says, by the path. An older PC app has none of it.
+  Map<String, dynamic> git = {};
+  // What was sent to GitHub, and why it is turned down.
+  final List<(String, Map<String, dynamic>)> sent = [];
+  ApiError? gitFails;
+  @override
+  Future<dynamic> github(String path, [Map<String, dynamic>? body]) async {
+    if (body != null) sent.add((path, body));
+    if (body != null && gitFails != null) throw gitFails!;
+    if (!git.containsKey(path)) return body != null && path.endsWith('/act') ? <String, dynamic>{} : throw ApiError('Not found.', status: 404);
+    final answer = git[path];
+    return answer is Function ? answer(body) : answer;
+  }
+
   @override
   Future<void> carryOn(String roomId) async => asked.add('continue $roomId');
   @override
   Future<void> answer(String requestId, bool approved) async => asked.add('${approved ? 'run' : 'decline'} $requestId');
 }
+
+Map<String, dynamic> madeRoom({required bool workstream}) => room('made', 'Made here', workstream: workstream);
 
 Pc fakePc(
   AppState app,

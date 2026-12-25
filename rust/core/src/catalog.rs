@@ -165,6 +165,29 @@ pub fn effective_effort(id: &ProviderId, mode: &ConnectionMode, model: &str, sav
     EFFORT_STEPS[..step].iter().rev().find(|level| levels.contains(level)).cloned().unwrap_or_default()
 }
 
+/// The effort that a model's name ends in, as in "gemini-4-neon-high".
+pub fn effort_ending(model: &str) -> Option<ReasoningEffort> {
+    let ending = EFFORT_ENDING.captures(model)?.get(1)?.as_str();
+    EFFORT_STEPS.into_iter().find(|step| step.as_str() == ending)
+}
+
+/// The models offered in the pickers: the ones the user ticked, or the ones the app knows.
+pub fn picker_models(settings: &AppSettings, id: &ProviderId) -> Vec<String> {
+    let chosen = settings.picker_models.as_ref().and_then(|all| all.get(id)).cloned();
+    chosen.unwrap_or_else(|| meta(id).map(|m| m.models.iter().map(|m| (*m).to_owned()).collect()).unwrap_or_default())
+}
+
+/// The models offered for an agent, without repeats: the one it uses, those in the pickers and the one chosen already.
+pub fn offered_models(settings: &AppSettings, agent: &ProviderConfig, chosen: Option<&str>) -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    for model in std::iter::once(agent.model.clone()).chain(picker_models(settings, &agent.id)).chain(chosen.map(str::to_owned)) {
+        if !model.is_empty() && !list.contains(&model) {
+            list.push(model);
+        }
+    }
+    list
+}
+
 /// Whether Gemini's CLI is Antigravity (agy). The app prefers agy when it can't tell.
 pub fn uses_agy(cli_path: Option<&str>) -> bool {
     let Some(path) = cli_path.filter(|p| !p.is_empty()) else { return true };

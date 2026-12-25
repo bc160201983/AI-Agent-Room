@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api.dart';
+import 'desk.dart';
+import 'github.dart';
 import 'models.dart';
 import 'notify.dart';
 import 'ui.dart';
@@ -21,6 +23,15 @@ class Pc extends ChangeNotifier {
   String? problem;
   List<RoomSummary> rooms = [];
   bool roomsLoaded = false;
+  // How much of each plan is used. Null until this PC's page asked for it.
+  Limits? limits;
+  bool _limitsAsked = false;
+  // Its projects on GitHub, and whether it has GitHub's program to add more. An older PC app has none.
+  List<ProjectLine> projects = [];
+  bool github = false;
+  final Map<String, Desk> _desks = {};
+  Timer? _projectsSoon;
+  late OneAtATime _askingProjects = OneAtATime(_fetchProjects);
   final Map<String, CommandRequest> approvals = {};
 
   final _events = StreamController<RemoteEvent>.broadcast();
@@ -50,6 +61,12 @@ class Pc extends ChangeNotifier {
   // Who is working here, each once.
   List<String> get marks => {for (final room in busy) ...room.work.map((w) => w.agent)}.toList();
 
+  // The line to it, for a request that can't wait.
+  Remote get line => remote ?? (throw ApiError('$name can\'t be reached now.'));
+
+  // What the pages about one of its projects share.
+  Desk desk(String repo) => _desks.putIfAbsent(repo.toLowerCase(), () => Desk(this, repo));
+
   String roomName(String roomId) => rooms.where((r) => r.id == roomId).firstOrNull?.name ?? 'a room';
 
   void start() {
@@ -57,12 +74,15 @@ class Pc extends ChangeNotifier {
     remote = Remote(connection);
     _connect();
     refreshRooms();
+    askProjects();
   }
 
   void _stop() {
     _retry?.cancel();
     _refresh?.cancel();
     _refresh = null;
+    _projectsSoon?.cancel();
+    _projectsSoon = null;
     _stream?.cancel();
     _stream = null;
     remote?.close();
@@ -86,6 +106,10 @@ class Pc extends ChangeNotifier {
           _failures = 0;
           notifyListeners();
           refreshRooms();
+          askProjects();
+          for (final desk in _desks.values) {
+            desk.reconnected();
+          }
         }
         if (event.type != 'connected') _handle(event);
       },
@@ -120,7 +144,10 @@ class Pc extends ChangeNotifier {
   }
 
   // A request that was under way when the line went may never be answered, so nothing waits for it.
-  void _forgetRequests() => _asking = OneAtATime(_fetchRooms);
+  void _forgetRequests() {
+    _asking = OneAtATime(_fetchRooms);
+    _askingProjects = OneAtATime(_fetchProjects);
+  }
 
   // The app is on screen again. A line that has been silent may have died while the phone slept.
   void resumed() {
@@ -142,6 +169,20 @@ class Pc extends ChangeNotifier {
       case 'command':
         _asked(CommandRequest.fromJson(Map<String, dynamic>.from(event.data['request'] as Map)));
         notifyListeners();
+      case 'limits':
+        // The PC heard from its agents.
+        if (_limitsAsked) askLimits();
+        return;
+      case 'github':
+        _projectsSoon ??= Timer(const Duration(milliseconds: 900), () {
+          _projectsSoon = null;
+          askProjects();
+        });
+        _desks['${event.data['repo']}'.toLowerCase()]?.changed();
+        return;
+      case 'github_news':
+        _news(event.data);
+        return;
       case 'command_done':
         _answered('${event.data['requestId']}');
         notifyListeners();
@@ -165,6 +206,17 @@ class Pc extends ChangeNotifier {
         }
     }
     if (event.type != 'live') _scheduleRefresh();
+  }
+
+  // Somebody wrote on GitHub. Without a number it is about more than one thing.
+  void _news(Map<String, dynamic> news) {
+    final repo = '${news['repo'] ?? ''}';
+    final first = app.projects.where((project) => sameRepo(project.$2.repo, repo)).firstOrNull;
+    // Another PC has the same project, and it tells this too.
+    if (first != null && first.$1 != this) return;
+    final place = gitPlace(repo, number: news['number'] is num ? (news['number'] as num).toInt() : null, pull: news['pull'] == true);
+    if (app.watching(this, place)) return;
+    Notifier.instance.show('${news['title'] ?? 'GitHub'}', '${news['body'] ?? ''}', pcId: id, roomId: place);
   }
 
   void _asked(CommandRequest request, {bool alert = true}) {
@@ -251,6 +303,44 @@ class Pc extends ChangeNotifier {
     }
   }
 
+  Future<void> askProjects() => _askingProjects();
+
+  Future<void> _fetchProjects() async {
+    final client = remote;
+    final asking = _askingProjects;
+    if (client == null) return;
+    try {
+      final answer = await client.github('/github');
+      if (answer is! Map || !identical(client, remote) || !identical(asking, _askingProjects)) return;
+      github = answer['there'] == true;
+      projects = [
+        for (final line in answer['projects'] is List ? answer['projects'] as List : const <dynamic>[])
+          if (line is Map) ProjectLine.fromJson(Map<String, dynamic>.from(line)),
+      ];
+    } on ApiError catch (err) {
+      // What was known stays, unless the PC app there has no GitHub.
+      if (err.status != 404 || !identical(client, remote)) return;
+      github = false;
+      projects = [];
+    }
+    notifyListeners();
+  }
+
+  // An older PC app has no answer to this, and then nothing shows.
+  Future<void> askLimits() async {
+    final client = remote;
+    if (client == null) return;
+    _limitsAsked = true;
+    try {
+      final next = await client.limits();
+      if (!identical(client, remote)) return;
+      limits = next;
+      notifyListeners();
+    } on ApiError {
+      // What was known stays.
+    }
+  }
+
   Future<void> answer(CommandRequest request, bool approved) async {
     try {
       await remote?.answer(request.id, approved);
@@ -276,6 +366,9 @@ class Pc extends ChangeNotifier {
     for (final request in approvals.keys.toList()) {
       _answered(request);
     }
+    for (final desk in _desks.values) {
+      desk.dispose();
+    }
     _events.close();
     super.dispose();
   }
@@ -297,7 +390,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool foreground = true;
   // Messages written but not sent yet, by room.
   final Map<String, String> drafts = {};
-  (String, String)? _open;
+  // What is on screen, with what is under it.
+  final List<(String, String)> _open = [];
 
   List<(Pc, CommandRequest)> get approvals => [
     for (final pc in pcs)
@@ -310,11 +404,33 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   ];
   int get agents => pcs.fold(0, (sum, pc) => sum + pc.agents);
 
-  // The person has this room in front of them, so nothing about it needs an alert.
-  bool watching(Pc pc, String roomId) => foreground && _open == (pc.id, roomId);
-  void entered(Pc pc, String roomId) => _open = (pc.id, roomId);
+  // Every project on GitHub once, through the first PC that has it and can be reached.
+  List<(Pc, ProjectLine)> get projects {
+    final all = [
+      for (final up in const [true, false])
+        for (final pc in pcs)
+          if ((pc.state == Link.connected) == up)
+            for (final project in pc.projects) (pc, project),
+    ];
+    final seen = <String>{};
+    return [
+      for (final one in all)
+        if (seen.add(one.$2.repo.toLowerCase())) one,
+    ];
+  }
+
+  // Where another project can be added.
+  List<Pc> get gitPcs => [
+    for (final pc in pcs)
+      if (pc.github && pc.state == Link.connected) pc,
+  ];
+
+  // The person has this room, or this issue, in front of them, so nothing about it needs an alert.
+  bool watching(Pc pc, String roomId) => foreground && _open.lastOrNull == (pc.id, roomId);
+  void entered(Pc pc, String roomId) => _open.add((pc.id, roomId));
   void left(Pc pc, String roomId) {
-    if (_open == (pc.id, roomId)) _open = null;
+    final at = _open.lastIndexOf((pc.id, roomId));
+    if (at >= 0) _open.removeAt(at);
   }
 
   Future<void> load() async {
@@ -423,7 +539,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   // Asks every PC again, and tries the ones that dropped.
   Future<void> refresh() => Future.wait([
     for (final pc in pcs)
-      if (pc.link == Link.connected) pc.refreshRooms() else Future.sync(pc.reconnectNow),
+      if (pc.link == Link.connected) ...[pc.refreshRooms(), pc.askProjects()] else Future.sync(pc.reconnectNow),
   ]);
 
   @override

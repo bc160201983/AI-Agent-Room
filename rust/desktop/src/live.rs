@@ -174,6 +174,19 @@ impl Live {
         Some(queue.remove(at))
     }
 
+    /// Forgets a room that is gone.
+    pub fn forget(&mut self, room: &str) {
+        self.runs.remove(room);
+        self.asked.remove(room);
+        for item in self.queues.remove(room).into_iter().flatten() {
+            self.passed.remove(&item.id);
+        }
+        self.paused.remove(room);
+        self.asks.retain(|ask| ask.room_id != room);
+        self.answering.remove(room);
+        self.logs.remove(room);
+    }
+
     /// Follows a run. Returns the event when it is about the room itself.
     pub fn hear(&mut self, room: &str, event: Event, now: f64, told: &mut Told) -> Option<Event> {
         match event {
@@ -287,12 +300,36 @@ impl RoomWindow {
         let mut told: HashMap<String, Told> = HashMap::new();
         let mut files = false;
         for (room, event) in events {
+            if let Event::RoomMade(made) = event {
+                self.room_made(made, cx);
+                continue;
+            }
+            if let Event::RoomGone { next } = event {
+                self.room_gone(&room, next, window, cx);
+                told.remove(&room);
+                continue;
+            }
+            match &event {
+                Event::GitHub { repo } => {
+                    self.github_changed(repo.clone());
+                    continue;
+                }
+                Event::GitHubNews(_) => {
+                    self.notice_event(&room, &event, window, cx);
+                    continue;
+                }
+                _ => {}
+            }
             let told = told.entry(room.clone()).or_default();
             match &event {
                 Event::Costs { costs, .. } => self.costs = Arc::unwrap_or_clone(costs.clone()).into(),
                 Event::Used(entry) => self.used(entry),
                 Event::Shortened(made) => self.made_shorter(made),
                 _ => {}
+            }
+            // A question can also come from a phone.
+            if matches!(event, Event::RoomUpdated(_)) && self.engine.as_ref().is_some_and(|engine| engine.is_answering_side(&room)) {
+                self.live.answering.insert(room.clone());
             }
             // Someone may have asked again right after stopping. Only the last answer ends the waiting.
             if matches!(event, Event::SideEnded { .. }) && self.engine.as_ref().is_some_and(|engine| engine.is_answering_side(&room)) {
@@ -322,7 +359,7 @@ impl RoomWindow {
             if let Some(text) = told.say {
                 self.tell(text, cx);
             }
-            if room == open && self.remote.is_none() {
+            if room == open && self.room_shows() {
                 self.refresh(told.messages, told.changes, told.replaced, told.sent, cx);
             }
         }
@@ -332,6 +369,7 @@ impl RoomWindow {
         if files {
             self.look_at_files(window, cx);
         }
+        self.follow_github(window, cx);
         self.send_waiting(window, cx);
         self.start_clock(window, cx);
         self.follow_tray();
@@ -343,7 +381,7 @@ impl RoomWindow {
         let Some(at) = self.place(&room.id) else { return };
         let mut told = Told::default();
         follow(&mut self.rooms[at], Event::RoomUpdated(room), &mut told);
-        if at == self.open && self.remote.is_none() {
+        if at == self.open && self.room_shows() {
             self.refresh(told.messages, told.changes, told.replaced, false, cx);
         }
         cx.notify();
@@ -484,6 +522,13 @@ impl RoomWindow {
         queue.push(Queued { id: new_id(), text, files });
         self.keep_queues(cx);
         cx.notify();
+    }
+
+    /// Gives a message to a room that isn't on the screen, or only just is. While its agents work it waits.
+    pub fn send_to(&mut self, room: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(if self.live.busy(room) { "The agents read this when they finish what they do now." } else { "Sent to the agents." }.into(), cx);
+        self.enqueue(room, text, vec![], cx);
+        self.send_waiting(window, cx);
     }
 
     pub fn drop_waiting(&mut self, room: &str, id: &str, cx: &mut Context<Self>) -> Option<Queued> {
@@ -629,7 +674,7 @@ impl RoomWindow {
     }
 
     fn anything_moves(&self) -> bool {
-        !self.live.runs.is_empty() || !self.live.asked.is_empty() || !self.live.answering.is_empty() || self.managing() || self.moves_elsewhere()
+        !self.live.runs.is_empty() || !self.live.asked.is_empty() || !self.live.answering.is_empty() || self.managing() || self.moves_elsewhere() || self.github_moves()
     }
 
     /// The agents that can work now, in the order they stand in for each other.
@@ -746,6 +791,25 @@ mod tests {
         assert!(live.hear("r", Event::MessageUpdated(Arc::new(reply("new", 12.0))), 14.0, &mut told).is_some() && live.runs["r"].texts.is_empty());
         live.hear("r", says("Fine", None), 15.0, &mut told);
         assert_eq!(live.writing(&room), BTreeSet::from(["new".to_owned()]));
+    }
+
+    #[test]
+    fn forgets_a_room_that_is_gone() {
+        let mut live = Live::default();
+        let mut told = Told::default();
+        for room in ["r", "other"] {
+            live.hear(room, Event::RunStarted { run_id: "x".into(), at: 1.0, lead: ProviderId::Claude }, 1.0, &mut told);
+            let ask = CommandRequest { id: room.into(), room_id: room.into(), provider_id: ProviderId::Claude, command: "npm test".into(), folder: "C:/p".into(), requested_at: 7.0 };
+            live.hear(room, Event::CommandRequested(ask), 1.0, &mut told);
+            live.queues.insert(room.into(), vec![Queued { id: format!("q-{room}"), text: "Next".into(), ..Default::default() }]);
+            live.passed.insert(format!("q-{room}"));
+            live.answering.insert(room.into());
+            live.paused.insert(room.into());
+        }
+        live.forget("r");
+        assert!(!live.busy("r") && live.busy("other"));
+        assert_eq!((live.queues.len(), live.passed.len(), live.asks.len(), live.answering.len(), live.paused.len()), (1, 1, 1, 1, 1));
+        assert!(live.queues.contains_key("other") && live.passed.contains("q-other") && live.asks[0].room_id == "other");
     }
 
     #[test]

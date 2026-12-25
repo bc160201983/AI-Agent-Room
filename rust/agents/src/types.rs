@@ -126,6 +126,8 @@ pub struct Request {
     /// The project folder.
     pub cwd: Option<String>,
     pub read_only: bool,
+    /// The agent gets no tools at all, not even its own for reading. For text that strangers wrote.
+    pub sealed: bool,
     pub max_output_tokens: Option<u32>,
     pub system_prompt: String,
     pub messages: Vec<Turn>,

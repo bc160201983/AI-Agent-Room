@@ -29,7 +29,7 @@ const SETTLE: Duration = Duration::from_millis(150);
 pub struct Remote {
     pub pc: String,
     /// Its ID there. The same ID may exist here, when a folder was copied, so this window knows it as [`Remote::key`].
-    room: String,
+    pub room: String,
     /// Missing until the other PC has answered.
     shown: Option<Arc<Room>>,
     earlier: usize,

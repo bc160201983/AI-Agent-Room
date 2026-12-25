@@ -17,6 +17,7 @@ mod figures;
 mod find;
 mod format;
 mod general;
+mod github;
 mod glyphs;
 mod guide;
 mod icons;
@@ -46,6 +47,7 @@ mod usage;
 mod window;
 mod work;
 
+use agent_room_engine::github::Program;
 use agent_room_engine::{Brain, Connected};
 use gpui_kit::*;
 use std::env;
@@ -100,6 +102,11 @@ fn brain() -> Arc<dyn Brain> {
         return Arc::new(played::Played::default());
     }
     Arc::new(Connected::default())
+}
+
+/// The program that talks to GitHub. Another folder, such as a copy for a test, gets only the one it is told to use.
+pub fn github_program() -> Program {
+    if env::args_os().any(|arg| arg == "--data") { Program(env::var_os("AGENT_ROOM_GH").map(PathBuf::from)) } else { Program::find() }
 }
 
 fn main() {

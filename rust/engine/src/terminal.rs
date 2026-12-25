@@ -5,6 +5,7 @@ use crate::trouble::{Outcome, Trouble, fail, pattern};
 use agent_room_agents::Cancel;
 use agent_room_agents::find::on_path;
 use agent_room_agents::process::{self, Heard, Input, Limits, Start};
+use agent_room_core::model::BranchMode;
 use agent_room_core::rooms::now_ms;
 use std::cell::RefCell;
 use std::fs;
@@ -163,6 +164,18 @@ pub struct GitInfo {
     pub commits: bool,
 }
 
+impl GitInfo {
+    /// There is something to branch from.
+    pub fn committed(&self) -> bool {
+        self.repo && self.commits
+    }
+
+    /// Working at once needs a copy of the project for each agent, and a Git branch to merge them into.
+    pub fn together(&self, branch: &BranchMode) -> bool {
+        self.committed() && (*branch != BranchMode::Current || self.branch.is_some())
+    }
+}
+
 struct Said {
     code: i32,
     output: String,
@@ -211,6 +224,35 @@ fn must(what: &str, said: Said) -> Outcome<()> {
 /// The commit a folder is on.
 pub fn head(folder: &str) -> Option<String> {
     Some(git(folder, &["rev-parse", "HEAD"])).filter(|said| said.code == 0).map(|said| said.output.trim().to_owned())
+}
+
+/// Whether the folder has commits that the branch `base` doesn't have, as far as this PC knows.
+pub fn ahead(folder: &str, base: &str) -> bool {
+    let counts = [format!("refs/remotes/origin/{base}..HEAD"), format!("refs/heads/{base}..HEAD")].map(|range| git(folder, &["rev-list", "--count", &range]));
+    counts.iter().find(|said| said.code == 0).is_none_or(|said| said.output.trim() != "0")
+}
+
+/// The files that would be new on GitHub if this branch went there with everything that changed in the folder. Commits count
+/// when no branch of GitHub that this PC knows has them, also when a later one takes the file away again.
+pub fn new_there(folder: &str) -> Outcome<Vec<String>> {
+    let now = git(folder, &["status", "--porcelain", "-z", "--untracked-files=all"]);
+    let before = git(folder, &["log", "--format=", "--name-only", "--diff-filter=ACR", "-z", "HEAD", "--not", "--remotes=origin"]);
+    let mut names: Vec<String> = Vec::new();
+    let mut lines = now.output.split('\0');
+    while let Some(line) = lines.next() {
+        let (Some(state), Some(name)) = (line.get(..2), line.get(3..)) else { continue };
+        if state.contains(['?', 'A', 'R', 'C']) {
+            names.push(name.to_owned());
+        }
+        // The name it had before comes as a line of its own.
+        if state.contains(['R', 'C']) {
+            lines.next();
+        }
+    }
+    names.extend(before.output.split('\0').map(|name| name.trim_matches(['\r', '\n'])).filter(|name| !name.is_empty()).map(str::to_owned));
+    must("Could not look through the changes", now)?;
+    must("Could not look through the commits", before)?;
+    Ok(names)
 }
 
 pub fn git_info(folder: &str) -> GitInfo {
@@ -323,6 +365,22 @@ pub fn commit_all(folder: &str, dir: &Path, message: &str, target: Option<&str>)
     }
     must("Could not commit the changes", with_identity(&place, &["commit", "--no-verify", "-m", message]))?;
     Ok(true)
+}
+
+/// Commits everything that changed in the user's own folder. The project's hooks run as they do for the user.
+pub fn commit_here(folder: &str, message: &str) -> Outcome<()> {
+    must("Could not record the changes", git(folder, &["add", "--all"]))?;
+    must("Could not commit the changes", with_identity(folder, &["commit", "-m", message]))
+}
+
+/// The files that changed since the last commit.
+pub fn uncommitted(folder: &str) -> usize {
+    git(folder, &["status", "--porcelain"]).output.lines().count()
+}
+
+/// Where a folder's project is on the internet, when it has a place there.
+pub fn origin(folder: &str) -> Option<String> {
+    Some(git(folder, &["config", "--get", "remote.origin.url"])).filter(|said| said.code == 0).map(|said| said.output.trim().to_owned()).filter(|url| !url.is_empty())
 }
 
 /// Brings a branch into the folder's branch. On a clash the folder is left as it was, and the reason comes back.

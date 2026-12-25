@@ -135,6 +135,15 @@ impl Fields {
     }
 }
 
+impl Fields {
+    /// Forgets what was written for a room that is gone.
+    pub fn drop_written(&mut self, cx: &App) {
+        self.command.changed(cx);
+        self.goal.changed(cx);
+        self.brief.changed(cx);
+    }
+}
+
 /// An amount as it is written in a field.
 fn amount(text: &str) -> f64 {
     text.trim().trim_start_matches('$').parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.0).max(0.0)

@@ -148,7 +148,38 @@ class Remote {
 
   Future<void> send(String roomId, String text, {bool now = false}) => _post('/rooms/${Uri.encodeComponent(roomId)}/messages', {'text': text, 'now': now});
 
+  // A question beside the chat. The answer comes with the room.
+  Future<void> aside(String roomId, String text) => _post('/rooms/${Uri.encodeComponent(roomId)}/side', {'text': text});
+
+  Future<Change> change(String roomId, String id) async =>
+      Change.fromJson(Map<String, dynamic>.from(await _get('/rooms/${Uri.encodeComponent(roomId)}/changes/${Uri.encodeComponent(id)}') as Map));
+
+  Future<Limits> limits() async => Limits.fromJson(Map<String, dynamic>.from(await _get('/limits') as Map));
+
   Future<void> stop(String roomId) => _post('/rooms/${Uri.encodeComponent(roomId)}/stop');
+
+  // Deletes a room for good, or puts it into the PC's archive. Agents at work there are stopped.
+  Future<void> delete(String roomId, {required bool archive}) => _post('/rooms/${Uri.encodeComponent(roomId)}/delete', {'archive': archive});
+
+  // What a new room can use there. An older PC app has no answer to this.
+  Future<NewChoices> choices() async => NewChoices.fromJson(Map<String, dynamic>.from(await _get('/new') as Map));
+
+  // The folders in a folder, or the places to start from.
+  Future<FolderList> folders(String path) async => FolderList.fromJson(Map<String, dynamic>.from(await _post('/folders', {'path': path}) as Map));
+
+  Future<FolderInfo> folder(String path) async => FolderInfo.fromJson(Map<String, dynamic>.from(await _post('/folder', {'path': path}) as Map));
+
+  // Makes a room or a workstream. Asking again with the same "request" gives the same room.
+  Future<Made> make(Map<String, dynamic> wanted) async => Made.fromJson(Map<String, dynamic>.from(await _post('/new', wanted) as Map));
+
+  // Something about GitHub, which the PC asks for there. With a body it is sent. Reading several things on GitHub, or
+  // bringing a branch there first, takes longer than what the PC knows itself.
+  Future<dynamic> github(String path, [Map<String, dynamic>? body]) => _guard(() async {
+    final res = body == null
+        ? _client.get(_uri(path), headers: _auth).timeout(const Duration(seconds: 60))
+        : _client.post(_uri(path), headers: {..._auth, ..._json}, body: jsonEncode(body)).timeout(const Duration(seconds: 120));
+    return _decode(await res);
+  });
 
   Future<void> carryOn(String roomId) => _post('/rooms/${Uri.encodeComponent(roomId)}/continue');
 

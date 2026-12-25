@@ -210,6 +210,36 @@ void main() {
     expect(office.mostAtOnce, 1);
   });
 
+  test('hears about the plans of a PC\'s agents once its page asked, and does without on an older PC', () async {
+    studio.plans = {'limits': <Object>[], 'checking': true, 'clock': 0};
+    final app = await both();
+    final [first, second] = app.pcs;
+    await studio.say('limits', {});
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect((studio.plansAsked, first.limits), (0, null));
+
+    await first.askLimits();
+    expect((first.limits!.checking, first.limits!.list.length), (true, 0));
+    studio.plans = {
+      'checking': false,
+      // This PC's clock is an hour ahead.
+      'clock': DateTime.now().millisecondsSinceEpoch + 3600000,
+      'limits': [
+        {'agent': 'claude', 'name': '5 hours', 'percent': 62, 'resets': DateTime.now().millisecondsSinceEpoch + 2 * 3600000},
+        {'agent': 'chatgpt', 'name': 'Week', 'percent': 9, 'resetText': 'Monday'},
+      ],
+    };
+    final lists = studio.lists;
+    await studio.say('limits', {});
+    await until(() => first.limits!.list.length == 2, 'the plans');
+    expect(first.limits!.list.first.resets!.difference(DateTime.now()).inMinutes, inInclusiveRange(58, 60));
+    expect((first.limits!.list.last.resets, first.limits!.list.last.resetText), (null, 'Monday'));
+    expect(studio.lists, lists, reason: 'the rooms did not change');
+
+    await second.askLimits();
+    expect((office.plansAsked, second.limits), (1, null));
+  });
+
   test('a request that was lost with the line holds nothing up', () async {
     final app = await both();
     final pc = app.pcs.last;

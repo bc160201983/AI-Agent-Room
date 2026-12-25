@@ -1,6 +1,6 @@
 # AI Agent Room for Android
 
-Follow and steer AI Agent Room on all your PCs from your phone, wherever you are. The agents keep running on the PCs. The first screen shows every PC, the commands waiting for your OK and what each agent is doing. A room shows the conversation and a workstream's tasks. The phone sends messages, approves or declines commands, and stops or continues work.
+Follow and steer AI Agent Room on all your PCs from your phone, wherever you are. The agents keep running on the PCs. The first screen shows every PC, the commands waiting for your OK and what each agent is doing. A room shows the conversation, a side chat, the tasks on a board, and an overview with the agents, changed files, tokens and setup. **New** starts a workstream or a room on any of the PCs. **GitHub** has the issues, pull requests and releases of the projects you added on a PC. The phone sends messages, approves or declines commands, and stops or continues work.
 
 The phone reaches each PC through [Tailscale](https://tailscale.com/), and pairs with a code shown on that PC. See [Phone](../docs/GUIDE.md#phone) in the guide for how the PC side works.
 
@@ -40,12 +40,15 @@ flutter test
 | Test | What it checks |
 | --- | --- |
 | `test/widget_test.dart` | The screens with made-up PCs, also on small phones, with large text and with the keyboard open |
+| `test/new_test.dart` | Starting a workstream or a room: what each choice asks the PC for, and what an older or unreachable PC shows |
+| `test/github_test.dart` | Issues, sorting, pull requests, releases and the GitHub part of a room: what each choice asks the PC for |
 | `test/state_test.dart` | Several PCs at once, against stand-in PCs on this computer: one going off and coming back, alerts, removing, renaming and pairing again |
 | `test/markdown_test.dart` | How replies are formatted |
 | `test/api_test.dart`, `test/pcs_e2e_test.dart` | The PC app's real phone server, with one PC and with several |
-| `test/pictures_test.dart` | Draws the screens to PNG files in the folder named by `PHONE_PICTURES` |
+| `test/github_e2e_test.dart` | GitHub on the PC app's real phone server, with a stand-in for GitHub's program behind it |
+| `test/pictures_test.dart`, `test/pictures_more_test.dart`, `test/pictures_github_test.dart` | Draw the screens to PNG files in the folder named by `PHONE_PICTURES` |
 
-The real phone server is `electron/services/phoneRemote.ts`. Run it with a fake app behind it on this computer, then set `PHONE_E2E` to its address, such as `127.0.0.1:47999`, and `PHONE_CODE` to the pairing code it shows. For several, set `PHONE_E2E_PCS` to `address=code` for each, separated by commas. Without them those tests are skipped, and so are the pictures.
+The real phone server is `rust/engine/src/phones.rs`. In `rust/`, `cargo test -p agent-room-engine --lib -- phone_app --ignored --nocapture` runs it with a stand-in app behind it for 50 seconds and prints `address=code`. Set `PHONE_APP_PCS=3` for several, and `PHONE_E2E_PCS` to what each prints, separated by commas, for `test/pcs_e2e_test.dart`. For one PC, `test/api_test.dart` takes `PHONE_E2E` as its address and `PHONE_CODE` as its code. `test/github_e2e_test.dart` takes `PHONE_GITHUB` as `address=code` of a PC app that runs with `AGENT_ROOM_GH` set to a stand-in for `gh`. Without them those tests are skipped, and so are the pictures.
 
 ## Layout
 
@@ -53,9 +56,11 @@ The real phone server is `electron/services/phoneRemote.ts`. Run it with a fake 
 | --- | --- |
 | `lib/api.dart` | Pairing, requests to the PC and its event stream |
 | `lib/state.dart` | The paired PCs, each with its connection, rooms and approvals |
-| `lib/screens/` | Home, a PC, a room, settings and pairing |
+| `lib/github.dart`, `lib/desk.dart` | What a PC knows about a project on GitHub, and what is asked of it |
+| `lib/screens/` | Home, a PC, a room, a new room, GitHub, settings and pairing |
 | `lib/widgets.dart` | The PC screens, work cards, room rows and approval cards |
+| `lib/form.dart` | Rows, choices and sheets for the page that starts work |
 | `lib/markdown.dart` | Formats the agents' replies |
 | `lib/ui.dart` | Colours, text styles and small shared pieces |
 | `lib/notify.dart` | Alerts and the background connection |
-| `android/app/src/main/kotlin/` | The service that keeps the app connected in the background |
+| `android/app/src/main/kotlin/` | The service that keeps the app connected in the background, and opening links |

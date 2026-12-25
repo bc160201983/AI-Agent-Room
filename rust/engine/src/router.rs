@@ -60,6 +60,8 @@ pub struct Prompt {
     pub closing: String,
     /// Lets the agent go on in its own conversation.
     pub carry: Option<Carry>,
+    /// Gives the agent no tools at all, not even its own. It runs in this empty folder.
+    pub sealed: Option<String>,
 }
 
 /// Who may answer, and where the answer shows.
@@ -247,7 +249,8 @@ impl Run {
             images: prompt.images,
             tools: prompt.tools,
             closed_tools: prompt.closed_tools,
-            cwd: prompt.folder,
+            sealed: prompt.sealed.is_some(),
+            cwd: prompt.folder.or(prompt.sealed),
             // Direct changes by a command-line agent would skip the review of file changes.
             read_only: config.mode == ConnectionMode::Cli || prompt.read_only,
             cancel: cancel.clone(),

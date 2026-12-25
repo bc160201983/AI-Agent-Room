@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'github.dart';
 import 'notify.dart';
+import 'screens/github.dart';
 import 'screens/home.dart';
 import 'screens/pair.dart';
 import 'screens/room.dart';
@@ -24,12 +26,21 @@ Future<void> main() async {
   if (launched != null) openRoom(app, launched.$1, launched.$2);
 }
 
-// Opens the room an alert was about.
+// Opens the room, or the issue on GitHub, that an alert was about.
 void openRoom(AppState app, String pcId, String roomId) {
   final nav = navigator.currentState;
   final pc = app.pcs.where((pc) => pc.id == pcId).firstOrNull;
   if (nav == null || pc == null) return;
   nav.popUntil((route) => route.isFirst);
+  final git = readGitPlace(roomId);
+  if (git != null) {
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => gitScreen(app, pc.desk(git.$1), number: git.$2, pull: git.$3),
+      ),
+    );
+    return;
+  }
   final name = pc.rooms.where((room) => room.id == roomId).firstOrNull?.name ?? 'Room';
   nav.push(
     MaterialPageRoute<void>(

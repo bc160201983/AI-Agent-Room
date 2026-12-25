@@ -113,13 +113,16 @@ void main() {
     (first.remote! as FakeRemote).details = {'checkout': checkoutDetail(asking: false), 'review': cartReview};
     await draw(tester, 'room-working', checkoutRoom(app), back: true);
     await draw(tester, 'room-agents', checkoutRoom(app), back: true, then: () => tester.tap(find.text('Checking the cart totals')));
-    await draw(tester, 'room-tasks', checkoutRoom(app), back: true, then: () => tester.tap(find.textContaining('Tasks,')));
+    await draw(tester, 'room-tasks', checkoutRoom(app), back: true, then: () => tester.tap(find.textContaining('Board ')));
     await draw(tester, 'room-reply', RoomScreen(app: app, pc: first, roomId: 'review', name: 'Cart review'), back: true);
     (first.remote! as FakeRemote).details = {
       'checkout': {
         // The PC marks what was running as stopped.
         ...jsonDecode(jsonEncode(checkoutDetail(asking: false)).replaceAll('"state":"running"', '"state":"stopped"')) as Map<String, dynamic>,
-        'busy': false, 'work': <Object>[], 'plans': <Object>[], 'canContinue': true,
+        'busy': false,
+        'work': <Object>[],
+        'plans': <Object>[],
+        'canContinue': true,
       },
     };
     await draw(tester, 'room-stopped', checkoutRoom(app), back: true);

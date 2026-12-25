@@ -23,6 +23,8 @@ pub enum Panel {
     Changes,
     Terminal,
     Costs,
+    /// Only in a room whose folder belongs to a project on GitHub.
+    GitHub,
 }
 
 fn words(color: u32, text: impl Into<SharedString>) -> Div {
@@ -46,7 +48,9 @@ impl RoomWindow {
             (Panel::Changes, "Changes", glyph::FILE_DIFF),
             (Panel::Terminal, "Terminal", glyph::SQUARE_TERMINAL),
             (Panel::Costs, "Costs", glyph::COINS),
+            (Panel::GitHub, "GitHub", glyph::GITHUB),
         ];
+        let project = panel == Panel::GitHub || self.repo_here().is_some();
         let bar = div()
             .flex()
             .items_center()
@@ -56,7 +60,7 @@ impl RoomWindow {
             .px(px(12.))
             .border_b_1()
             .border_color(c(LINE))
-            .children(tabs.into_iter().filter(|tab| stream || tab.0 != Panel::Tasks).map(|(id, label, glyph)| {
+            .children(tabs.into_iter().filter(|tab| (stream || tab.0 != Panel::Tasks) && (project || tab.0 != Panel::GitHub)).map(|(id, label, glyph)| {
                 let on = panel == id;
                 pressable(SharedString::from(format!("panel-{label}")), label)
                     .relative()
@@ -71,7 +75,7 @@ impl RoomWindow {
                     .when(on, |this| this.bg(c(HOVER)))
                     .hover(|s| s.bg(c(HOVER)))
                     .when(!on, |this| this.tooltip(tip(label)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_panel(Some(id), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| if id == Panel::GitHub { this.open_beside(window, cx) } else { this.set_panel(Some(id), cx) }))
                     .child(icon(glyph, 16.0, if on { TEXT } else { MUTED }))
                     .when(on, |this| this.child(label))
                     .when(id == Panel::Changes && pending > 0, |this| this.child(if on { badge(pending) } else { badge(pending).absolute().top(px(-3.)).right(px(-1.)) }))
@@ -85,10 +89,11 @@ impl RoomWindow {
             Panel::Changes => self.render_changes_panel(room, cx),
             Panel::Terminal => self.terminal_panel(room, cx),
             Panel::Costs => self.costs_panel(room, window, cx),
+            Panel::GitHub => self.github_panel(cx),
         };
         let foot = (panel == Panel::Side).then(|| self.side_box(room, cx));
         let board = panel == Panel::Tasks && self.view == View::Board;
-        let width = if board { (window.viewport_size().width * 0.44).min(px(660.)) } else { px(344.) };
+        let width = if board { (window.viewport_size().width * 0.44).min(px(660.)) } else if project && stream { px(382.) } else { px(344.) };
         div()
             .flex()
             .flex_col()

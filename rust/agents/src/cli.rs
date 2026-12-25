@@ -13,7 +13,7 @@ use crate::process::{self, Ended, Heard, Input, Limits, Start};
 use crate::types::*;
 use agent_room_core::catalog::{self, ProviderMeta};
 use agent_room_core::context::js_len;
-use agent_room_core::model::{PlanStep, ProviderId};
+use agent_room_core::model::{ConnectionMode, PlanStep, ProviderConfig, ProviderId};
 use agent_room_core::rooms::now_ms;
 use agent_room_core::usage::Count;
 use serde_json::{Value, json};
@@ -250,6 +250,14 @@ fn explain_tools(tools: &[Tool]) -> String {
     lines.join("\n")
 }
 
+/// What gives Codex something to act with, by the names in `codex features list` of version 0.180.
+const CODEX_TOOLS: [&str; 10] = ["shell_tool", "unified_exec", "apps", "plugins", "view_image", "multi_agent", "image_generation", "browser_use", "computer_use", "hooks"];
+
+/// Whether an agent can be asked without giving it any tools. Antigravity always has its own.
+pub fn can_be_sealed(config: &ProviderConfig) -> bool {
+    config.mode == ConnectionMode::Api || matches!(config.id, ProviderId::Claude | ProviderId::ChatGpt | ProviderId::Ollama)
+}
+
 /// In a real run, Claude Code 2.1.356 offered the Task tools and left out TodoWrite, which older versions use instead.
 /// With ToolSearch, Claude Code tells the agent only the names of the tools of connected apps. Without it, a new conversation
 /// began with all of their descriptions, which were 190,000 tokens in one real room.
@@ -289,7 +297,10 @@ fn arguments(request: &Request, said: &Request, program: &Path, session: Session
             for folder in &image_folders {
                 add(&["--add-dir", folder]);
             }
-            if request.read_only {
+            if request.sealed {
+                // Without the last ones, the user's connected apps and skills would still be there.
+                add(&["--tools", "", "--strict-mcp-config", "--disable-slash-commands"]);
+            } else if request.read_only {
                 // Its to-do tools keep its own list and change no files. They are allowed only when the room shows it.
                 add(&["--tools", if watch.plan { CLAUDE_READS_AND_PLANS } else { CLAUDE_READS }]);
             } else {
@@ -305,7 +316,12 @@ fn arguments(request: &Request, said: &Request, program: &Path, session: Session
             if watch.plan {
                 add(&["-c", "tools.update_plan.enabled=true"]);
             }
-            add(&["-s", if request.read_only { "read-only" } else { "workspace-write" }]);
+            add(&["-s", if request.read_only || request.sealed { "read-only" } else { "workspace-write" }]);
+            if request.sealed {
+                // The user's own settings can connect it to other programs.
+                add(&["--ignore-user-config", "--ephemeral", "-c", r#"web_search="disabled""#]);
+                CODEX_TOOLS.iter().for_each(|tool| add(&["--disable", tool]));
+            }
             if let Some(cwd) = request.cwd.as_deref().filter(|c| !c.is_empty()) {
                 add(&["-C", cwd]);
             }

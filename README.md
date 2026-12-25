@@ -118,9 +118,13 @@ Describe a goal, and the orchestrator plans tasks, gives each one to an agent an
 - **Agent management.** See each CLI's sign-in, plan limits, models and health. Get told about CLI updates, and import Claude Code or Codex sessions into a room.
 - **Updates you control.** The app tells you when a new version is out, downloads it when you choose to, and installs it when you restart.
 
+### Your projects on GitHub
+
+Add a project from GitHub to the native Rust app and look after it there or from your phone: answer, label and close issues, merge pull requests and publish releases with files. An agent can sort the open issues and draft replies and release notes, and you decide what is posted. Give an issue to agents, and they work on it on a branch of its own. Make the pull request in the room, and merging it closes the issue. It uses GitHub's own program, `gh`, and nothing is public until you choose it. See [GitHub](docs/GUIDE.md#github) in the guide.
+
 ### Your phone
 
-The Android app in `mobile/` follows and steers the app on all your PCs from anywhere, through [Tailscale](https://tailscale.com/). One screen shows every PC, the commands waiting for your OK and what each agent is doing. Open a room to read the conversation and a workstream's tasks, send messages (or **Send now** while agents work), approve or decline commands, and **Stop** or **Continue**. It can alert you when a command needs approval or work finishes. Turn it on in **Settings → General → Phone and other PCs** on each PC. See [Phone](docs/GUIDE.md#phone) in the guide.
+The Android app in `mobile/` follows and steers the app on all your PCs from anywhere, through [Tailscale](https://tailscale.com/). One screen shows every PC, the commands waiting for your OK and what each agent is doing. Start a workstream or a room on any of them. Open a room to read the conversation, ask the orchestrator on the side, follow the tasks on a board, see what each agent did, send messages (or **Send now** while agents work), approve or decline commands, and **Stop** or **Continue**. It can alert you when a command needs approval or work finishes. Turn it on in **Settings → General → Phone and other PCs** on each PC. See [Phone](docs/GUIDE.md#phone) in the guide.
 
 ### Your other PCs
 
@@ -152,6 +156,7 @@ The [user guide](docs/GUIDE.md) explains every feature in detail.
 - API keys are stored encrypted with your system's secure storage when it is available.
 - Your messages, attachments, the files agents read and relevant command output go to the providers taking part in the task. **Activity** shows which files each agent read.
 - Phone and PC access is off until you turn it on. It then listens only on the PC's Tailscale address, port 47821, and lets in only phones and PCs paired with a code shown on the PC. The PC keeps only a hash of each device's key, and Tailscale encrypts the connection. A PC that shows another PC's rooms keeps that PC's key encrypted with the system's secure storage.
+- GitHub is reached only through its own program, `gh`, for the projects you add. The app never reads or stores its token. Agents that sort issues or draft replies have no tools, because issues are written by strangers.
 - Commands run with your user account. Autonomy settings judge a command by its text, so they are a safety net, not a sandbox. Use version control, and keep full access for projects you can restore.
 
 ## Build from source

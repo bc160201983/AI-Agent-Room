@@ -15,11 +15,11 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-fn section(title: &'static str) -> Div {
+pub fn section(title: &'static str) -> Div {
     div().flex().items_center().min_h(px(30.)).mt(px(10.)).pl(px(10.)).text_size(px(13.)).text_color(c(MUTED)).child(title)
 }
 
-fn row() -> Div {
+pub fn row() -> Div {
     div().flex().items_center().gap(px(10.)).w_full().h(px(31.)).px(px(10.)).rounded(px(7.)).text_color(c(SOFT))
 }
 
@@ -69,7 +69,7 @@ impl RoomWindow {
         let room = &self.rooms[at];
         let tasks = room.tasks();
         let done = tasks.iter().filter(|t| t.status == TaskStatus::Done).count();
-        let current = at == self.open && self.remote.is_none();
+        let current = at == self.open && self.room_shows();
         let glyph = if room.is_workstream() { glyph::WORKFLOW } else { glyph::MESSAGE_SQUARE };
         let asks = self.live.asks.iter().any(|ask| ask.room_id == room.id);
         // What each agent there is doing now, so that work in other rooms can be followed too.
@@ -115,6 +115,8 @@ impl RoomWindow {
                 named(row().id("start-stream"), &"Start a workstream".into()).role(Role::Button).aria_label("Start a workstream").tab_index(0).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT))).tooltip(tip("Give agents a goal and let an orchestrator plan and check the work")).on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx))).child(icon(glyph::WORKFLOW, 15.0, FAINT)).child("Start a workstream"),
             ))
             .child(div().flex().flex_col().gap(px(1.)).children(streams.into_iter().map(|at| self.room_row(at, cx))))
+            .child(self.projects_heading(cx))
+            .child(self.project_rows(cx))
             .children(self.render_pcs(cx))
             .child(section("Workspace").when(folder.is_some(), |this| this.child(div().flex_1()).child(small_button("refresh-files", glyph::REFRESH_CW, 14.0, "Refresh project").on_click(cx.listener(|this, _, window, cx| this.look_at_files(window, cx))))))
             .child(self.render_project(folder, cx))

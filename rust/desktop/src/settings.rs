@@ -10,7 +10,7 @@ use crate::setup::{select, well};
 use crate::theme::*;
 use crate::window::{RoomWindow, backdrop, icon_button, pressable, tip};
 use agent_room_agents::TestResult;
-use agent_room_core::catalog::{AGENT_ROLES, PROVIDERS, effective_effort, effort_label, effort_levels, meta, price_note, short_label};
+use agent_room_core::catalog::{AGENT_ROLES, PROVIDERS, effective_effort, effort_label, effort_levels, meta, picker_models, price_note, short_label};
 use agent_room_core::model::*;
 use agent_room_core::secrets::KeyStatus;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -135,12 +135,6 @@ impl Prefs {
             fields.model.clone().update(cx, |state, cx| state.set_value(model.to_owned(), window, cx));
         }
     }
-}
-
-/// The models offered in the pickers: the ones the user ticked, or the ones the app knows.
-pub fn picker_models(settings: &AppSettings, id: &ProviderId) -> Vec<String> {
-    let chosen = settings.picker_models.as_ref().and_then(|all| all.get(id)).cloned();
-    chosen.unwrap_or_else(|| meta(id).map(|m| m.models.iter().map(|m| (*m).to_owned()).collect()).unwrap_or_default())
 }
 
 /// Words that open something.

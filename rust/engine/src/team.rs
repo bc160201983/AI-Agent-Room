@@ -135,6 +135,7 @@ impl Run {
         for step in 1..=most {
             let last = step == most;
             let answer = self.call(agent, settings, &route, &seen, &|config| Prompt {
+                sealed: None,
                 carry: once.carry(config).filter(|_| most > 1),
                 system: system.clone(),
                 closing: if last { "Answer now using the evidence available. Do not request more tools.".into() } else { String::new() },

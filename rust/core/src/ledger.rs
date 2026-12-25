@@ -399,6 +399,11 @@ impl Ledger {
         Book { entries: state.entries.clone(), compactions: state.compactions.clone(), damaged: state.damaged, problem: state.problem.clone() }
     }
 
+    /// The requests that one room made, the oldest first.
+    pub fn of_room(&self, room: &str) -> Vec<Arc<Entry>> {
+        self.state().entries.iter().filter(|entry| entry.room == room).cloned().collect()
+    }
+
     /// The tokens that weigh on an agent's plan since a moment, and when the oldest of them was used.
     pub fn plan_use(&self, agent: &ProviderId, since: f64) -> (u64, Option<f64>) {
         let state = self.state();

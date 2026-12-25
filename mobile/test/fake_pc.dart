@@ -11,6 +11,9 @@ class FakePc {
   List<Map<String, dynamic>> rooms = [];
   List<Map<String, dynamic>> commands = [];
   final List<String> asked = [];
+  // What it knows about the plans of its agents, or null as in an older PC app.
+  Map<String, dynamic>? plans;
+  int plansAsked = 0;
   bool knowsPhone = true;
   // How long the list of rooms takes, or null when it is never answered.
   Duration? listTakes = Duration.zero;
@@ -77,6 +80,10 @@ class FakePc {
       return reply(200, [
         for (final room in rooms) {...room, 'asking': commands.where((c) => c['roomId'] == room['id']).length},
       ]);
+    }
+    if (req.method == 'GET' && path == '/limits') {
+      plansAsked++;
+      return plans == null ? reply(404, {'error': 'Not found.'}) : reply(200, plans!);
     }
     if (req.method == 'GET') {
       final room = rooms.where((r) => path == '/rooms/${r['id']}').firstOrNull;

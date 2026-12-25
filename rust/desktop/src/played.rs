@@ -101,6 +101,28 @@ fn place(id: &ProviderId) -> Option<String> {
     Some(made_up().join("npm").join(format!("{name}.cmd")).display().to_string())
 }
 
+/// Sorts issues, writes a reply or writes the notes of a release.
+fn for_github(request: &Request) -> Result<Reply, AgentError> {
+    think(request, 2)?;
+    let (system, text) = (&request.system_prompt, request.messages.iter().map(|m| m.content.as_str()).collect::<String>());
+    if system.contains("Sort the open issues") {
+        let list = text.find("=== ISSUES").and_then(|at| text[at..].find('[').map(|from| at + from)).and_then(|from| Some(&text[from..=text.rfind(']')?]));
+        let issues: Vec<Value> = list.and_then(|list| serde_json::from_str(list).ok()).unwrap_or_default();
+        let first = issues.last().map(|issue| issue["number"].clone()).unwrap_or_default();
+        let rows: Vec<Value> = issues.iter().enumerate().map(|(at, issue)| match at % 4 {
+            0 => json!({ "number": issue["number"], "label": "bug", "of": null, "why": "Something stopped working, and the version is named.", "reply": null }),
+            1 => json!({ "number": issue["number"], "label": "bug", "of": null, "why": "No version and no log, so it can’t be repeated yet.", "reply": "Thanks for telling me. Which version do you use, and can you add the log from the logs folder?" }),
+            2 => json!({ "number": issue["number"], "label": "enhancement", "of": null, "why": "Asks for something new.", "reply": null }),
+            _ => json!({ "number": issue["number"], "label": "duplicate", "of": first, "why": "Describes the same problem.", "reply": null }),
+        }).collect();
+        return write(request, &json!(rows).to_string(), vec![]);
+    }
+    if system.contains("Write the notes for the release") {
+        return write(request, "**Fixed**\n- The sky no longer empties after midnight (#12).\n- Clouds move at the same speed on every screen.\n\n**Download**\nTake night-sky-win64.zip and unpack it into its own folder.", vec![]);
+    }
+    write(request, "Thanks for the clear steps. Does it still happen in v0.5.1? If it does, please add the logs folder and say how many stars you had set.", vec![])
+}
+
 struct MadeUp;
 
 impl World for MadeUp {
@@ -178,6 +200,9 @@ impl Brain for Played {
     fn complete(&self, request: &Request) -> Result<Reply, AgentError> {
         use PlanStatus::{Completed, InProgress, Pending};
         let system = &request.system_prompt;
+        if system.starts_with("You help the owner of the GitHub project") {
+            return for_github(request);
+        }
         let part = if system.contains("You are the ORCHESTRATOR") { "orchestrator" } else if system.starts_with("Distill") { "summary" } else if system.contains("in a side chat") { "side" } else if system.starts_with("You review the work") { "reviewer" } else if system.starts_with("You plan one task") { "planner" } else { request.provider.as_str() }.to_owned();
         let asked = request.messages.iter().rev().find(|m| m.role == Role::User && !m.note).map(|m| m.content.clone()).unwrap_or_default();
         let round = {

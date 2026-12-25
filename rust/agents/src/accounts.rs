@@ -162,9 +162,9 @@ pub fn claude_account(output: &str, code: Option<i32>) -> Account {
 
 const CLAUDE_ACCOUNT: &str = "Claude account";
 
-/// Claude Code's own words, such as "Current week (all models): 41% used · resets Dec 24, 3pm".
+/// Claude Code's own words, such as "Current week (all models): 41% used · day 2 of 7 · resets Dec 24, 3pm".
 pub fn claude_limits(output: &str) -> Vec<Limit> {
-    patterns! { LINE = r"(?i)^\s*(Current session|Current week(?:\s*\(([^)]*)\))?)\s*:\s*(\d+(?:\.\d+)?)%\s*used(?:\s*[·•|-]\s*resets\s+(.+?))?\s*$"; }
+    patterns! { LINE = r"(?i)^\s*(Current session|Current week(?:\s*\(([^)]*)\))?)\s*:\s*(\d+(?:\.\d+)?)%\s*used\b(?:.*?\bresets\s+(.+)|.*)$"; }
     output
         .lines()
         .filter_map(|line| LINE.captures(line))
@@ -293,6 +293,22 @@ pub fn agy_models(output: &str) -> Vec<AgentModel> {
         .collect()
 }
 
+/// How long a limit runs, in minutes, from "weekly" or "5h".
+fn window_minutes(window: &str) -> Option<f64> {
+    let each = |unit: &str| Some(match unit {
+        "m" => 1.0,
+        "h" => 60.0,
+        "d" => 1440.0,
+        "w" => 10080.0,
+        _ => return None,
+    });
+    match window {
+        "daily" => each("d"),
+        "weekly" => each("w"),
+        window => window.find(|c: char| !c.is_ascii_digit()).and_then(|at| Some(window[..at].parse::<f64>().ok()? * each(&window[at..])?)),
+    }
+}
+
 /// `agy usage --json`. How it looks is not documented, so this reads any part that states a percentage.
 pub fn agy_limits(output: &str) -> Vec<Limit> {
     const USED: [&str; 5] = ["used_percentage", "usedPercentage", "used_percent", "usedPercent", "percent_used"];
@@ -314,14 +330,16 @@ pub fn agy_limits(output: &str) -> Vec<Limit> {
             return list.iter().for_each(|item| visit(item, key, depth + 1, owner.clone(), plain, limits));
         }
         let Some(fields) = node.as_object() else { return };
-        let name = pick(node, &NAME).as_str().map(str::to_owned).or(owner);
+        let name = pick(node, &NAME).as_str().map(str::to_owned).or_else(|| owner.clone());
         let (used, part, left) = (pick(node, &USED).as_f64(), pick(node, &LEFT_PART).as_f64(), pick(node, &LEFT).as_f64());
         if used.or(part).or(left).is_some() {
             let seconds = node["window_seconds"].as_f64();
+            // With its own words for the window, the name only repeats them. The group around it says which models it covers.
+            let window = node["window"].as_str().and_then(window_minutes);
             let reset = pick(node, &RESET);
             return limits.push(Limit {
-                label: seconds.map(|s| span(Some(s / 60.0))).or_else(|| name.clone()).or_else(|| plain(key)).unwrap_or_else(|| "Quota".into()),
-                scope: name.filter(|_| seconds.is_some()),
+                label: window.or(seconds.map(|s| s / 60.0)).map(|minutes| span(Some(minutes))).or_else(|| name.clone()).or_else(|| plain(key)).unwrap_or_else(|| "Quota".into()),
+                scope: if window.is_some() { owner } else { name.filter(|_| seconds.is_some()) },
                 used: used.and_then(percent),
                 left: part.map(|p| p * 100.0).or(left).and_then(percent),
                 resets_at: time(reset),
@@ -665,6 +683,9 @@ mod tests {
         assert_eq!(brief(&limits), [("Current session (5 hours)", None, Some(12.0)), ("Weekly", Some("all models"), Some(41.0)), ("Weekly", Some("Sonnet only"), Some(7.5)), ("Weekly", Some("Opus"), Some(63.0))]);
         assert_eq!((limits[0].reset_text.as_deref(), limits[3].reset_text.as_deref()), (Some("3:40pm (Asia/Karachi)"), None));
         assert!(claude_limits("You are currently using your overages").is_empty());
+        let newer = claude_limits("Current session: 6% used · 4h 52m of 5h · resets Dec 25, 3:30pm (Asia/Karachi)\nCurrent week (all models): 2% used · day 2 of 7 · resets Dec 30, 7pm (Asia/Karachi)\nCurrent week (Fable): 0% used · day 2 of 7");
+        assert_eq!(brief(&newer), [("Current session (5 hours)", None, Some(6.0)), ("Weekly", Some("all models"), Some(2.0)), ("Weekly", Some("Fable"), Some(0.0))]);
+        assert_eq!((newer[0].reset_text.as_deref(), newer[1].reset_text.as_deref(), newer[2].reset_text.as_deref()), (Some("Dec 25, 3:30pm (Asia/Karachi)"), Some("Dec 30, 7pm (Asia/Karachi)"), None));
     }
 
     #[test]
@@ -705,6 +726,12 @@ mod tests {
         assert_eq!((limit.label.as_str(), limit.left, limit.share(), limit.resets_at), ("Gemini 4 Neon", Some(25.0), Some(75.0), Some(1_798_081_200_000.0)));
         assert_eq!(brief(&agy_limits("Loading…\n{\"limits\":[{\"window_seconds\":18000,\"used_percentage\":30}]}")), [("5-hour", None, Some(30.0))]);
         assert_eq!(agy_limits("{\"quota_buckets\":{\"gemini-4-carbon\":{\"remaining_fraction\":0.5}}}")[0].label, "gemini-4-carbon");
+        let bucket = |name: &str, window: &str, left: f64| json!({ "id": "b", "name": name, "description": "You have used some of it.", "window": window, "remaining_fraction": left, "reset_time": "2026-12-24T03:00:00Z" });
+        let grouped = json!({ "status": "SUCCESS", "response": "Gemini Models\tWeekly Limit Remaining\t75%", "usage": { "input_tokens": 0 }, "command": { "name": "usage", "data": { "description": "Models share a limit.", "groups": [
+            { "name": "Gemini Models", "buckets": [bucket("Weekly Limit Remaining", "weekly", 0.75), bucket("Five Hour Limit Remaining", "5h", 0.5)] },
+            { "name": "Claude and GPT models", "buckets": [bucket("Limit Remaining", "month", 1.0)] }] } } });
+        let grouped = agy_limits(&grouped.to_string());
+        assert_eq!(grouped.iter().map(|l| (l.label.as_str(), l.scope.as_deref(), l.share())).collect::<Vec<_>>(), [("Weekly", Some("Gemini Models"), Some(25.0)), ("5-hour", Some("Gemini Models"), Some(50.0)), ("Limit Remaining", None, Some(0.0))]);
         assert!(agy_limits("{\"plan\":\"free\"}").is_empty() && agy_limits("not json").is_empty());
     }
 

@@ -1,6 +1,6 @@
 //! What happened while the user looked elsewhere. Kept across restarts. Mirrors `electron/services/notificationCenter.ts`.
 
-use crate::events::Event;
+use crate::events::{Event, News};
 use agent_room_core::catalog::short_label;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
@@ -15,6 +15,8 @@ const LIMIT: usize = 200;
 /// Marks an alert about what an agent used. It has no kind of its own, because the Electron app reads the same file and
 /// stops at a kind it doesn't know.
 const USAGE: &str = "usage";
+/// Marks an alert about a project on GitHub, for the same reason. It holds what the alert is about.
+const GITHUB: &str = "github";
 
 fn excerpt(text: &str, size: usize) -> String {
     static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)```.*?```").expect("a valid pattern"));
@@ -89,6 +91,14 @@ impl Alerts {
                 made.extra.insert(USAGE.into(), true.into());
                 return Some(made);
             }
+            Event::GitHubNews(news) => {
+                let body = excerpt(&news.body, 160);
+                // The number of an issue keeps its sign, which is otherwise the start of a heading.
+                let numbered = news.body.starts_with('#') && body.starts_with(|first: char| first.is_ascii_digit());
+                let mut made = alert(NotificationKind::Update, news.title.clone(), if numbered { format!("#{body}") } else { body });
+                made.extra.insert(GITHUB.into(), serde_json::json!(news));
+                return Some(made);
+            }
             _ => return None,
         };
         Some(AppNotification { room_id: Some(room_id.to_owned()), ..made })
@@ -110,6 +120,11 @@ impl Alerts {
 /// Whether an alert is about the limits of an agent.
 pub fn about_usage(item: &AppNotification) -> bool {
     item.extra.get(USAGE).is_some_and(|mark| *mark == true)
+}
+
+/// What an alert about GitHub is about.
+pub fn about_github(item: &AppNotification) -> Option<News> {
+    serde_json::from_value(item.extra.get(GITHUB)?.clone()).ok()
 }
 
 /// An alert about a new version, of this app or of an agent's program.

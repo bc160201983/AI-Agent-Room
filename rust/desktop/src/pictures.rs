@@ -114,6 +114,10 @@ impl RoomWindow {
         if lower.starts_with("https://") || lower.starts_with("http://") {
             return cx.open_url(address);
         }
+        // What strangers write must not open a file of this computer.
+        if self.github.open.is_some() {
+            return self.tell("This link only works on github.com.".into(), cx);
+        }
         if let Some(pc) = self.away() {
             return self.tell(format!("This file is on {pc}. Open it there."), cx);
         }

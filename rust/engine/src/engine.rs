@@ -12,9 +12,11 @@ use crate::costs::Costs;
 use crate::edits;
 use crate::events::{CommandRequest, Event, Listener};
 use crate::files::{Lines, read_file};
+use crate::github::{Gh, Hub};
 use crate::history::quick_brief;
 use crate::lead::{Effort, Job, Place, Rules};
 use crate::meter::Meter;
+use crate::phone_new::New;
 use crate::reviews::shared;
 use crate::router::{Prompt, Route, Seen, enabled, ordered_team, pipeline_team};
 use crate::run::{Live, Run, Waits, WorkLog, locked};
@@ -33,7 +35,7 @@ use agent_room_core::workstream::stream_agents;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use uuid::Uuid;
@@ -100,6 +102,8 @@ pub struct Engine {
     /// Commands the user runs in a room.
     pub(crate) jobs: Mutex<HashMap<String, Cancel>>,
     listener: Listener,
+    /// The user's projects on GitHub, once the window opened them.
+    hub: OnceLock<Arc<Hub>>,
     state: Mutex<State>,
     /// Runs start and end in turn, so the end of one never touches the next.
     turns: Mutex<()>,
@@ -189,7 +193,16 @@ impl Engine {
         let saved = store.read_object(CONVERSATIONS).into_iter().filter_map(|(name, known)| Some((name, serde_json::from_value(known).ok()?))).collect();
         let file = store.clone();
         let conversations = Arc::new(Conversations::new(saved, move |all| drop(file.write_json(CONVERSATIONS, all))));
-        Arc::new(Engine { conversations, store, brain, keys, costs, meter, approvals: Approvals::default(), timing, git: Mutex::default(), copies: Mutex::default(), jobs: Mutex::default(), listener, state: Mutex::default(), turns: Mutex::default() })
+        Arc::new(Engine { conversations, store, brain, keys, costs, meter, approvals: Approvals::default(), timing, git: Mutex::default(), copies: Mutex::default(), jobs: Mutex::default(), listener, hub: OnceLock::new(), state: Mutex::default(), turns: Mutex::default() })
+    }
+
+    /// Opens the user's projects on GitHub, with the program that talks to it.
+    pub fn open_hub(self: &Arc<Self>, gh: Arc<dyn Gh>) -> &Arc<Hub> {
+        self.hub.get_or_init(|| Hub::open(self, gh))
+    }
+
+    pub fn hub(&self) -> Outcome<&Arc<Hub>> {
+        self.hub.get().ok_or_else(|| Trouble::Message("GitHub isn’t available here.".into()))
     }
 
     pub(crate) fn emit(&self, room_id: &str, event: Event) {
@@ -478,6 +491,39 @@ impl Engine {
             }
             result
         }))
+    }
+
+    /// Makes a room or workstream that no window asked for. Nothing starts in it yet.
+    pub fn make(&self, new: New) -> Outcome<Arc<Room>> {
+        let room = match new {
+            New::Stream(setup) => self.store.create_workstream(&setup)?,
+            New::Room { folder, read_only, mode, lead, run_commands } => {
+                let room = self.store.create_room("", folder, read_only)?;
+                self.store.change(&room.id, |room| -> Outcome<()> {
+                    if mode == CollaborationMode::Council { room.judge_provider = lead } else { room.lead_provider = lead }
+                    room.mode = mode;
+                    room.auto_commands = run_commands.then_some(true);
+                    Ok(())
+                })?.0
+            }
+        };
+        self.emit(&room.id, Event::RoomMade(room.clone()));
+        Ok(room)
+    }
+
+    /// Takes a room out of the list: to the archive, or deleted for good. Agents at work in it are stopped first.
+    pub fn take_away(&self, room_id: &str, for_good: bool) -> Outcome<()> {
+        self.room(room_id)?;
+        let last = self.store.each_room()?.len() < 2;
+        self.stop(room_id);
+        self.stop_side(room_id);
+        self.stop_terminal(room_id);
+        self.store.remove(room_id)?;
+        // There is always a room to work in.
+        let next = if last { Some(self.store.create_room("Room 1", None, false)?) } else { None };
+        let deleted = if for_good { self.purge(room_id) } else { Ok(()) };
+        self.emit(room_id, Event::RoomGone { next });
+        deleted
     }
 
     /// Deletes an archived room, and with it how its agents could go on. The agents' programs keep their own copies.

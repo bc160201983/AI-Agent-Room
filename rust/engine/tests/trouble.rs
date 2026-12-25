@@ -6,7 +6,7 @@ use agent_room_core::make::{StreamPatch, WorkstreamSetup};
 use agent_room_core::model::*;
 use agent_room_core::rooms::Access;
 use agent_room_core::store::Store;
-use agent_room_engine::{Brain, Engine, Event, Outcome, SendOptions, Timing, Waits, attachments};
+use agent_room_engine::{Brain, Engine, Event, New, Outcome, SendOptions, Timing, Waits, attachments};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -424,6 +424,52 @@ fn a_slow_summary_does_not_hold_up_a_message() {
     let room = stage.room();
     assert!(start.elapsed() < Duration::from_secs(5) && room.memory.rolling_brief.starts_with("Compacted turns:"));
     assert_eq!(room.messages.last().unwrap().content, "Here.");
+}
+
+#[test]
+fn a_room_is_archived_or_deleted_with_agents_at_work() {
+    for for_good in [false, true] {
+        let stage = Stage::new(|request, _, _| {
+            while !request.cancel.is_set() {
+                thread::sleep(MS(2));
+            }
+            Err(AgentError::stopped())
+        });
+        let other = stage.store.create_room("Other", None, false).unwrap().id.clone();
+        let runs = [stage.send("Go"), stage.engine.ask_side(&stage.id, "How is it going?").unwrap()];
+        stage.engine.take_away(&stage.id, for_good).unwrap();
+        assert!(!stage.engine.is_running(&stage.id) && !stage.engine.is_answering_side(&stage.id));
+        assert!(stage.until("the room to go", |e| if let Event::RoomGone { next } = e { Some(next.clone()) } else { None }).is_none());
+        runs.into_iter().for_each(|run| run.join().unwrap());
+        // Nothing the agents did afterwards brings it back.
+        assert!(stage.store.room(&stage.id).unwrap().is_none() && stage.engine.take_away(&stage.id, for_good).is_err());
+        let archived: Vec<_> = stage.store.rooms.list(true).unwrap().rooms.into_iter().map(|room| room.id).collect();
+        assert_eq!(archived, if for_good { vec![] } else { vec![stage.id.clone()] });
+        // The project stays, and so does a room to work in.
+        assert_eq!(std::fs::read_to_string(stage.dir.path().join("project").join("a.txt")).unwrap(), "one\n");
+        stage.engine.take_away(&other, true).unwrap();
+        let next = stage.until("a new room", |e| if let Event::RoomGone { next } = e { next.clone() } else { None });
+        assert_eq!(stage.store.each_room().unwrap().iter().map(|room| (&room.id, &room.name)).collect::<Vec<_>>(), [(&next.id, &next.name)]);
+    }
+}
+
+#[test]
+fn a_phone_has_a_room_or_a_workstream_made() {
+    let stage = Stage::new(|_, _, _| says("Done."));
+    let folder = stage.dir.path().join("project").to_string_lossy().into_owned();
+    let made = stage.engine.make(New::Room { folder: Some(folder.clone()), read_only: true, mode: CollaborationMode::Council, lead: ProviderId::Gemini, run_commands: true }).unwrap();
+    let heard = stage.until("the room", |e| if let Event::RoomMade(room) = e { Some(room.clone()) } else { None });
+    assert_eq!((&heard.id, &heard.name, &heard.mode, &heard.judge_provider), (&made.id, &"Room 2".to_owned(), &CollaborationMode::Council, &ProviderId::Gemini));
+    let saved = stage.store.room(&made.id).unwrap().unwrap();
+    assert!(saved.workspace_path.as_ref() == Some(&folder) && saved.read_only_workspace && saved.auto_commands == Some(true) && saved.lead_provider != ProviderId::Gemini);
+
+    let claude = AgentChoice { provider_id: ProviderId::Claude, model: "default".into(), ..Default::default() };
+    let setup = WorkstreamSetup { workspace_path: Some(folder), goal: "Fix the cart\nand test it".into(), orchestrator: claude.clone(), agents: vec![claude], parallel: 1, ..Default::default() };
+    let made = stage.engine.make(New::Stream(Box::new(setup.clone()))).unwrap();
+    assert!(made.name == "Fix the cart" && made.is_workstream() && made.messages.is_empty());
+    assert_eq!(stage.until("the workstream", |e| if let Event::RoomMade(room) = e { Some(room.id.clone()) } else { None }), made.id);
+    assert!(stage.engine.make(New::Stream(Box::new(WorkstreamSetup { goal: String::new(), ..setup }))).is_err());
+    assert_eq!(stage.store.each_room().unwrap().len(), 3);
 }
 
 #[test]

@@ -111,7 +111,7 @@ class PcPage extends StatelessWidget {
         body: RefreshIndicator(
           color: ink,
           backgroundColor: paper,
-          onRefresh: () async => pc.link == Link.connected ? await pc.refreshRooms() : pc.reconnectNow(),
+          onRefresh: () async => pc.link == Link.connected ? await Future.wait([pc.refreshRooms(), pc.askLimits()]) : pc.reconnectNow(),
           child: ListView(
             padding: EdgeInsets.only(bottom: 28 + MediaQuery.paddingOf(context).bottom),
             children: [
@@ -154,11 +154,12 @@ class PcPage extends StatelessWidget {
                   child: WorkingCard(room: room, onTap: () => openRoomScreen(context, app, pc, room)),
                 ),
               if (pc.busy.isNotEmpty) const SizedBox(height: 8),
+              _Plans(pc),
               for (final room in idle) RoomRow(room: room, onTap: () => openRoomScreen(context, app, pc, room)),
               if (pc.roomsLoaded && pc.rooms.isEmpty)
                 const Padding(
                   padding: EdgeInsets.fromLTRB(side, 4, side, 0),
-                  child: Text('No rooms yet. Make one on the PC, and it shows here.', style: TextStyle(color: muted, fontSize: 15, height: 1.45)),
+                  child: Text('No rooms yet. Start one with New on the home screen.', style: TextStyle(color: muted, fontSize: 15, height: 1.45)),
                 ),
             ],
           ),
@@ -174,6 +175,53 @@ class PcPage extends StatelessWidget {
       MaterialPageRoute<void>(
         builder: (_) => PairScreen(app: app, address: pc.connection.host),
       ),
+    );
+  }
+}
+
+// The plans of this PC's agents. They are asked for when the page opens, and an older PC app has nothing to say.
+class _Plans extends StatefulWidget {
+  const _Plans(this.pc);
+  final Pc pc;
+  @override
+  State<_Plans> createState() => _PlansState();
+}
+
+class _PlansState extends State<_Plans> {
+  bool _asked = false;
+
+  void _ask() {
+    if (_asked || widget.pc.link != Link.connected) return;
+    _asked = true;
+    widget.pc.askLimits();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ask();
+  }
+
+  // The page can open before the line does.
+  @override
+  void didUpdateWidget(_Plans old) {
+    super.didUpdateWidget(old);
+    _ask();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final limits = widget.pc.limits;
+    if (limits == null || limits.list.isEmpty && !limits.checking) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlanLimits(limits),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(side, 6, side, 6),
+          child: Semantics(header: true, child: const Text('Rooms', style: sectionTitle)),
+        ),
+      ],
     );
   }
 }

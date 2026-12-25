@@ -40,11 +40,16 @@ class Notifier {
   Future<int?> show(String title, String body, {required String pcId, required String roomId, bool urgent = false}) async {
     if (!_ready) return null;
     final id = _next++;
+    final (channel, name, about) = urgent
+        ? ('approvals', 'Approvals', 'An agent wants to run a command.')
+        : roomId.startsWith('github:')
+        ? ('github', 'GitHub', 'Somebody wrote in one of your projects.')
+        : ('work', 'Finished work', 'Agents finished or stopped in a room.');
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
-        urgent ? 'approvals' : 'work',
-        urgent ? 'Approvals' : 'Finished work',
-        channelDescription: urgent ? 'An agent wants to run a command.' : 'Agents finished or stopped in a room.',
+        channel,
+        name,
+        channelDescription: about,
         importance: urgent ? Importance.high : Importance.defaultImportance,
         priority: urgent ? Priority.high : Priority.defaultPriority,
         icon: 'ic_stat_room',
@@ -73,7 +78,7 @@ class Notifier {
   }
 }
 
-// What an alert opens: a room on one of the PCs.
+// What an alert opens: a room on one of the PCs, or something on GitHub.
 String place(String pcId, String roomId) => jsonEncode({'pc': pcId, 'room': roomId});
 
 (String, String)? readPlace(String? payload) {

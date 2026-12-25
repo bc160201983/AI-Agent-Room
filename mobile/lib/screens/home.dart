@@ -4,6 +4,8 @@ import '../models.dart';
 import '../state.dart';
 import '../ui.dart';
 import '../widgets.dart';
+import 'github.dart';
+import 'new.dart';
 import 'pair.dart';
 import 'pc.dart';
 import 'room.dart';
@@ -23,7 +25,7 @@ void openPcScreen(BuildContext context, AppState app, Pc pc) => Navigator.of(con
 
 void openPairScreen(BuildContext context, AppState app) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PairScreen(app: app)));
 
-// Rooms shown under each PC before "All rooms".
+// Rooms shown under each PC before "All rooms", and projects before the page with all of them.
 const _shown = 4;
 
 // Everything at once: every PC, what waits for you, what is being worked on, and the latest rooms of each PC.
@@ -67,6 +69,11 @@ class HomeScreen extends StatelessWidget {
     final several = app.pcs.length > 1;
     final working = app.working;
     return Scaffold(
+      // In line with the cards at the right.
+      floatingActionButton: Padding(
+        padding: const EdgeInsets.only(right: side - kFloatingActionButtonMargin),
+        child: _NewButton(app),
+      ),
       body: SafeArea(
         bottom: false,
         child: RefreshIndicator(
@@ -74,7 +81,8 @@ class HomeScreen extends StatelessWidget {
           backgroundColor: paper,
           onRefresh: app.refresh,
           child: ListView(
-            padding: EdgeInsets.only(top: 14, bottom: 28 + MediaQuery.paddingOf(context).bottom),
+            // The last room can be scrolled out from under the button.
+            padding: EdgeInsets.only(top: 14, bottom: 92 + MediaQuery.paddingOf(context).bottom),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(side, 0, 6, 0),
@@ -128,12 +136,28 @@ class HomeScreen extends StatelessWidget {
                   ),
                 const SizedBox(height: 10),
               ],
+              ..._github(context),
               for (final pc in app.pcs) ..._section(context, pc),
             ],
           ),
         ),
       ),
     );
+  }
+
+  // The projects on GitHub, each once, whatever PC it comes through. PCs without any show nothing.
+  List<Widget> _github(BuildContext context) {
+    final projects = app.projects;
+    if (projects.isEmpty && app.gitPcs.isEmpty) return const [];
+    return [
+      _Title(
+        'GitHub',
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => GitHubScreen(app: app))),
+      ),
+      for (final (pc, project) in projects.take(_shown)) ProjectRow(pc, project),
+      if (projects.isEmpty) AddProjectRow(app),
+      const SizedBox(height: 18),
+    ];
   }
 
   List<Widget> _section(BuildContext context, Pc pc) {
@@ -169,7 +193,7 @@ class HomeScreen extends StatelessWidget {
       else if (idle.isEmpty)
         const Padding(
           padding: EdgeInsets.fromLTRB(side, 2, side, 8),
-          child: Text('No rooms yet. Make one on the PC, and it shows here.', style: TextStyle(color: muted, fontSize: 14.5, height: 1.4)),
+          child: Text('No rooms yet. Start one with New.', style: TextStyle(color: muted, fontSize: 14.5, height: 1.4)),
         ),
       for (final room in idle.take(_shown)) RoomRow(room: room, onTap: () => openRoomScreen(context, app, pc, room)),
       if (idle.length > _shown)
@@ -183,6 +207,24 @@ class HomeScreen extends StatelessWidget {
       const SizedBox(height: 18),
     ];
   }
+}
+
+// Starts a workstream or a room.
+class _NewButton extends StatelessWidget {
+  const _NewButton(this.app);
+  final AppState app;
+  @override
+  Widget build(BuildContext context) => FloatingActionButton.extended(
+    onPressed: () => openNewScreen(context, app),
+    backgroundColor: paper,
+    foregroundColor: ink,
+    elevation: 6,
+    extendedPadding: const EdgeInsets.fromLTRB(16, 0, 22, 0),
+    extendedIconLabelSpacing: 8,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    icon: const Icon(Icons.add_rounded, size: 24),
+    label: const Text('New', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600, letterSpacing: -0.2)),
+  );
 }
 
 class _Title extends StatelessWidget {

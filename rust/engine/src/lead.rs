@@ -415,6 +415,7 @@ impl Run {
             let ask = || with_time_limit(&self.cancel, time, &writing, |cancel| {
                 let seen = Seen { log: Some(&log), plans: true, writing: Some(&writing), cancel: Some(cancel) };
                 self.call(&active, settings, &route, &seen, &|config| Prompt {
+                    sealed: None,
                     system: {
                         let mut words = words.borrow_mut();
                         match words.get(&config.id) {

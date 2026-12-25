@@ -7,14 +7,20 @@ Each section below is also the notes for that version's GitHub release.
 ### New
 
 - **The phone app follows all your PCs**: pair it with each PC, and one screen shows them all, with the commands waiting for your OK first, then the work running on any PC, then each PC's rooms. A PC that is off doesn't affect the others. The phone keeps the PC it is already paired with, and the PCs need no update.
-- **New design for the phone app**: replies are formatted, with headings, lists, tables and code you can copy. A workstream has **Chat** and **Tasks**, and one bar at the bottom holds the live work, commands waiting for your OK and your message.
+- **New design for the phone app**: replies are formatted, with headings, lists, tables and code you can copy. One bar at the bottom holds the live work, commands waiting for your OK and your message.
+- **The phone app shows much more of a room.** **Side chat** asks the orchestrator while the work goes on. The **Board** has a column for each state, and a task opens with its result, evidence, time and tokens. **Overview** shows what each agent did, the changed files line by line, tokens, memory and setup. A PC's page shows how much of its Claude and ChatGPT plans is used. Side chat, overview and plan limits need the Rust app on that PC.
+- **Start work from the phone**: **New** on the first screen starts a workstream or a room on any of your PCs. Choose the project from the ones that PC's rooms used, or look through its folders, then the branch, the agents with their models and effort, how many work at once, and what they may do without asking. The room shows up on the PC without changing what is open there. This needs the Rust app on that PC.
+- **Delete a room in one step**, on the phone and in the Rust app: the bin at the top of a room on the phone, or **Room actions → Delete room** on the PC. Both ask first, and can archive the room instead.
 
+- **Your GitHub projects in the app**, on the PC (Rust app) and the phone. A page for each project has its issues, pull requests and releases. Read, search, answer, label and close issues, look through a pull request and merge it, and publish releases with notes and files. An agent can sort the open issues, or write a reply or release notes for you to check first. **Give it to agents** turns an issue into a workstream on its own branch, and the room's **GitHub** panel makes the pull request that closes it. Nothing is posted, merged or published until you choose it. It uses GitHub's own program, `gh`, so the app never sees your password.
 - **The app in Rust keeps running when you close its window** (Windows): agents go on and your phone stays connected. An icon near the clock opens the window again or quits the app. You can turn this off in **Settings → General → Background**.
 
 - **A workstream can start read only** in the Rust app: agents read the project and write what they would change, but can't change files or run commands. Switch on **Read only** in the form, and allow changes later at the top of the workstream.
 
 ### Fixes
 
+- The Rust app shows Claude's 5-hour and weekly limits again. Newer versions of Claude Code add words to those lines, and the app skipped them. Antigravity's limits now say which models they cover.
+- Phones can connect to the Rust app on Windows again. It did not find the PC's Tailscale address, so it never started listening.
 - The phone app notices a connection that went dead without closing, and loads the open room again when it is back. Commands and finished work from the time it was offline now give an alert.
 - **A stopped task keeps its work.** When a task in its own copy is stopped, fails or runs out of steps, what the agent made is kept on the task's branch, and its next run goes on from there. It used to be thrown away.
 - Tasks in their own copies also work when the open folder is a part of a larger repository, when packages in a workspace use each other, when the project has a rule for commit messages, and when the agent commits by itself.

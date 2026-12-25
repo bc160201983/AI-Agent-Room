@@ -244,6 +244,10 @@ impl RoomWindow {
     }
 
     pub fn focus_prompt(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // A project's page has no message box.
+        if self.github.open.is_some() {
+            return self.focus.focus(window, cx);
+        }
         let field = if self.remote.is_some() { &self.writing.remote } else { &self.writing.prompt };
         field.update(cx, |state, cx| state.focus(window, cx));
     }
@@ -436,6 +440,7 @@ impl RoomWindow {
                 this.sidebar = true;
                 this.browse.open = true;
                 this.look_at_files(window, cx);
+                this.look_for_repo(window, cx);
             });
         });
     }

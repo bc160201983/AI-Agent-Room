@@ -142,7 +142,7 @@ fn quoted(text: &str) -> String {
 
 impl RoomWindow {
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown().messages.is_empty() || self.remote.as_ref().is_some_and(|remote| remote.opening()) {
+        if self.github.open.is_some() || self.shown().messages.is_empty() || self.remote.as_ref().is_some_and(|remote| remote.opening()) {
             return;
         }
         if self.find.is_none() {
@@ -315,7 +315,7 @@ impl RoomWindow {
     /// Shows what can be done with the text that was just selected.
     pub fn selection_made(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         // A quote goes into a message here, not on another PC.
-        if self.remote.is_some() {
+        if !self.room_shows() {
             return;
         }
         cx.defer_in(window, move |this, window, cx| {

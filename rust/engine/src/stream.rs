@@ -39,6 +39,9 @@ use uuid::Uuid;
 /// finishing its turn, which means that the orchestrator is going in circles. It is told halfway.
 pub const STEPS_WITHOUT_WORK: usize = 80;
 /// From this many turns on one task in a run, the orchestrator is told to try another way.
+/// How the app starts its remark under an answer that says more than the board shows.
+pub(crate) const NOT_CONFIRMED: &str = "**Not confirmed by the app.**";
+
 const MANY_TURNS: usize = 4;
 /// How often an orchestrator that stops without a reason is sent back to work before an agent gets a task again.
 const PUSHES: usize = 3;
@@ -679,6 +682,7 @@ impl Conductor<'_> {
             let team = std::iter::once(agent.clone()).chain(self.plan.agents.iter().map(|a| a.provider_id.clone())).collect();
             let route = Route { message_id: Some(message_id), phase: Some(Phase::Answer), only: Some(team), purpose: Purpose::Orchestrator, ..Default::default() };
             let answer = run.call(&agent, &self.lead, &route, &Seen { log: Some(&open.log), ..Default::default() }, &|config| Prompt {
+                sealed: None,
                 carry: run.carry(&self.thread, config, knows.clone(), |known| run.since_then(&self.start, &config.id, known, |missed| {
                     orchestrator_history(&self.start, missed, *self.settings.context_budget_tokens, self.attached)
                 })),
@@ -759,7 +763,7 @@ impl Conductor<'_> {
                     if self.plan.rules.as_ref().is_some_and(|r| r.evidence) && why == Some(Ending::GoalMet) {
                         let open: Vec<_> = room.tasks().iter().filter(|t| t.status != TaskStatus::Done).map(|t| format!("{} is {}", task_name(t), if t.status == TaskStatus::Blocked { "blocked" } else { "not done" })).collect();
                         if !open.is_empty() {
-                            m.content += &format!("\n\n**Not confirmed by the app.** {}, so the goal is not proven yet.", open.join(", "));
+                            m.content += &format!("\n\n{NOT_CONFIRMED} {}, so the goal is not proven yet.", open.join(", "));
                         }
                     }
                 }

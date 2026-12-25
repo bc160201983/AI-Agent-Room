@@ -19,12 +19,15 @@ class Dock extends StatelessWidget {
     required this.onAnswer,
     required this.maxHeight,
     this.offline,
+    this.hint,
   });
   final RoomDetail? room;
   // The rest of the room keeps what is left, also while the keyboard is open.
   final double maxHeight;
   // The PC's name, when it can't be reached.
   final String? offline;
+  // Set in the side chat, where the button only sends and never stops the agents.
+  final String? hint;
   final List<CommandRequest> approvals;
   final bool canContinue;
   final TextEditingController text;
@@ -97,7 +100,21 @@ class Dock extends StatelessWidget {
                   ),
                 ),
               ),
-              _Composer(text: text, maxLines: lines, busy: busy, fresh: room?.messages.isEmpty ?? true, sending: sending, onSend: onSend, onStop: onStop),
+              _Composer(
+                text: text,
+                maxLines: lines,
+                busy: busy && hint == null,
+                hint:
+                    hint ??
+                    (busy
+                        ? 'Tell the agents at work'
+                        : room?.messages.isEmpty ?? true
+                        ? 'Message the room'
+                        : 'Send a follow-up'),
+                sending: sending,
+                onSend: onSend,
+                onStop: onStop,
+              ),
             ],
           ),
         ),
@@ -365,7 +382,7 @@ class _Composer extends StatelessWidget {
     required this.text,
     required this.maxLines,
     required this.busy,
-    required this.fresh,
+    required this.hint,
     required this.sending,
     required this.onSend,
     required this.onStop,
@@ -373,8 +390,7 @@ class _Composer extends StatelessWidget {
   final TextEditingController text;
   final int maxLines;
   final bool busy;
-  // Nothing has been said in the room yet.
-  final bool fresh;
+  final String hint;
   final bool sending;
   final VoidCallback onSend;
   final VoidCallback onStop;
@@ -393,11 +409,7 @@ class _Composer extends StatelessWidget {
             textCapitalization: TextCapitalization.sentences,
             style: const TextStyle(color: textColor, fontSize: 16, height: 1.35),
             decoration: InputDecoration(
-              hintText: busy
-                  ? 'Tell the agents at work'
-                  : fresh
-                  ? 'Message the room'
-                  : 'Send a follow-up',
+              hintText: hint,
               hintStyle: const TextStyle(color: muted, fontSize: 16),
               isDense: true,
               filled: false,

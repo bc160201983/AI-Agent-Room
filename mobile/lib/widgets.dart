@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'markdown.dart';
 import 'models.dart';
 import 'state.dart';
 import 'ui.dart';
@@ -313,7 +314,7 @@ class RoomRow extends StatelessWidget {
               ? 'All ${count(total, 'task')} done'
               : '$done of $total tasks done'
         : room.preview.isNotEmpty
-        ? room.preview
+        ? plainText(room.preview)
         : room.workstream
         ? 'Workstream, not started'
         : 'No messages yet';
@@ -365,6 +366,119 @@ class RoomRow extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+// How much of each agent's plan is used, and when it starts again.
+class PlanLimits extends StatelessWidget {
+  const PlanLimits(this.limits, {super.key});
+  final Limits limits;
+  @override
+  Widget build(BuildContext context) {
+    final list = limits.list;
+    final agents = {for (final limit in list) limit.agent};
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(side, 10, side, 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(header: true, child: const Text('Plan limits', style: sectionTitle)),
+          if (list.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 14),
+              child: Row(
+                children: [
+                  Ring(size: 15),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text('Checking what is left', style: TextStyle(color: soft, fontSize: 15, height: 1.4)),
+                  ),
+                ],
+              ),
+            ),
+          for (final agent in agents)
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  MarkTile(agent, size: 36),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        for (final (i, limit) in list.where((l) => l.agent == agent).indexed)
+                          Padding(
+                            padding: EdgeInsets.only(top: i == 0 ? 0 : 12),
+                            child: _Limit(limit),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Limit extends StatelessWidget {
+  const _Limit(this.limit);
+  final PlanLimit limit;
+  @override
+  Widget build(BuildContext context) {
+    final color = limit.percent >= 95
+        ? danger
+        : limit.percent >= 80
+        ? askColor
+        : soft;
+    final left = limit.resets?.difference(DateTime.now());
+    final resets = left == null
+        ? (limit.resetText == null ? null : 'Starts again ${limit.resetText}')
+        : left.isNegative
+        ? null
+        : left.inHours >= 48
+        ? 'Starts again in ${left.inDays} days'
+        : left.inHours > 0
+        ? 'Starts again in ${left.inHours}h ${left.inMinutes % 60}m'
+        : left.inMinutes > 0
+        ? 'Starts again in ${left.inMinutes} min'
+        : 'Starts again in a moment';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(limit.name, style: const TextStyle(color: textColor, fontSize: 15, height: 1.35, letterSpacing: -0.1)),
+            ),
+            Text(
+              '${limit.percent}% used',
+              style: TextStyle(color: color == soft ? textColor : color, fontSize: 14.5, fontFeatures: tabular),
+            ),
+          ],
+        ),
+        const SizedBox(height: 7),
+        Container(
+          height: 5,
+          alignment: Alignment.centerLeft,
+          decoration: BoxDecoration(color: raised, borderRadius: BorderRadius.circular(3)),
+          child: FractionallySizedBox(
+            widthFactor: (limit.percent / 100).clamp(0.01, 1),
+            child: Container(
+              decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3)),
+            ),
+          ),
+        ),
+        if (resets != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(resets, style: const TextStyle(color: muted, fontSize: 13.5, height: 1.4)),
+          ),
+      ],
     );
   }
 }

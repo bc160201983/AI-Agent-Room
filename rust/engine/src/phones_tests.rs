@@ -1,6 +1,7 @@
 use super::*;
 use agent_room_agents::Cancel;
 use agent_room_agents::web::{Ask, Piece, fetch, listen};
+use agent_room_core::catalog::default_settings;
 use agent_room_core::json::parse;
 use agent_room_core::rooms::Access as Files;
 use std::sync::mpsc::{Receiver, channel};
@@ -35,6 +36,9 @@ pub struct App {
     pub calls: Mutex<Vec<String>>,
     notes: Mutex<Vec<String>>,
     deaf: Mutex<bool>,
+    /// The rooms whose side chat is answering.
+    pub aside: Mutex<HashSet<String>>,
+    pub limits: Mutex<Vec<PlanLimit>>,
 }
 
 impl App {
@@ -69,8 +73,44 @@ impl Host for Arc<App> {
         self.did(format!("stop {room}"));
         locked(&self.busy).remove(room);
     }
+    fn make(&self, new: New) -> Outcome<Arc<Room>> {
+        let id = format!("new{}", locked(&self.rooms).len());
+        let made = Arc::new(room(&id, json!({ "messages": [] })));
+        self.did(match new {
+            New::Room { mode, lead, .. } => format!("make {id}: {} {}", mode.as_str(), lead.as_str()),
+            New::Stream(setup) => format!("make {id}: {}", setup.goal),
+        });
+        locked(&self.rooms).push(made.clone());
+        Ok(made)
+    }
+    fn take_away(&self, room: &str, for_good: bool) -> Outcome<()> {
+        self.did(format!("{} {room}", if for_good { "delete" } else { "archive" }));
+        locked(&self.rooms).retain(|one| one.id != room);
+        Ok(())
+    }
     fn answer(&self, command: &str, approved: bool) {
         self.did(format!("answer {command} {approved}"));
+    }
+    fn ask_side(&self, room: &str, text: &str) -> Outcome<()> {
+        if !locked(&self.aside).insert(room.into()) {
+            return crate::trouble::fail("Wait for the current answer first.");
+        }
+        self.did(format!("ask {room}: {text}"));
+        Ok(())
+    }
+    fn answering(&self, room: &str) -> bool {
+        locked(&self.aside).contains(room)
+    }
+    fn settings(&self) -> AppSettings {
+        default_settings()
+    }
+    fn used(&self, room: &str) -> Vec<Arc<Entry>> {
+        let usage = agent_room_core::usage::Usage { input: agent_room_core::usage::Count::Exact(100), ..Default::default() };
+        vec![Arc::new(Entry { room: room.into(), agent: ProviderId::Claude, task: Some("t1".into()), usage, ..Default::default() })]
+    }
+    fn limits(&self) -> Vec<PlanLimit> {
+        self.did("limits".into());
+        locked(&self.limits).clone()
     }
 }
 
@@ -183,8 +223,10 @@ fn finds_the_tailscale_address_and_nothing_else() {
     // A Mac gives every VPN a name like this.
     let vpn = [("en0", [100, 72, 10, 4]), ("utun4", [100, 88, 1, 2])];
     assert_eq!((on(true, &vpn), on(false, &vpn)), (Some(Ipv4Addr::new(100, 88, 1, 2)), None));
-    // Asking the system works, whatever it answers.
+    // Asking the system works, whatever it answers. Like Tailscale's network, the one of the PC itself has no hardware
+    // address, and it must be among them.
     tailscale_address();
+    assert!(networks().iter().any(|(_, ip)| ip.is_loopback()), "{:?}", networks());
     assert!(!this_pc().is_empty());
 }
 
@@ -444,6 +486,122 @@ fn stops_continues_and_answers_commands() {
     locked(&app.app.commands).push(CommandRequest { id: "c9".into(), room_id: "a".into(), provider_id: ProviderId::Claude, command: "rm -rf build".into(), folder: "/x".into(), requested_at: 1.0 });
     assert_eq!((call("/commands/c9", json!({ "approved": "yes" })), call("/commands/c9", json!({ "approved": false }))), (400, 200));
     assert_eq!(*locked(&app.app.calls), ["send w: Continue with the remaining tasks.", "send a: Continue from where you stopped.", "stop a", "answer c9 false"]);
+}
+
+#[test]
+fn takes_a_question_beside_the_work_and_tells_when_it_is_answered() {
+    let (app, key) = Setup::paired();
+    let (line, _open) = app.line(&key, "/events");
+    let mut text = String::new();
+    read(&line, &mut text, ": connected");
+    let ask = |body: Value| app.call(Some(&key), "/rooms/a/side", Some(body)).unwrap();
+    assert_eq!((ask(json!({ "text": " " })).0, ask(json!({ "text": "x".repeat(20_001) })).0), (400, 400));
+    // Agents at work don't stand in the way.
+    app.run();
+    assert_eq!(ask(json!({ "text": " What is left? " })).0, 202);
+    let side = |shown: &Value| (shown["side"]["agent"].clone(), shown["side"]["answering"].clone());
+    let shown = app.call(Some(&key), "/rooms/a", None).unwrap().1;
+    assert_eq!((side(&shown), &shown["busy"]), ((json!("claude"), json!(true)), &json!(true)));
+    assert_eq!(ask(json!({ "text": "And then?" })), (409, json!({ "error": "Wait for the current answer first." })));
+    assert_eq!(app.calls(1), ["ask a: What is left?"]);
+    locked(&app.app.aside).clear();
+    app.phones.observe("a", &Event::SideEnded { error: None });
+    read(&line, &mut text, "side_ended");
+    assert_eq!(app.call(Some(&key), "/rooms/a", None).unwrap().1["side"]["answering"], json!(false));
+}
+
+#[test]
+fn archives_or_deletes_a_room_when_the_device_says_which() {
+    let (app, key) = Setup::paired();
+    locked(&app.app.rooms).push(Arc::new(room("w", json!({ "workstream": stream(json!([task(1, "todo", json!({}))])) }))));
+    let (line, _open) = app.line(&key, "/events");
+    let mut text = String::new();
+    read(&line, &mut text, ": connected");
+    let ask = |room: &str, body: Value| app.call(Some(&key), &format!("/rooms/{room}/delete"), Some(body)).unwrap().0;
+    assert_eq!(app.call(Some(&key), "/rooms/a", None).unwrap().1["canDelete"], json!(true));
+    assert_eq!((ask("a", json!({})), ask("a", json!({ "archive": "no" })), ask("none", json!({ "archive": true }))), (400, 400, 404));
+    assert_eq!(app.call(None, "/rooms/a/delete", Some(json!({ "archive": false }))).unwrap().0, 401);
+    assert!(app.calls(0).is_empty());
+    // What was kept for the room goes with it.
+    app.phones.observe("a", &Event::RunStarted { run_id: "r".into(), at: 1.0, lead: ProviderId::Claude });
+    assert_eq!((ask("a", json!({ "archive": false })), ask("w", json!({ "archive": true }))), (200, 200));
+    assert_eq!(app.calls(2), ["delete a", "archive w"]);
+    app.phones.observe("a", &Event::RoomGone { next: None });
+    read(&line, &mut text, "rooms_changed");
+    assert!(app.phones.live("a").is_none());
+    assert_eq!((app.call(Some(&key), "/rooms/a", None).unwrap().0, ask("a", json!({ "archive": false }))), (404, 404));
+}
+
+#[test]
+fn makes_a_room_once_and_starts_it_with_its_first_message() {
+    let (app, key) = Setup::paired();
+    let key = Some(&*key);
+    for (route, body) in [("/new", None), ("/new", Some(json!({}))), ("/folders", Some(json!({}))), ("/folder", Some(json!({})))] {
+        assert_eq!(app.call(None, route, body).unwrap().0, 401, "{route}");
+    }
+    let (status, found) = app.call(key, "/new", None).unwrap();
+    assert!(status == 200 && !found["agents"].as_array().unwrap().is_empty());
+    let (status, found) = app.call(key, "/folders", Some(json!({ "path": app.dir.path().to_string_lossy() }))).unwrap();
+    assert!(status == 200 && found["folders"] == json!([]));
+    assert_eq!(app.call(key, "/folders", Some(json!({ "path": "shop" }))).unwrap().0, 400);
+    assert_eq!(app.call(key, "/folder", Some(json!({ "path": app.dir.path().to_string_lossy() }))).unwrap().1["repo"], false);
+
+    let ask = json!({ "request": "phone-0001", "lead": "claude", "mode": "lead", "text": " Fix the login " });
+    let first = app.call(key, "/new", Some(ask.clone())).unwrap();
+    assert_eq!(first, (201, json!({ "id": "new2", "name": "Room new2" })));
+    // The answer got lost and the phone asks again.
+    assert_eq!(app.call(key, "/new", Some(ask)).unwrap(), first);
+    // Without a first message nothing starts.
+    assert_eq!(app.call(key, "/new", Some(json!({ "request": "phone-0002", "lead": "claude", "mode": "council", "text": " " }))).unwrap().1["id"], "new3");
+    assert_eq!(*locked(&app.app.calls), ["make new2: lead claude", "send new2: Fix the login", "make new3: council claude"]);
+    for (body, words) in [(json!({ "lead": "claude" }), "no name"), (json!({ "request": "phone-0003" }), "Choose an agent"), (json!({ "request": "phone-0003", "workstream": true }), "goal"), (json!({ "request": "phone-0003", "text": "x".repeat(20_001) }), "too long")] {
+        let (status, said) = app.call(key, "/new", Some(body)).unwrap();
+        assert!(status == 400 && said["error"].as_str().unwrap().contains(words), "{said}");
+    }
+    assert_eq!(locked(&app.app.rooms).len(), 4);
+}
+
+#[test]
+fn sends_the_overview_and_one_change_with_its_lines() {
+    let (app, key) = Setup::paired();
+    let change = json!({ "id": "d1", "roomId": "w", "filePath": "src/a.ts", "proposedBy": "claude", "explanation": "", "originalContent": "a", "newContent": "secret", "unifiedDiff": "@@ -1,1 +1,1 @@\n-a\n+secret\n", "status": "pending", "createdAt": 1 });
+    let work = room("w", json!({ "workspacePath": "C:/shop", "workstream": stream(json!([task(1, "done", json!({ "details": "Read it all" }))])), "diffProposals": [change] }));
+    locked(&app.app.rooms).push(Arc::new(work));
+    app.phones.store.remember("C:/shop", "Uses npm", None).unwrap();
+    app.phones.store.remember("C:/shop", "Runs on Node", None).unwrap();
+    let (_, detail) = app.call(Some(&key), "/rooms/w", None).unwrap();
+    assert_eq!((&detail["taskList"][0]["details"], &detail["taskList"][0]["tokens"]), (&json!("Read it all"), &json!(100)));
+    let about = &detail["overview"];
+    assert_eq!((&about["changes"][0]["id"], &about["changes"][0]["added"], &about["usage"]["fresh"]), (&json!("d1"), &json!(1), &json!(100)));
+    assert_eq!(about["memory"], json!([{ "title": "Project memory", "items": ["Runs on Node", "Uses npm"] }]));
+    // The lines come only when the change is opened.
+    assert!(!detail.to_string().contains("secret"));
+    let (status, whole) = app.call(Some(&key), "/rooms/w/changes/d1", None).unwrap();
+    assert_eq!((status, whole["diff"].as_str().unwrap()), (200, "@@ -1,1 +1,1 @@\n-a\n+secret\n"));
+    assert_eq!(app.call(Some(&key), "/rooms/w/changes/gone", None).unwrap().0, 404);
+    assert_eq!(app.call(None, "/rooms/w/changes/d1", None).unwrap().0, 401);
+}
+
+#[test]
+fn asks_about_plans_beside_the_answer_and_not_every_time() {
+    let (app, key) = Setup::paired();
+    let (line, _open) = app.line(&key, "/events");
+    let mut text = String::new();
+    read(&line, &mut text, ": connected");
+    *locked(&app.app.limits) = vec![PlanLimit { agent: ProviderId::Claude, name: "Week".into(), percent: 84, resets: Some(Num(9.0)), reset_text: None }];
+    let look = || app.call(Some(&key), "/limits", None).unwrap().1;
+    let first = look();
+    assert_eq!((&first["limits"], &first["checking"]), (&json!([]), &json!(true)));
+    read(&line, &mut text, "event: limits");
+    let second = look();
+    assert_eq!((&second["limits"], &second["checking"]), (&json!([{ "agent": "claude", "name": "Week", "percent": 84, "resets": 9 }]), &json!(false)));
+    assert!(second["clock"].as_f64().unwrap() > 1.0);
+    assert_eq!(app.calls(1), ["limits"]);
+    // An old answer still shows while the programs are asked again.
+    locked(&app.phones.state).limits.as_mut().unwrap().0 -= LIMITS_LAST + 1.0;
+    let third = look();
+    assert_eq!((&third["limits"][0]["percent"], &third["checking"]), (&json!(84), &json!(true)));
+    assert_eq!(app.calls(1), ["limits"]);
 }
 
 #[test]

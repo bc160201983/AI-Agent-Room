@@ -198,6 +198,10 @@ impl RoomWindow {
     }
 
     fn room_name(&self, id: &str) -> String {
+        // Sorting issues and writing replies belongs to a project, not to a room.
+        if let Some(repo) = id.strip_prefix(agent_room_engine::github::PLACE) {
+            return format!("GitHub, {}", agent_room_engine::github::short(repo));
+        }
         if let Some(room) = self.rooms.iter().find(|r| r.id == id) {
             return room.name.clone();
         }

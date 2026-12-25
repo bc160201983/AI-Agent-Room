@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -8,11 +9,18 @@ import '../models.dart';
 import '../state.dart';
 import '../ui.dart';
 import '../widgets.dart';
+import 'board.dart';
 import 'dock.dart';
+import 'github_room.dart';
 import 'message.dart';
-import 'tasks.dart';
+import 'overview.dart';
+import 'side.dart';
 
-// One room on one PC: the conversation, a workstream's tasks, and the bar where you answer and write.
+// The parts of a room, side by side under its name.
+enum Section { chat, aside, board, overview }
+
+// One room on one PC: the conversation, the side chat, a workstream's board, what the room did so far, and the bar where
+// you answer and write.
 class RoomScreen extends StatefulWidget {
   const RoomScreen({super.key, required this.app, required this.pc, required this.roomId, required this.name});
   final AppState app;
@@ -23,20 +31,27 @@ class RoomScreen extends StatefulWidget {
   State<RoomScreen> createState() => _RoomScreenState();
 }
 
-class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateMixin {
-  RoomDetail? _room;
+class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
+  // Pages over this one, such as an open task, follow it too.
+  final _latest = ValueNotifier<RoomDetail?>(null);
+  RoomDetail? get _room => _latest.value;
   // The messages on screen. They hold still while you read further up.
   List<Message> _shown = const [];
   String? _error;
   final Map<String, String> _live = {};
   late final _text = TextEditingController(text: widget.app.drafts[_key]);
   final _scroll = ScrollController();
-  late final _tabs = TabController(length: 2, vsync: this);
+  // What you write in the side chat stays apart from a message to the room.
+  late final _question = TextEditingController(text: widget.app.drafts['$_key/side']);
+  List<Section> _sections = const [Section.chat];
+  late TabController _tabs = _controller(0);
   StreamSubscription<RemoteEvent>? _events;
   Timer? _reload;
   late OneAtATime _loading = OneAtATime(_fetch);
   bool _sending = false;
+  bool _askingAside = false;
   bool _stoppedHere = false;
+  bool _deleting = false;
   bool _away = false;
   late Link _link = widget.pc.link;
 
@@ -58,14 +73,42 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
     widget.app.left(_pc, widget.roomId);
     widget.app.removeListener(_changed);
     if (widget.app.pcs.contains(_pc)) {
-      _text.text.trim().isEmpty ? widget.app.drafts.remove(_key) : widget.app.drafts[_key] = _text.text;
+      for (final (key, field) in [(_key, _text), ('$_key/side', _question)]) {
+        field.text.trim().isEmpty ? widget.app.drafts.remove(key) : widget.app.drafts[key] = field.text;
+      }
     }
     _events?.cancel();
     _reload?.cancel();
     _text.dispose();
+    _question.dispose();
     _scroll.dispose();
     _tabs.dispose();
+    _latest.dispose();
     super.dispose();
+  }
+
+  TabController _controller(int at) => TabController(length: _sections.length, initialIndex: at, vsync: this)..addListener(() => setState(() {}));
+
+  // An older PC app sends fewer parts, and only an orchestrator has a board.
+  void _setSections(RoomDetail room) {
+    final next = [Section.chat, if (room.side != null) Section.aside, if (room.orchestrated) Section.board, if (room.overview != null) Section.overview];
+    if (listEquals(next, _sections)) return;
+    final at = next.indexOf(_sections[_tabs.index]);
+    final old = _tabs;
+    _sections = next;
+    _tabs = _controller(at < 0 ? 0 : at);
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  // Words for the room, after what is already in the message box.
+  void _write(String words) {
+    final typed = _text.text.trimRight();
+    final all = typed.isEmpty ? words : '$typed\n\n$words';
+    _text.value = TextEditingValue(
+      text: all,
+      selection: TextSelection.collapsed(offset: all.length),
+    );
+    _tabs.animateTo(0);
   }
 
   void _changed() {
@@ -120,7 +163,8 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
       final room = await remote.room(widget.roomId);
       if (!mounted || !identical(loading, _loading)) return;
       setState(() {
-        _room = room;
+        _setSections(room);
+        _latest.value = room;
         if (!_away) _shown = room.messages;
         _error = null;
         if (!room.busy) {
@@ -171,6 +215,22 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
     }
   }
 
+  // Asks beside the work. The answer comes with the room.
+  Future<void> _askAside(String text) async {
+    final remote = _pc.remote;
+    if (text.trim().isEmpty || remote == null) return;
+    setState(() => _askingAside = true);
+    try {
+      await remote.aside(widget.roomId, text.trim());
+      if (_question.text.trim() == text.trim()) _question.clear();
+      await _load();
+    } catch (err) {
+      if (mounted) showProblem(context, err);
+    } finally {
+      if (mounted) setState(() => _askingAside = false);
+    }
+  }
+
   Future<void> _act(Future<void> Function(Remote remote) work) async {
     final remote = _pc.remote;
     if (remote == null) return;
@@ -179,6 +239,33 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
       await _load();
     } catch (err) {
       if (mounted) showProblem(context, err);
+    }
+  }
+
+  Future<void> _delete() async {
+    final room = _room;
+    if (room == null) return;
+    final choice = await askDelete(context, room: room.name, pc: _pc.name, workstream: room.workstream, busy: room.busy);
+    final remote = _pc.remote;
+    if (choice == null || remote == null || !mounted) return;
+    setState(() => _deleting = true);
+    try {
+      await remote.delete(widget.roomId, archive: choice == Away.archive);
+      unawaited(_pc.refreshRooms());
+      if (!mounted) return;
+      _text.clear();
+      _question.clear();
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(choice == Away.archive ? '${room.name} is in the archive on ${_pc.name}.' : '${room.name} is deleted.')));
+      // A task may have been opened over this page while the PC was busy.
+      final page = ModalRoute.of(context);
+      Navigator.of(context)
+        ..popUntil((route) => route == page)
+        ..pop();
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _deleting = false);
+      showProblem(context, err);
     }
   }
 
@@ -209,7 +296,8 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
         : canContinue
         ? 'stopped'
         : null;
-    final workstream = room?.workstream ?? false;
+    final section = _sections[_tabs.index];
+    final aside = section == Section.aside;
     final chat = _Chat(
       room: room,
       error: _error,
@@ -244,34 +332,62 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
             ),
           ],
         ),
-        actions: const [SizedBox(width: 12)],
+        actions: [
+          if (room?.canDelete ?? false)
+            IconButton(
+              tooltip: room!.workstream ? 'Delete workstream' : 'Delete room',
+              icon: const Icon(Icons.delete_outline_rounded, color: soft),
+              onPressed: _deleting || _pc.link != Link.connected ? null : _delete,
+            ),
+          SizedBox(width: room?.canDelete ?? false ? 6 : 12),
+        ],
         // Lying on its side with the keyboard open, the phone has no height left for the tabs.
-        bottom: workstream && MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom > 340
-            ? _Tabs(controller: _tabs, done: room!.tasksDone ?? 0, total: room.tasksTotal ?? 0)
+        bottom: _sections.length > 1 && MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom > 340
+            ? _Tabs(controller: _tabs, sections: _sections, done: room?.tasksDone ?? 0, total: room?.tasksTotal ?? 0)
             : null,
       ),
       body: LayoutBuilder(
         builder: (context, box) => Column(
           children: [
             Expanded(
-              child: workstream
-                  ? TabBarView(
+              child: room == null || _sections.length == 1
+                  ? chat
+                  : TabBarView(
                       controller: _tabs,
+                      // The board has its own columns to swipe through.
+                      physics: section == Section.board ? const NeverScrollableScrollPhysics() : null,
                       children: [
-                        chat,
-                        TasksView(room: room!, onRefresh: _load),
+                        for (final part in _sections)
+                          switch (part) {
+                            Section.chat => chat,
+                            Section.aside => SideView(chat: room.side!, orchestrated: room.orchestrated, onAsk: _askAside),
+                            Section.board => BoardView(room: room, latest: _latest, onRefresh: _load),
+                            Section.overview => OverviewView(
+                              room: room,
+                              overview: room.overview!,
+                              onRefresh: _load,
+                              load: (change) async => await _pc.remote?.change(widget.roomId, change.id) ?? (throw ApiError('This PC is no longer connected.')),
+                              github: room.github == null
+                                  ? null
+                                  : RoomGitHub(key: ValueKey(room.github), pc: _pc, room: room, repo: room.github!, onWords: _write),
+                            ),
+                          },
                       ],
-                    )
-                  : chat,
+                    ),
             ),
             Dock(
               room: room,
               offline: _pc.state == Link.offline ? _pc.name : null,
               approvals: approvals,
               canContinue: canContinue,
-              text: _text,
-              sending: _sending,
-              onSend: _send,
+              text: aside ? _question : _text,
+              sending: aside ? _askingAside || (room?.side?.answering ?? false) : _sending,
+              hint: !aside
+                  ? null
+                  : room!.orchestrated
+                  ? 'Ask the orchestrator'
+                  : 'Ask on the side',
+              onSend: aside ? () => _askAside(_question.text) : _send,
               onStop: _stop,
               onContinue: () => _act((remote) => remote.carryOn(widget.roomId)),
               onAnswer: (request, ok) async {
@@ -287,10 +403,10 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
   }
 }
 
-// Chat and tasks, side by side under the room's name.
 class _Tabs extends StatelessWidget implements PreferredSizeWidget {
-  const _Tabs({required this.controller, required this.done, required this.total});
+  const _Tabs({required this.controller, required this.sections, required this.done, required this.total});
   final TabController controller;
+  final List<Section> sections;
   final int done;
   final int total;
   @override
@@ -304,6 +420,7 @@ class _Tabs extends StatelessWidget implements PreferredSizeWidget {
     child: TabBar(
       controller: controller,
       dividerColor: Colors.transparent,
+      labelPadding: const EdgeInsets.symmetric(horizontal: 6),
       indicatorSize: TabBarIndicatorSize.tab,
       indicator: BoxDecoration(color: const Color(0xFF33333A), borderRadius: BorderRadius.circular(11)),
       splashBorderRadius: BorderRadius.circular(11),
@@ -312,10 +429,18 @@ class _Tabs extends StatelessWidget implements PreferredSizeWidget {
       labelStyle: const TextStyle(fontFamily: 'Inter', fontSize: 14.5, fontWeight: FontWeight.w600, letterSpacing: -0.1),
       unselectedLabelStyle: const TextStyle(fontFamily: 'Inter', fontSize: 14.5, fontWeight: FontWeight.w500, letterSpacing: -0.1),
       tabs: [
-        for (final text in ['Chat', total > 0 ? 'Tasks, $done of $total done' : 'Tasks'])
+        for (final section in sections)
           // Large text shrinks to its tab, so the count is never cut.
           Tab(
-            child: FittedBox(fit: BoxFit.scaleDown, child: Text(text)),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(switch (section) {
+                Section.chat => 'Chat',
+                Section.aside => 'Side chat',
+                Section.board => total > 0 ? 'Board $done/$total' : 'Board',
+                Section.overview => 'Overview',
+              }),
+            ),
           ),
       ],
     ),
@@ -374,7 +499,7 @@ class _ChatState extends State<_Chat> with AutomaticKeepAliveClientMixin {
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(32),
           child: Text(
-            room.workstream ? 'Say what you want built. The orchestrator splits it into tasks.' : 'No messages yet. Write the first one below.',
+            room.orchestrated ? 'Say what you want built. The orchestrator splits it into tasks.' : 'No messages yet. Write the first one below.',
             textAlign: TextAlign.center,
             style: const TextStyle(color: muted, fontSize: 15.5, height: 1.5),
           ),

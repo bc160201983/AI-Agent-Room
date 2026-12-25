@@ -2,29 +2,19 @@ import 'dart:math' show pi;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../markdown.dart';
 import '../models.dart';
 import '../ui.dart';
 
-// A workstream's goal and its tasks: what is worked on or stuck first, then what is left, then what is done.
-class TasksView extends StatefulWidget {
-  const TasksView({super.key, required this.room, required this.onRefresh});
+// The board as one list: what is worked on or stuck first, then what is left, then what is done.
+class TasksView extends StatelessWidget {
+  const TasksView({super.key, required this.room, required this.onRefresh, required this.onOpen});
   final RoomDetail room;
   final Future<void> Function() onRefresh;
-  @override
-  State<TasksView> createState() => _TasksViewState();
-}
-
-class _TasksViewState extends State<TasksView> with AutomaticKeepAliveClientMixin {
-  bool _goalOpen = false;
-
-  @override
-  bool get wantKeepAlive => true;
+  final void Function(Task task) onOpen;
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
-    final room = widget.room;
-    final goal = room.goal?.trim() ?? '';
     const known = {'doing', 'blocked', 'todo', 'done'};
     final groups = [
       (
@@ -60,31 +50,14 @@ class _TasksViewState extends State<TasksView> with AutomaticKeepAliveClientMixi
     return RefreshIndicator(
       color: ink,
       backgroundColor: paper,
-      onRefresh: widget.onRefresh,
+      onRefresh: onRefresh,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(side, 14, side, 24),
         children: [
-          if (goal.isNotEmpty)
-            GestureDetector(
-              onTap: () => setState(() => _goalOpen = !_goalOpen),
-              child: Text(
-                goal,
-                maxLines: _goalOpen ? null : 4,
-                overflow: _goalOpen ? null : TextOverflow.ellipsis,
-                style: const TextStyle(color: textColor, fontSize: 18, height: 1.42, letterSpacing: -0.3, fontWeight: FontWeight.w500),
-              ),
-            ),
-          if (room.tasks.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 18),
-              child: TaskBar(done: done, total: room.tasks.length, height: 7),
-            ),
+          if (room.tasks.isNotEmpty) TaskBar(done: done, total: room.tasks.length, height: 7),
           if (room.tasks.isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(top: 16),
-              child: Text('No tasks yet. The orchestrator adds them as it plans.', style: TextStyle(color: muted, fontSize: 15.5, height: 1.5)),
-            ),
+            const Text('No tasks yet. The orchestrator adds them as it plans.', style: TextStyle(color: muted, fontSize: 15.5, height: 1.5)),
           for (final (title, tasks) in groups)
             if (tasks.isNotEmpty) ...[
               Padding(
@@ -97,7 +70,7 @@ class _TasksViewState extends State<TasksView> with AutomaticKeepAliveClientMixi
                   ),
                 ),
               ),
-              for (final task in tasks) _TaskRow(key: ValueKey(task.number), task: task),
+              for (final task in tasks) _TaskRow(key: ValueKey(task.number), task: task, onTap: () => onOpen(task)),
             ],
         ],
       ),
@@ -105,18 +78,12 @@ class _TasksViewState extends State<TasksView> with AutomaticKeepAliveClientMixi
   }
 }
 
-class _TaskRow extends StatefulWidget {
-  const _TaskRow({super.key, required this.task});
+class _TaskRow extends StatelessWidget {
+  const _TaskRow({super.key, required this.task, required this.onTap});
   final Task task;
-  @override
-  State<_TaskRow> createState() => _TaskRowState();
-}
-
-class _TaskRowState extends State<_TaskRow> {
-  bool _open = false;
+  final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
-    final task = widget.task;
     final done = task.status == 'done';
     final result = task.result?.trim() ?? '';
     final label = switch (task.status) {
@@ -127,7 +94,7 @@ class _TaskRowState extends State<_TaskRow> {
     };
     return InkWell(
       borderRadius: BorderRadius.circular(12),
-      onTap: result.isEmpty ? null : () => setState(() => _open = !_open),
+      onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 10),
         child: Row(
@@ -137,7 +104,7 @@ class _TaskRowState extends State<_TaskRow> {
               padding: const EdgeInsets.only(top: 2),
               child: Semantics(
                 label: label,
-                child: CustomPaint(size: const Size.square(19), painter: _TaskMark(task.status)),
+                child: CustomPaint(size: const Size.square(19), painter: TaskMark(task.status)),
               ),
             ),
             const SizedBox(width: 14),
@@ -151,9 +118,9 @@ class _TaskRowState extends State<_TaskRow> {
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
                       child: Text(
-                        result,
-                        maxLines: _open ? null : 2,
-                        overflow: _open ? null : TextOverflow.ellipsis,
+                        plainText(result),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(color: task.status == 'blocked' ? askColor : muted, fontSize: 14, height: 1.45),
                       ),
                     ),
@@ -187,8 +154,8 @@ class _TaskRowState extends State<_TaskRow> {
 }
 
 // An empty circle to do, half full while worked on, an amber alert when stuck, and a check when done.
-class _TaskMark extends CustomPainter {
-  const _TaskMark(this.status);
+class TaskMark extends CustomPainter {
+  const TaskMark(this.status);
   final String status;
   @override
   void paint(Canvas canvas, Size size) {
@@ -216,5 +183,5 @@ class _TaskMark extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_TaskMark old) => old.status != status;
+  bool shouldRepaint(TaskMark old) => old.status != status;
 }

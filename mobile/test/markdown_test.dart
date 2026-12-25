@@ -72,6 +72,17 @@ void main() {
     expect(watch.elapsedMilliseconds, lessThan(2500));
   });
 
+  test('gives the words alone for a card', () {
+    expect(
+      plainText('### Source note\n- [play-01.log](file:///F:/a/play-01.log) was **overwritten** by `run 2`.\n- Next'),
+      'play-01.log was overwritten by run 2.\nNext',
+    );
+    expect(plainText('# Only a heading'), 'Only a heading');
+    expect(plainText('```sh\nnpm test\n```'), '```sh\nnpm test\n```');
+    expect(plainText('| A | B |\n|---|---|\n| 1 | 2 |\n\n> Said **so**'), 'Said so');
+    expect(plainText('Deleted src/legacy.ts. Nothing imported it.'), 'Deleted src/legacy.ts. Nothing imported it.');
+  });
+
   testWidgets('shows no signs, and copies code and links', (tester) async {
     final copied = <String>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {

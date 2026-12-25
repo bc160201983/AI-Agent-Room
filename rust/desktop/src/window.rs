@@ -6,6 +6,7 @@ use crate::composer::{Draft, Writing};
 use crate::console::Fields;
 use crate::editor::OpenFile;
 use crate::find::Find;
+use crate::github::{Follow, GitHub, Sure};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, logo};
 use crate::inspector::Panel;
@@ -59,6 +60,12 @@ pub enum Dialog {
     File(OpenFile),
     /// Asks before a room is archived while its agents work.
     PutAway,
+    /// Asks before the room with this ID is deleted.
+    Delete(String),
+    /// Chooses a project on GitHub for the app.
+    Follow(Follow),
+    /// Asks before something on GitHub that others see.
+    Sure(Sure),
 }
 
 /// Where the keys go while something covers the window. Tab stays inside each of them.
@@ -111,6 +118,8 @@ pub struct RoomWindow {
     pub pcs: Option<Arc<Pcs>>,
     pub others: Vec<Pc>,
     pub remote: Option<Remote>,
+    /// The user's projects on GitHub, and the page that is open instead of a room.
+    pub github: GitHub,
     pub alerts: Alerts,
     pub alert_saves: Arc<Mutex<()>>,
     /// The icon near the clock, which keeps the app running while its window is closed.
@@ -202,6 +211,7 @@ impl RoomWindow {
             pcs: None,
             others: vec![],
             remote: None,
+            github: GitHub::default(),
             alerts: Alerts::default(),
             alert_saves: Arc::default(),
             tray: None,
@@ -292,6 +302,10 @@ impl RoomWindow {
         self.look_for_agents(window, cx);
         self.read_usage(window, cx);
         self.follow_news(opened.heard, window, cx);
+        if let Some(Ok(hub)) = self.engine.as_ref().map(|engine| engine.hub()) {
+            hub.watch();
+        }
+        self.read_github(window, cx);
     }
 
     /// Finds out which agents can work now. The first look takes a moment, because it asks each program.
@@ -381,7 +395,7 @@ impl RoomWindow {
     }
 
     /// What has the keys when nothing in it does: the layer on top, or the window itself.
-    fn top(&self) -> &FocusHandle {
+    pub fn top(&self) -> &FocusHandle {
         if self.leaving {
             &self.layers.leaving
         } else if self.dialog.is_some() {
@@ -407,6 +421,7 @@ impl RoomWindow {
         self.put_away_draft(cx);
         self.put_away_remote(cx);
         self.close_remote();
+        self.leave_project(window, cx);
         self.open = at;
         self.find = None;
         self.selection = None;
@@ -424,8 +439,14 @@ impl RoomWindow {
         self.listed = room.messages.iter().map(|m| m.id.clone()).collect();
         cx.observe(&self.scroller, |_, _, cx| cx.notify()).detach();
         self.take_out_draft(window, cx);
+        self.look_for_repo(window, cx);
         self.focus_prompt(window, cx);
         cx.notify();
+    }
+
+    /// A room of this PC is on the screen, not one of another PC and not a project's page.
+    pub fn room_shows(&self) -> bool {
+        self.remote.is_none() && self.github.open.is_none()
     }
 
     /// Another conversation shows from now on.
@@ -450,6 +471,17 @@ impl RoomWindow {
         self.show(0, window, cx);
     }
 
+    /// A phone had a room made. What is open here stays open.
+    pub fn room_made(&mut self, room: Arc<Room>, cx: &mut Context<Self>) {
+        if self.place(&room.id).is_some() {
+            return;
+        }
+        self.tell(format!("A phone started {}.", room.name), cx);
+        self.rooms.insert(0, room);
+        self.open += 1;
+        cx.notify();
+    }
+
     pub fn new_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let room = self.room();
         let (folder, locked) = (room.workspace_path.clone(), room.read_only_workspace);
@@ -469,11 +501,15 @@ impl RoomWindow {
     /// Opens or closes a part when it is clicked.
     pub fn flip(&self, key: String, cx: &Context<Self>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, _, _, cx| {
-            if !this.flipped.remove(&key) {
-                this.flipped.insert(key.clone());
-            }
+            this.turn(key.clone());
             cx.notify();
         })
+    }
+
+    pub fn turn(&mut self, key: String) {
+        if !self.flipped.remove(&key) {
+            self.flipped.insert(key);
+        }
     }
 
     /// Tells something in the bar over the conversation, where it stays.
@@ -564,7 +600,7 @@ impl RoomWindow {
             self.renamed(false, window, cx);
         } else if self.find.as_ref().is_some_and(|find| find.is_focused(window, cx) || !self.live.busy(&room)) {
             self.close_find(window, cx);
-        } else if self.live.busy(&room) && self.focus.is_focused(window) {
+        } else if self.live.busy(&room) && self.focus.is_focused(window) && self.github.open.is_none() {
             self.stop(&room, window, cx);
         } else {
             return cx.propagate();
@@ -656,6 +692,9 @@ impl RoomWindow {
             Dialog::Archive(archive) => self.render_archive(archive, window, cx),
             Dialog::File(file) => self.render_file(file, window, cx),
             Dialog::PutAway => self.put_away_question(cx),
+            Dialog::Delete(room) => self.delete_question(room, cx)?,
+            Dialog::Follow(follow) => self.render_follow(follow, window, cx),
+            Dialog::Sure(sure) => self.render_sure(sure, cx),
         };
         let top = matches!(dialog, Dialog::Palette(_));
         // A click beside the card closes it. A file with changes asks first.
@@ -802,15 +841,15 @@ impl Render for RoomWindow {
             .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| if this.free() { this.open_dialog(Dialog::Shortcuts, window, cx) }))
             .on_action(cx.listener(|this, _: &NewStream, window, cx| if this.free() { this.new_stream(window, cx) }))
             .on_action(cx.listener(|this, _: &FindInChat, window, cx| if this.free() { this.open_find(window, cx) }))
-            .on_action(cx.listener(|this, _: &QuoteSelection, window, cx| if this.free() && this.remote.is_none() { this.quote_selection(window, cx) }))
-            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| if this.free() && this.remote.is_none() { this.toggle_inspector(cx) }))
+            .on_action(cx.listener(|this, _: &QuoteSelection, window, cx| if this.free() && this.room_shows() { this.quote_selection(window, cx) }))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| if this.free() && this.room_shows() { this.toggle_inspector(cx) }))
             .on_action(cx.listener(|this, _: &PreviousRoom, window, cx| if this.free() { this.step(false, window, cx) }))
             .on_action(cx.listener(|this, _: &NextRoom, window, cx| if this.free() { this.step(true, window, cx) }))
             .on_action(cx.listener(|this, _: &SaveFile, window, cx| this.save_open_file(window, cx)))
             .on_action(cx.listener(|this, _: &ClosePicture, window, cx| this.escape(window, cx)));
         let room = self.room();
-        let away = self.remote.is_some();
-        let main = if away { self.render_remote(window, cx) } else { self.render_room(&room, window, cx) };
+        let away = !self.room_shows();
+        let main = if self.github.open.is_some() { self.render_github(window, cx) } else if away { self.render_remote(window, cx) } else { self.render_room(&room, window, cx) };
         shell
             .when(self.sidebar, |this| this.child(self.render_sidebar(&room, cx)))
             .child(main)
@@ -836,7 +875,7 @@ pub fn backdrop(id: &'static str, keys: &FocusHandle) -> impl IntoElement + Pare
 }
 
 /// A card that asks something. Its buttons are added below the words.
-pub fn question(title: &'static str, words: String) -> Div {
+pub fn question(title: impl Into<SharedString>, words: String) -> Div {
     div()
         .w(px(440.))
         .p(px(22.))
@@ -845,7 +884,7 @@ pub fn question(title: &'static str, words: String) -> Div {
         .rounded(px(14.))
         .bg(c(CARD))
         .shadow_lg()
-        .child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title))
+        .child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title.into()))
         .child(div().mt(px(8.)).text_size(px(14.)).line_height(px(21.)).text_color(c(MUTED)).child(words))
 }
 

@@ -3,8 +3,11 @@ import 'dart:async';
 import 'package:agent_room_remote/api.dart';
 import 'package:agent_room_remote/main.dart';
 import 'package:agent_room_remote/models.dart';
+import 'package:agent_room_remote/screens/board.dart';
+import 'package:agent_room_remote/screens/change.dart';
 import 'package:agent_room_remote/screens/dock.dart';
 import 'package:agent_room_remote/screens/home.dart';
+import 'package:agent_room_remote/screens/overview.dart';
 import 'package:agent_room_remote/screens/pair.dart';
 import 'package:agent_room_remote/screens/pc.dart';
 import 'package:agent_room_remote/screens/room.dart';
@@ -17,6 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes.dart';
+import 'fakes_more.dart';
 
 Widget wrap(Widget child) => MaterialApp(theme: appTheme(), home: child);
 
@@ -127,7 +131,7 @@ void main() {
     expect(find.text('This room no longer exists.'), findsOneWidget);
     await tester.pageBack();
     await settle(tester);
-    await tester.ensureVisible(find.text('Checkout cleanup'));
+    await tester.drag(find.byType(ListView).first, const Offset(0, 2000));
     await settle(tester);
 
     await tester.tap(find.text('Checkout cleanup'));
@@ -137,7 +141,13 @@ void main() {
     expect(app.watching(app.pcs.first, 'checkout'), isTrue);
     expect(app.watching(app.pcs[1], 'checkout'), isFalse);
 
-    await tester.tap(find.text('Tasks, 2 of 5 done'));
+    // A PC app from before the side chat came to the phone sends only the tasks.
+    expect(find.text('Side chat'), findsNothing);
+    expect(find.text('Overview'), findsNothing);
+    await tester.tap(find.text('Board 2/5'));
+    await settle(tester);
+    expect(find.text('Show prices in the shop\'s currency'), findsOneWidget);
+    await tester.tap(find.byTooltip('Show a list'));
     await settle(tester);
     expect(find.text('In progress'), findsOneWidget);
     expect(find.text('Update the checkout notes'), findsOneWidget);
@@ -379,8 +389,277 @@ void main() {
         'checkout': {...checkoutDetail(asking: false), 'busy': false, 'work': <Object>[], 'plans': <Object>[], 'canContinue': true},
       };
       await fits(checkout());
+
+      // Everything a newer PC app sends.
+      remote
+        ..details = {
+          'checkout': fullDetail(),
+          'empty': {
+            ...cartReview,
+            'side': {'agent': 'gemini', 'messages': <Object>[]},
+            'overview': <String, Object>{},
+          },
+        }
+        ..changes = {
+          'd2': {...changes[1], 'diff': cartDiff, 'more': true},
+        }
+        ..plans = plans;
+      for (final part in ['Side chat', 'Board 2/8', 'Overview']) {
+        // Lying on its side with the keyboard open, a phone has no tabs.
+        if (size.height - keyboard > 340) await fits(checkout(), tap: find.text(part));
+      }
+      if (size.height - keyboard > 340) {
+        await fits(
+          RoomScreen(app: app, pc: studio, roomId: 'empty', name: 'Cart review'),
+          tap: find.text('Side chat'),
+        );
+      }
+      final cart = Change.fromJson(changes[1]);
+      await fits(ChangeScreen(change: cart, load: (change) => remote.change('checkout', change.id)));
+      await fits(PcPage(app: app, pc: studio));
+      final task = RoomDetail.fromJson(fullDetail()).tasks.first;
+      await fits(Scaffold(body: TaskSheet(task: task)));
     });
   }
+
+  // The app with everything a newer PC app sends, with the checkout room open.
+  Future<(AppState, FakeRemote)> openFull(WidgetTester tester, {Map<String, dynamic> more = const {}}) async {
+    final app = await open(tester);
+    final studio = app.pcs.first..approvals.clear();
+    final remote = studio.remote! as FakeRemote
+      ..details = {
+        'checkout': {...fullDetail(), ...more},
+      };
+    remote.line = StreamController<RemoteEvent>.broadcast();
+    studio.reconnectNow();
+    remote.line!.add(RemoteEvent('connected', const {}));
+    await settle(tester);
+    await tester.tap(find.byType(WorkingCard).first);
+    await settle(tester);
+    return (app, remote);
+  }
+
+  Finder within(Type page, Finder what) => find.descendant(of: find.byType(page), matching: what);
+
+  // The PC says that something changed in the room.
+  Future<void> changed(WidgetTester tester, FakeRemote remote) async {
+    remote.line!.add(RemoteEvent('room', const {'roomId': 'checkout', 'reason': 'side_ended'}));
+    await tester.pump(const Duration(seconds: 1));
+    await settle(tester);
+  }
+
+  testWidgets('the side chat asks beside the work and shows what was passed on', (tester) async {
+    final (_, remote) = await openFull(tester);
+    await tester.enterText(find.byType(TextField), 'For the room');
+    await tester.tap(find.text('Side chat'));
+    await settle(tester);
+    expect(find.text('Passed to the orchestrator'), findsOneWidget);
+    // What was written for the room stays with the room.
+    TextField field() => tester.widget<TextField>(find.byType(TextField));
+    expect((field().controller!.text, field().decoration!.hintText), ('', 'Ask the orchestrator'));
+
+    await tester.enterText(find.byType(TextField), 'How long will it take?');
+    await tester.pump();
+    remote.details = {
+      'checkout': fullDetail(side: {...sideChat, 'answering': true}),
+    };
+    await tester.tap(find.byTooltip('Send'));
+    await settle(tester);
+    expect(remote.asked, ['aside checkout How long will it take?']);
+    expect((field().controller!.text, find.text('Answering').evaluate().length), ('', 1));
+
+    // Another question waits for the answer. It isn't lost when the PC turns it down.
+    remote
+      ..asideFails = ApiError('Wait for the current answer first.', status: 409)
+      ..details = {'checkout': fullDetail()};
+    await changed(tester, remote);
+    expect(find.text('Answering'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'And the costs?');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await settle(tester);
+    expect(find.text('Wait for the current answer first.'), findsOneWidget);
+    expect(field().controller!.text, 'And the costs?');
+    await tester.tap(find.text('Chat'));
+    await settle(tester);
+    expect(field().controller!.text, 'For the room');
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('an empty side chat offers questions', (tester) async {
+    final (_, remote) = await openFull(
+      tester,
+      more: {
+        'side': {'agent': 'claude', 'answering': false, 'messages': <Object>[]},
+      },
+    );
+    await tester.tap(find.text('Side chat'));
+    await settle(tester);
+    remote.asideFails = ApiError('Wait for the current answer first.', status: 409);
+    await tester.tap(find.text('What is left to do?'));
+    await settle(tester);
+    expect(remote.asked, ['aside checkout What is left to do?']);
+    expect(find.text('Wait for the current answer first.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('the board has a column for each state, and an open task follows the work', (tester) async {
+    final (_, remote) = await openFull(tester);
+    await tester.tap(find.text('Board 2/8'));
+    await settle(tester);
+    // It opens where the work is, with what each agent does on its task.
+    expect(find.text('Preparing edit src/format.ts'), findsOneWidget);
+    await tester.tap(find.text('To do'));
+    await settle(tester);
+    expect(find.text('Waits for task 3 and 4'), findsOneWidget);
+    await tester.tap(find.text('Blocked'));
+    await settle(tester);
+    expect(find.text('Try a real payment'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await settle(tester);
+    await tester.tap(find.text('Add up prices in the cart'));
+    await settle(tester);
+    expect(within(TaskSheet, find.text('Approved by ChatGPT')), findsOneWidget);
+    expect(within(TaskSheet, find.text('8m 42s')), findsOneWidget);
+    expect(within(TaskSheet, find.text('184K')), findsOneWidget);
+    expect(within(TaskSheet, find.text('npm test passed, 48 tests')), findsOneWidget);
+
+    // The orchestrator sends the task back while it is open.
+    final again = [
+      {...fullTasks.first, 'status': 'doing', 'gate': 'ChatGPT asked for changes', 'gateFailed': true, 'review': 'Round only once.'},
+      ...fullTasks.skip(1),
+    ];
+    remote.details = {
+      'checkout': {...fullDetail(), 'taskList': again},
+    };
+    await changed(tester, remote);
+    expect(within(TaskSheet, find.text('ChatGPT asked for changes')), findsOneWidget);
+    expect(within(TaskSheet, find.textContaining('Round only once.', findRichText: true)), findsWidgets);
+  });
+
+  testWidgets('the overview says who did what, and opens a changed file', (tester) async {
+    final (_, remote) = await openFull(tester);
+    remote.changes = {
+      // Approved on the PC since the list was made.
+      'd1': {...changes[0], 'state': 'applied', 'diff': cartDiff, 'more': true},
+    };
+    await tester.tap(find.text('Overview'));
+    await settle(tester);
+    expect(find.text('41m'), findsWidgets);
+    expect(find.text('Opus 5.6, extra high effort\nTasks with Sonnet 5.6'), findsOneWidget);
+    expect(find.text('GPT-5.7, high effort'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('format.ts'), 200, scrollable: within(OverviewView, find.byType(Scrollable)).first);
+    expect(find.text('1 waiting for your OK'), findsOneWidget);
+    await tester.tap(find.text('format.ts'));
+    await settle(tester);
+    expect(find.text('In the project'), findsOneWidget);
+    expect(find.text('  // One for each item'), findsOneWidget);
+    expect(find.text('The rest of this change is on the PC.'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    await tester.pageBack();
+    await settle(tester);
+    // A change that is gone says so.
+    remote.changes = {};
+    await tester.tap(find.text('format.ts'));
+    await settle(tester);
+    expect(find.text('This change is no longer in the room.'), findsOneWidget);
+  });
+
+  testWidgets('a room is deleted or archived after a question, and its page closes', (tester) async {
+    for (final (button, asked, said) in [
+      ('Delete', 'delete checkout', 'Checkout cleanup is deleted.'),
+      ('Archive instead', 'archive checkout', 'Checkout cleanup is in the archive on Studio PC.'),
+    ]) {
+      final (app, remote) = await openFull(tester);
+      await tester.enterText(find.byType(TextField), 'Not sent');
+      await tester.tap(find.byTooltip('Delete workstream'));
+      await settle(tester);
+      // Agents work there, so the question says what happens to them. Nothing goes to the PC before the answer.
+      expect(find.textContaining('Agents are working there'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await settle(tester);
+      expect(remote.asked, isEmpty);
+      expect(find.byType(RoomScreen), findsOneWidget);
+
+      // What the PC refuses leaves the room open.
+      remote.deleteFails = ApiError('The room could not be saved.', status: 500);
+      await tester.tap(find.byTooltip('Delete workstream'));
+      await settle(tester);
+      await tester.tap(find.text(button));
+      await settle(tester);
+      expect(find.text('The room could not be saved.'), findsOneWidget);
+      expect(find.byType(RoomScreen), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+      await settle(tester);
+
+      remote
+        ..deleteFails = null
+        ..asked.clear();
+      await tester.tap(find.byTooltip('Delete workstream'));
+      await settle(tester);
+      await tester.tap(find.text(button));
+      await settle(tester);
+      expect(remote.asked, [asked]);
+      expect(find.byType(RoomScreen), findsNothing);
+      expect(find.text(said), findsOneWidget);
+      expect(app.pcs.first.rooms.map((room) => room.id), isNot(contains('checkout')));
+      expect(app.drafts, isEmpty);
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('an older PC app has no button to delete a room', (tester) async {
+    await openFull(tester, more: {'canDelete': null});
+    expect(find.byTooltip('Delete workstream'), findsNothing);
+  });
+
+  testWidgets('the overview leaves out tokens the PC did not write down', (tester) async {
+    final about = {...fullDetail()['overview'] as Map<String, dynamic>};
+    about['usage'] = {'fresh': 0, 'cached': 0, 'output': 0, 'usd': 0, 'worth': 0};
+    about['members'] = [
+      {'agent': 'claude', 'role': 'Orchestrator', 'model': 'gpt-6.3-astra, high effort', 'tasks': 1, 'workedMs': 960000, 'tokens': 0},
+    ];
+    await openFull(tester, more: {'overview': about});
+    await tester.tap(find.text('Overview'));
+    await settle(tester);
+    expect(find.text('Files changed'), findsOneWidget);
+    expect(find.text('Tokens'), findsNothing);
+    expect(find.text('GPT-6.3 Astra, high effort'), findsOneWidget);
+    expect(find.text('1 task, 16m'), findsOneWidget);
+  });
+
+  testWidgets('a PC shows how much of its agents\' plans is used', (tester) async {
+    final app = await open(tester);
+    final office = app.pcs[1];
+    final remote = office.remote! as FakeRemote..plans = {'limits': <Object>[], 'checking': true};
+    await tester.pumpWidget(wrap(PcPage(app: app, pc: office)));
+    await settle(tester);
+    expect(find.text('Checking what is left'), findsOneWidget);
+    remote.plans = plans;
+    await office.askLimits();
+    await settle(tester);
+    expect(find.text('84% used'), findsOneWidget);
+    expect(find.text('Starts again Dec 28, 3pm (Asia/Karachi)'), findsOneWidget);
+    expect(find.textContaining('Starts again in 1h '), findsOneWidget);
+    expect(remote.asked, ['limits', 'limits']);
+
+    // An older PC app doesn't know this, and one that is off isn't asked.
+    await tester.pumpWidget(wrap(PcPage(app: app, pc: app.pcs.first)));
+    await settle(tester);
+    expect(find.text('Plan limits'), findsNothing);
+    await tester.pumpWidget(wrap(PcPage(app: app, pc: app.pcs.last)));
+    await settle(tester);
+    expect(asked(app.pcs.last), isEmpty);
+  });
+
+  testWidgets('a room with its orchestrator switched on has a board too', (tester) async {
+    await openFull(tester, more: {'workstream': false});
+    expect(find.text('Board 2/8'), findsOneWidget);
+    await tester.tap(find.text('Side chat'));
+    await settle(tester);
+    expect(tester.widget<TextField>(find.byType(TextField)).decoration!.hintText, 'Ask the orchestrator');
+  });
 
   test('reads a room from the PC', () {
     final room = RoomDetail.fromJson({
@@ -504,6 +783,14 @@ void main() {
     await tester.tap(find.text('Stop the work'));
     expect(stopped, 1);
     semantics.dispose();
+  });
+
+  test('writes models the way people know them', () {
+    expect(modelNames('claude-haiku-4-5-20251001'), 'Haiku 4.5');
+    expect(modelNames('claude-opus-5, high effort'), 'Opus 5, high effort');
+    expect(modelNames('gemini-3.6-flash-lite'), 'Gemini 3.6 Flash Lite');
+    expect(modelNames('gpt-5.7-codex'), 'GPT-5.7 Codex');
+    expect(modelNames('gpt-oss, Default model, llama3.2:8b'), 'gpt-oss, Default model, llama3.2:8b');
   });
 
   test('says how long something took', () {

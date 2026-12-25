@@ -203,6 +203,50 @@ Future<bool> confirm(BuildContext context, {required String title, required Stri
   return sure == true;
 }
 
+// What to do with a room.
+enum Away { archive, delete }
+
+Future<Away?> askDelete(BuildContext context, {required String room, required String pc, required bool workstream, required bool busy}) => showDialog<Away>(
+  context: context,
+  builder: (context) => Dialog(
+    backgroundColor: card,
+    insetPadding: const EdgeInsets.symmetric(horizontal: 26, vertical: 24),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(22, 22, 22, 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              workstream ? 'Delete this workstream?' : 'Delete this room?',
+              style: const TextStyle(color: textColor, fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: -0.4),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '${busy ? 'Agents are working there, and they are stopped first. ' : ''}$room is deleted for good on $pc, with its chat${workstream ? ', board' : ''} and history. '
+            'Project files stay. If you may need it again, archive it instead.',
+            style: const TextStyle(color: soft, fontSize: 15.5, height: 1.5),
+          ),
+          const SizedBox(height: 22),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: danger, foregroundColor: ink),
+            onPressed: () => Navigator.pop(context, Away.delete),
+            child: const Text('Delete'),
+          ),
+          const SizedBox(height: 8),
+          FilledButton(style: quietButton, onPressed: () => Navigator.pop(context, Away.archive), child: const Text('Archive instead')),
+          const SizedBox(height: 4),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        ],
+      ),
+    ),
+  ),
+);
+
 const _names = {'claude': 'Claude', 'chatgpt': 'ChatGPT', 'gemini': 'Gemini', 'ollama': 'Ollama', 'openrouter': 'OpenRouter'};
 String agentName(String? id) => _names[id] ?? (id == null || id.isEmpty ? 'Agent' : id);
 
@@ -241,6 +285,28 @@ String elapsed(Duration gap) {
   if (gap.inHours > 0) return '${gap.inHours}h ${gap.inMinutes % 60}m';
   return '${gap.inMinutes}m ${gap.inSeconds % 60}s';
 }
+
+// 950, 12.4K, 1.31M
+String short(int n) => n < 1000
+    ? '$n'
+    : n < 100000
+    ? '${(n / 1000).toStringAsFixed(1)}K'
+    : n < 1000000
+    ? '${(n / 1000).round()}K'
+    : '${(n / 1000000).toStringAsFixed(n < 10000000 ? 2 : 1)}M';
+
+// Models as people know them. The PC sends the names its agents' programs use.
+String modelNames(String text) => text
+    .replaceAllMapped(RegExp(r'\bclaude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?\b'), (m) => '${_capital(m[1]!)} ${m[2]}${m[3] == null ? '' : '.${m[3]}'}')
+    .replaceAllMapped(RegExp(r'\bgemini-([\d.]+)((?:-[a-z]+)*)\b'), (m) => 'Gemini ${m[1]}${m[2]!.split('-').map(_capital).join(' ')}')
+    .replaceAllMapped(RegExp(r'\bgpt-(\d[\d.]*)((?:-[a-z]+)*)\b'), (m) => 'GPT-${m[1]}${m[2]!.split('-').map(_capital).join(' ')}');
+
+String _capital(String word) => word.isEmpty ? word : word[0].toUpperCase() + word.substring(1);
+
+String money(double usd) => usd > 0 && usd < 0.01 ? 'under \$0.01' : '\$${usd.toStringAsFixed(2)}';
+
+// "3", "3 and 4", "3, 4 and 5"
+String listed(List<Object> all) => all.length < 2 ? all.join() : '${all.take(all.length - 1).join(', ')} and ${all.last}';
 
 String since(DateTime now, DateTime? time) {
   if (time == null) return '';

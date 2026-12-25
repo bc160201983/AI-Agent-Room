@@ -64,6 +64,25 @@ fn size(change: &DiffProposal, cx: &App) -> Div {
         .when(removed > 0, |this| this.child(div().text_color(c(BAD)).child(format!("−{removed}"))))
 }
 
+/// The coloured lines of a diff. Only the ones in view are drawn.
+pub fn diff_lines(id: String, lines: Rc<Vec<SharedString>>, height: f32, cx: &App) -> Div {
+    let longest = (0..lines.len()).max_by_key(|at| lines[*at].chars().count());
+    let shown = (lines.len() as f32 * LINE_HEIGHT).min(height);
+    div().py(px(9.)).bg(c(CANVAS)).font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).line_height(px(LINE_HEIGHT)).child(
+        uniform_list(SharedString::from(id), lines.len(), move |range, _, _| {
+            range
+                .map(|at| {
+                    let (edge, back, text) = line_colors(&lines[at]);
+                    div().h(px(LINE_HEIGHT)).min_w_full().pl(px(12.)).pr(px(14.)).border_l_2().border_color(edge).bg(back).text_color(c(text)).whitespace_nowrap().child(lines[at].clone())
+                })
+                .collect::<Vec<_>>()
+        })
+        .with_width_from_item(longest)
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .h(px(shown)),
+    )
+}
+
 impl RoomWindow {
     /// What can be done with a change: apply it, turn it down, compare it again, test it or take it back.
     fn change_buttons(&self, room: &Room, change: &DiffProposal, place: &str, cx: &Context<Self>) -> Vec<Stateful<Div>> {
@@ -107,24 +126,10 @@ impl RoomWindow {
         }
     }
 
-    /// A diff with a coloured edge on each added and removed line. Only the lines in view are drawn.
-    fn diff(&mut self, id: String, change: &DiffProposal, height: f32, cx: &App) -> impl IntoElement + use<> {
+    /// A diff with a coloured edge on each added and removed line.
+    fn diff(&mut self, id: String, change: &DiffProposal, height: f32, cx: &App) -> Div {
         let lines = self.diffs.entry(change.id.clone()).or_insert_with(|| Rc::new(readable_diff(change).split('\n').map(|line| SharedString::from(line.replace('\t', "    "))).collect())).clone();
-        let longest = (0..lines.len()).max_by_key(|at| lines[*at].chars().count());
-        let shown = (lines.len() as f32 * LINE_HEIGHT).min(height);
-        div().py(px(9.)).bg(c(CANVAS)).font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).line_height(px(LINE_HEIGHT)).child(
-            uniform_list(SharedString::from(id), lines.len(), move |range, _, _| {
-                range
-                    .map(|at| {
-                        let (edge, back, text) = line_colors(&lines[at]);
-                        div().h(px(LINE_HEIGHT)).min_w_full().pl(px(12.)).pr(px(14.)).border_l_2().border_color(edge).bg(back).text_color(c(text)).whitespace_nowrap().child(lines[at].clone())
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .with_width_from_item(longest)
-            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-            .h(px(shown)),
-        )
+        diff_lines(id, lines, height, cx)
     }
 
     /// `named` says which agent made the change, when the reply around it doesn't.

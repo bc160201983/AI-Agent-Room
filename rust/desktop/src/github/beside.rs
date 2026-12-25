@@ -1,0 +1,263 @@
+//! The GitHub part of a room: the issue it works on, its branch, and its pull request.
+
+use super::pulls::{counts, fits};
+use super::*;
+use crate::inspector::Panel;
+use crate::menu::plain;
+use crate::window::{heading, mono, small_button, tip};
+use agent_room_engine::github::Standing;
+use gpui_kit::component::input::Textarea;
+
+/// How many open issues the panel offers at once.
+const OFFERED: usize = 12;
+
+impl RoomWindow {
+    /// The project on GitHub that the open room belongs to.
+    pub fn repo_here(&self) -> Option<String> {
+        let (room, repo) = self.github.room.as_ref()?;
+        (self.rooms.get(self.open)?.id == *room).then(|| repo.clone())?
+    }
+
+    /// Finds out whether the open room's folder belongs to a project on GitHub. It asks Git on this computer only.
+    pub fn look_for_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let room = self.room();
+        let id = room.id.clone();
+        self.with_hub(window, cx, move |hub| Ok(hub.repo_of_room(&room)), move |this, repo, window, cx| {
+            let Ok(repo) = repo else { return };
+            if this.rooms.get(this.open).is_none_or(|room| room.id != id) {
+                return;
+            }
+            let none = repo.is_none();
+            this.github.room = Some((id, repo));
+            if this.panel == Some(Panel::GitHub) {
+                if none { this.set_panel(None, cx) } else { this.read_beside(window, cx) }
+            }
+            cx.notify();
+        });
+    }
+
+    /// Opens the GitHub panel of the open room.
+    pub fn open_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_panel(Some(Panel::GitHub), cx);
+        // The room may just have been opened, and then this is read once its project is known.
+        if self.repo_here().is_some() {
+            self.read_beside(window, cx);
+        }
+    }
+
+    /// Asks GitHub for the issue and the pull request of the open room as they are now.
+    pub(super) fn read_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.github.looking {
+            return;
+        }
+        self.github.looking = true;
+        let id = self.room().id.clone();
+        let of = id.clone();
+        self.with_hub(window, cx, move |hub| hub.beside(&id), move |this, answer, window, cx| {
+            this.github.looking = false;
+            match answer {
+                Ok(Some(beside)) => this.github.beside = Some((of.clone(), Ok(Rc::new(beside)))),
+                Ok(None) => this.github.beside = None,
+                Err(problem) => this.github.beside = Some((of.clone(), Err(problem.to_string()))),
+            }
+            // Another room was opened meanwhile.
+            if this.panel == Some(Panel::GitHub) && this.room().id != of && this.repo_here().is_some() {
+                this.read_beside(window, cx);
+            }
+            cx.notify();
+        });
+        self.start_clock(window, cx);
+        cx.notify();
+    }
+
+    pub fn github_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let id = self.room().id.clone();
+        let looking = || div().flex().items_center().gap(px(9.)).text_color(c(MUTED)).child(spinner(14.0, self.beat)).child("Looking on GitHub…");
+        let Some(repo) = self.repo_here() else {
+            return if self.github.room.as_ref().is_some_and(|(room, _)| *room == id) { aside("This room’s folder doesn’t belong to a project on GitHub.") } else { looking() };
+        };
+        let beside = match self.github.beside.as_ref().filter(|(room, _)| *room == id).map(|(_, beside)| beside.clone()) {
+            None => return looking(),
+            Some(Err(problem)) => return div().child(div().text_size(px(13.5)).line_height(px(21.)).text_color(c(ASKS)).child(problem)).child(div().flex().mt(px(10.)).child(small("beside-again", "Try again", false).child("Try again").on_click(cx.listener(|this, _, window, cx| this.read_beside(window, cx))))),
+            Some(Ok(beside)) => beside,
+        };
+        if !beside.followed {
+            let name = repo.clone();
+            return div()
+                .child(div().font_weight(FontWeight::MEDIUM).child(repo))
+                .child(aside("This room’s folder belongs to this project. Add it to the app to see its issues, pull requests and releases here and on your phone.").mt(px(4.)))
+                .child(div().flex().mt(px(12.)).child(small("follow-here", "Add the project", true).child("Add the project").on_click(cx.listener(move |this, _, window, cx| {
+                    let repo = name.clone();
+                    let folder = this.room().workspace_path.clone();
+                    this.with_hub(window, cx, move |hub| hub.follow(&repo, folder), |this, added, window, cx| {
+                        if let Err(problem) = added {
+                            this.tell(problem.to_string(), cx);
+                        }
+                        this.read_github(window, cx);
+                        this.read_beside(window, cx);
+                    });
+                }))));
+        }
+        let page = repo.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .text_size(px(13.5))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .child(icon(glyph::GITHUB, 16.0, MUTED))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(title_of(&repo)))
+                    .when(self.github.looking, |this| this.child(spinner(13.0, self.beat)))
+                    .when(!self.github.looking, |this| this.child(small_button("beside-refresh", glyph::REFRESH_CW, 14.0, "Look on GitHub again").on_click(cx.listener(|this, _, window, cx| this.read_beside(window, cx)))))
+                    .child(quiet("open-page", "Open the page").on_click(cx.listener(move |this, _, window, cx| this.open_project(&page, window, cx)))),
+            )
+            .child(self.beside_pull(&id, &beside, cx))
+            .child(self.beside_issue(&beside, cx))
+    }
+
+    fn beside_pull(&self, room: &str, beside: &Beside, cx: &Context<Self>) -> Div {
+        let part = div().child(heading("Pull request"));
+        let branch = beside.branch.clone().unwrap_or_default();
+        let code = |text: &str| div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).text_color(c(MUTED)).child(text.to_owned());
+        let way = div().flex().items_center().gap(px(7.)).mt(px(4.)).child(icon(glyph::GIT_BRANCH, 13.0, FAINT)).child(code(&branch)).child(aside("into")).child(code(&beside.base).flex_none());
+        if let Some((_, title, text, new)) = self.github.offer.as_ref().filter(|(of, ..)| of == room) {
+            let sending = self.sending("newPull");
+            let (repo, new, title_field, text_field) = (beside.repo.clone(), new.clone(), title.clone(), text.clone());
+            return part
+                .child(way)
+                .child(div().mt(px(10.)).child(well(Input::new(title).aria_label("Title of the pull request"))))
+                .child(div().mt(px(8.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(text).appearance(false).bordered(false).aria_label("Text of the pull request").text_size(px(13.5)).line_height(px(20.))))
+                .child(aside(match beside.uncommitted {
+                    0 => "The branch is sent to GitHub, where everyone who can see the project can read it.".into(),
+                    count => format!("{} committed first. Then the branch is sent to GitHub, where everyone who can see the project can read it.", plural(count as u64, "changed file is", "changed files are")),
+                }).mt(px(8.)))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.))
+                        .mt(px(10.))
+                        .child(quiet("drop-offer", "Cancel").on_click(cx.listener(|this, _, _, cx| {
+                            this.github.offer = None;
+                            cx.notify();
+                        })))
+                        .child(small("send-offer", "Make pull request", true).min_h(px(30.)).when(sending, |this| this.opacity(0.5)).child(if sending { "Making it…" } else { "Make pull request" }).on_click(cx.listener(move |this, _, window, cx| {
+                            let new = agent_room_engine::github::NewPull { title: title_field.read(cx).value().trim().to_owned(), text: text_field.read(cx).value().trim().to_owned(), ..new.clone() };
+                            this.on_github(&repo, Act::NewPull(new), "Pull request made.", window, cx, |this, _, window, cx| {
+                                this.github.offer = None;
+                                this.read_beside(window, cx);
+                            });
+                        }))),
+                );
+        }
+        let make = beside.can_make.then(|| {
+            let room = room.to_owned();
+            div().flex().mt(px(10.)).child(small("offer-pull", "Make a pull request", true).min_h(px(30.)).child(icon(glyph::GIT_PULL_REQUEST, 14.0, INK)).child("Make a pull request").on_click(cx.listener(move |this, _, window, cx| this.offer_pull(room.clone(), window, cx))))
+        });
+        let Some(pull) = &beside.pull else {
+            return if make.is_some() {
+                part.child(way).when(beside.uncommitted > 0, |this| this.child(aside(plural(beside.uncommitted as u64, "changed file isn’t committed yet", "changed files aren’t committed yet")).mt(px(3.)))).children(make)
+            } else {
+                part.when(!branch.is_empty() && branch != beside.base, |this| this.child(way)).child(aside(if branch == beside.base { format!("The work is on {} itself. A pull request needs a branch of its own, which you choose when you start a workstream.", beside.base) } else if branch.is_empty() { "Nothing to compare yet. It needs the work on a branch of its own, in a folder that is connected to GitHub.".into() } else { format!("Nothing is different from {} yet. When something has changed on this branch, you make the pull request here.", beside.base) }).mt(px(2.)))
+            };
+        };
+        let (number, repo) = (pull.line.number, beside.repo.clone());
+        let (state, about, color) = fits(pull);
+        let checks = match pull.line.checks {
+            Standing::Passed => Some(("Checks passed", LIVE, glyph::CIRCLE_CHECK)),
+            Standing::Failed => Some(("A check failed", BAD, glyph::CIRCLE_X)),
+            Standing::Running => Some(("Checks are running", ASK, glyph::CIRCLE_DOT)),
+            Standing::None => None,
+        };
+        let fact = |glyph: Glyph, color: u32, text: String| div().flex().items_center().gap(px(8.)).min_h(px(24.)).child(icon(glyph, 14.0, color)).child(div().min_w_0().child(text));
+        part.child(
+            pressable("beside-pull", format!("Pull request {number}")).flex().flex_wrap().gap_x(px(6.)).line_height(px(20.)).hover(|s| s.text_color(c(0xffffff))).child(div().min_w_0().child(pull.line.title.clone())).child(div().text_color(c(FAINT)).child(format!("#{number}"))).on_click(cx.listener(move |this, _, window, cx| this.open_project_at(&repo, Some(number), true, window, cx))),
+        )
+        .child(way)
+        .child(div().mt(px(8.)).child(fact(if pull.line.merged { glyph::GIT_MERGE } else { glyph::GIT_PULL_REQUEST }, color, if about.is_empty() { state.into() } else { format!("{state}. {about}.") })).children(checks.map(|(text, color, glyph)| fact(glyph, color, text.into()))).child(div().flex().items_center().gap(px(8.)).min_h(px(24.)).child(icon(glyph::FILE_DIFF, 14.0, MUTED)).child(plural(pull.count, "changed file", "changed files")).child(counts(pull.added, pull.removed))))
+        .when(pull.line.open && !beside.ways.is_empty(), |this| this.child(div().flex().mt(px(10.)).child(self.merge_button(&beside.repo, pull, &beside.ways, cx))))
+        .children(make)
+    }
+
+    fn beside_issue(&self, beside: &Beside, cx: &Context<Self>) -> Div {
+        let room = self.room();
+        if let Some(issue) = &beside.issue {
+            let (number, repo) = (issue.line.number, beside.repo.clone());
+            return div()
+                .child(heading("Issue"))
+                .child(pressable("beside-issue", format!("Issue {number}")).flex().flex_wrap().gap_x(px(6.)).line_height(px(20.)).hover(|s| s.text_color(c(0xffffff))).child(div().min_w_0().child(issue.line.title.clone())).child(div().text_color(c(FAINT)).child(format!("#{number}"))).on_click(cx.listener(move |this, _, window, cx| this.open_project_at(&repo, Some(number), false, window, cx))))
+                .child(div().flex().flex_wrap().gap(px(6.)).mt(px(8.)).child(if issue.line.open { chip("Open", LIVE) } else { chip("Closed", SOFT) }).children(issue.line.labels.iter().map(label_chip)).when(issue.line.comments > 0, |this| this.child(chip(plural(issue.line.comments, "comment", "comments"), SOFT))))
+                .child(div().flex().gap(px(6.)).mt(px(10.)).child(plain("issue-to-message", "Add to the message").min_h(px(28.)).border_color(c(EDGE_STRONG)).text_color(c(TEXT)).hover(|s| s.bg(c(HOVER))).child("Add to the message").on_click(cx.listener(move |this, _, window, cx| this.issue_to_message(number, false, window, cx)))).child(quiet("other-issue", "Another issue").tooltip(tip("Shows the open issues again. Nothing changes on GitHub.")).on_click(cx.listener(|this, _, window, cx| this.other_issue(window, cx)))));
+        }
+        let open = &beside.open;
+        let all = self.flipped(&format!("issues:{}", room.id));
+        let shown = if all { open.len() } else { open.len().min(OFFERED) };
+        let more = open.len() - shown;
+        div()
+            .child(heading("Open issues"))
+            .child(aside(if open.is_empty() { "There are none." } else { "Choose one to put it in your message. The room then works on it." }).mb(px(4.)))
+            .children(open.iter().take(shown).map(|issue| {
+                let number = issue.number;
+                pressable(("offered", number as usize), format!("Use issue {number}")).flex().gap(px(9.)).py(px(7.)).border_t_1().border_color(c(LINE)).hover(|s| s.text_color(c(0xffffff))).tooltip(tip("Put it in the message")).child(div().w(px(34.)).flex_none().text_color(c(FAINT)).child(format!("#{number}"))).child(div().flex_1().min_w_0().line_height(px(19.)).child(issue.title.clone())).on_click(cx.listener(move |this, _, window, cx| this.issue_to_message(number, true, window, cx)))
+            }))
+            .when(more > 0, |this| this.child(quiet("more-issues", format!("Show {more} more")).ml(px(-10.)).on_click(self.flip(format!("issues:{}", room.id), cx))))
+    }
+
+    /// Puts an issue into the message box, for the user to look over and send.
+    fn issue_to_message(&mut self, number: u64, link: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(repo), room) = (self.repo_here(), self.room().id.clone()) else { return };
+        let id = room.clone();
+        self.with_hub(window, cx, move |hub| {
+            let brief = hub.brief(&repo, number)?;
+            if link {
+                hub.link(&id, &repo, Some(number))?;
+            }
+            Ok(brief)
+        }, move |this, brief, window, cx| match brief {
+            Ok(brief) => {
+                if this.room().id != room || this.github.open.is_some() {
+                    return;
+                }
+                let typed = this.prompt_text(cx);
+                let text = if typed.trim().is_empty() { brief.goal } else { format!("{}\n\n{}", typed.trim_end(), brief.goal) };
+                this.write(&text, None, window, cx);
+                this.focus_prompt(window, cx);
+                this.read_beside(window, cx);
+            }
+            Err(problem) => this.tell(problem.to_string(), cx),
+        });
+    }
+
+    /// The room no longer works on its issue, so another one can be chosen.
+    fn other_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let room = self.room().id.clone();
+        self.with_hub(window, cx, move |hub| hub.choose_issue(&room, None), |this, done, window, cx| match done {
+            Ok(_) => this.read_beside(window, cx),
+            Err(problem) => this.tell(problem.to_string(), cx),
+        });
+    }
+
+    fn offer_pull(&mut self, room: String, window: &mut Window, cx: &mut Context<Self>) {
+        let id = room.clone();
+        self.with_hub(window, cx, move |hub| hub.pull_for(&id), move |this, new, window, cx| {
+            match new {
+                Ok(new) => {
+                    let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title").default_value(new.title.clone()));
+                    let text = cx.new(|cx| {
+                        let mut state = TextareaState::new(window, cx).auto_grow(5, 14).indent_with_tab(false).placeholder("What it changes, and why");
+                        state.set_value(new.text.clone(), window, cx);
+                        state
+                    });
+                    this.github.offer = Some((room, title, text, new));
+                }
+                Err(problem) => this.tell(problem.to_string(), cx),
+            }
+            cx.notify();
+        });
+    }
+
+}

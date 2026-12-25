@@ -97,6 +97,7 @@ pub fn open(folder: &Path, brain: Arc<dyn Brain>, key: Option<Key>) -> Result<Op
     let store = Arc::new(store);
     let keys = store.clone();
     let engine = Engine::new(store, brain, Arc::new(move |id| keys.api_key(id)), listener);
+    engine.open_hub(Arc::new(crate::github_program()));
     Ok(Opened { engine, claim, events, heard, rooms, settings, costs, queues, damaged: list_damaged, notice: (!notice.is_empty()).then(|| notice.join(" ")) })
 }
 

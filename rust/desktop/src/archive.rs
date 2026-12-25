@@ -7,6 +7,7 @@ use crate::menu::{button, plain, small};
 use crate::setup::well;
 use crate::theme::*;
 use crate::window::{Dialog, RoomWindow, icon_button, pressable, question, small_button};
+use agent_room_core::model::Room;
 use agent_room_core::rooms::{RoomList, RoomRecovery};
 use agent_room_core::store::Store;
 use agent_room_engine::{Engine, Outcome};
@@ -37,6 +38,12 @@ pub struct Archive {
 
 fn rooms(count: usize) -> String {
     if count == 1 { "1 room".into() } else { format!("{count} rooms") }
+}
+
+fn delete_words(name: &str, stream: bool, busy: bool) -> String {
+    let what = if stream { "its chat, board and history" } else { "its chat and history" };
+    let first = if busy { "Agents are working there, and they are stopped first. " } else { "" };
+    format!("{first}{name} is deleted for good, with {what}. Your project files stay. If you may need it again, archive it instead.")
 }
 
 pub fn damaged(count: usize) -> String {
@@ -121,40 +128,85 @@ impl RoomWindow {
             .into_any_element()
     }
 
-    /// Agents at work in the room are stopped first.
     fn archive_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_fields(window, cx);
         let room = self.room();
-        let (id, stream, last) = (room.id.clone(), room.is_workstream(), self.rooms.len() == 1);
-        self.work(window, cx, move |engine| {
-            engine.stop(&id);
-            engine.stop_side(&id);
-            engine.stop_terminal(&id);
-            engine.store.remove(&id)?;
-            // There is always a room to work in.
-            let next = if last { Some(engine.store.create_room("Room 1", None, false)?) } else { None };
-            Ok((id, next))
-        }, move |this, (id, next), window, cx| {
-            this.live.queues.remove(&id);
-            this.live.logs.remove(&id);
-            this.drafts.remove(&id);
-            this.keep_queues(cx);
-            this.rooms_changed(&id);
-            let Some(at) = this.place(&id) else { return };
-            let was_open = this.open == at;
-            this.rooms.remove(at);
-            this.rooms.extend(next);
-            if at < this.open {
-                this.open -= 1;
-            } else if was_open {
-                let next = this.order().first().copied().unwrap_or(0);
-                // The draft of the room that is gone must not go to another one.
-                this.open = next;
-                this.take_out_draft(window, cx);
-                this.show(next, window, cx);
-            }
-            this.tell(format!("{} archived. Restore it from the archive beside Rooms.", if stream { "Workstream" } else { "Room" }), cx);
+        self.take_away(room.id.clone(), room.is_workstream(), false, window, cx);
+    }
+
+    /// Agents at work in the room are stopped first. The list follows when the engine says that the room is gone.
+    fn take_away(&mut self, id: String, stream: bool, for_good: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.work(window, cx, move |engine| engine.take_away(&id, for_good), move |this, (), _, cx| {
+            let kind = if stream { "Workstream" } else { "Room" };
+            this.tell(if for_good { format!("{kind} deleted.") } else { format!("{kind} archived. Restore it from the archive beside Rooms.") }, cx);
         });
+    }
+
+    /// Asks before the open room is deleted. The question stays about this room, whatever opens meanwhile.
+    pub fn delete_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(Dialog::Delete(self.room().id.clone()), window, cx);
+    }
+
+    pub fn delete_question(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        let room = &self.rooms[self.place(id)?];
+        let stream = room.is_workstream();
+        let answer = |for_good: bool| {
+            let id = id.to_owned();
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.close_dialog(window, cx);
+                this.take_away(id.clone(), stream, for_good, window, cx);
+            })
+        };
+        let title = if stream { "Delete this workstream?" } else { "Delete this room?" };
+        let words = delete_words(&room.name, stream, self.live.busy(id));
+        Some(
+            question(title, words)
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .mt(px(20.))
+                        .child(button("keep-it", "Cancel", false).child("Cancel").on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))))
+                        .child(button("archive-instead", "Archive instead", false).child("Archive instead").on_click(answer(false)))
+                        .child(plain("delete-for-good", "Delete for good").border_color(c(BAD)).bg(c(BAD)).text_color(c(0x2a0f0b)).child("Delete").on_click(answer(true))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A room was archived or deleted, here or from a phone. `next` is a new room, when that was the last one.
+    pub fn room_gone(&mut self, id: &str, next: Option<Arc<Room>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.live.forget(id);
+        self.drafts.remove(id);
+        self.keep_queues(cx);
+        let Some(at) = self.place(id) else { return };
+        let was_open = self.open == at;
+        self.rooms.remove(at);
+        self.rooms.extend(next);
+        // A question about this room has no answer any more.
+        if matches!(&self.dialog, Some(Dialog::Delete(about)) if about == id) || was_open && matches!(self.dialog, Some(Dialog::PutAway)) {
+            self.close_dialog(window, cx);
+        }
+        if at < self.open {
+            self.open -= 1;
+        } else if was_open {
+            let next = self.order().first().copied().unwrap_or(0);
+            let away = self.remote.as_ref().map(|remote| (remote.pc.clone(), remote.room.clone()));
+            // The draft of the room that is gone must not go to another one, and what was written in its fields has no place.
+            self.fields.drop_written(cx);
+            self.open = next;
+            self.take_out_draft(window, cx);
+            self.show(next, window, cx);
+            // The user was looking at a room on another PC.
+            if let Some((pc, room)) = away {
+                self.open_remote(&pc, &room, window, cx);
+            }
+            if !self.free() {
+                self.top().focus(window, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -282,6 +334,12 @@ pub fn dialog(width: f32, title: &'static str, cx: &Context<RoomWindow>) -> Stat
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn says_what_is_deleted() {
+        assert_eq!(delete_words("Shop", false, false), "Shop is deleted for good, with its chat and history. Your project files stay. If you may need it again, archive it instead.");
+        assert!(delete_words("Shop", true, true).starts_with("Agents are working there, and they are stopped first. Shop is deleted for good, with its chat, board and history."));
+    }
 
     #[test]
     fn says_what_was_recovered() {

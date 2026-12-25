@@ -57,9 +57,30 @@ pub enum Event {
     CommandResolved { request_id: String },
     NotesRead { message_id: String, note_ids: Vec<String> },
     RunEnded { stopped: bool },
+    /// A phone had the room made.
+    RoomMade(Arc<Room>),
+    /// The room was archived or deleted. `next` is a new room, when that was the last one.
+    RoomGone { next: Option<Arc<Room>> },
     /// The side chat answered, was stopped, or could not answer.
     SideEnded { error: Option<String> },
     Failed { error: String },
+    /// Something about a project on GitHub is different now. It belongs to no room.
+    GitHub { repo: String },
+    /// Somebody wrote something on GitHub.
+    GitHubNews(News),
+}
+
+/// What happened in a project on GitHub. Without a number it is about more than one thing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct News {
+    pub repo: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    /// About a pull request rather than an issue.
+    pub pull: bool,
+    pub title: String,
+    pub body: String,
 }
 
 pub type Listener = Arc<dyn Fn(&str, Event) + Send + Sync>;

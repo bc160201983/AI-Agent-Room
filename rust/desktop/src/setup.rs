@@ -11,11 +11,12 @@ use crate::rules::{Page, RuleFields};
 use crate::theme::*;
 use crate::window::{RoomWindow, backdrop, icon_button, pressable, tip};
 use agent_room_core::autonomy::AUTONOMY_LEVELS;
-use agent_room_core::catalog::{effective_effort, effort_label, effort_levels, meta, short_label};
+use agent_room_core::catalog::{effective_effort, effort_label, effort_levels, offered_models, short_label};
 use agent_room_core::make::{StreamPatch, WorkstreamSetup};
 use agent_room_core::model::*;
 use agent_room_core::workstream::{MAX_PARALLEL, TEMPLATES, model_name, setup_problem, stream_agents, suggested_branch, template_info};
 use agent_room_engine::Outcome;
+use agent_room_engine::github::{Act, Brief};
 use agent_room_engine::terminal::{GitInfo, git_info};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
@@ -61,6 +62,8 @@ pub struct Setup {
     pub rules: RuleFields,
     /// This belongs to a room whose orchestrator can be switched off.
     in_room: bool,
+    /// The issue on GitHub that this workstream solves, and its project.
+    issue: Option<(String, u64)>,
     error: Option<String>,
     saving: bool,
 }
@@ -85,12 +88,11 @@ impl Setup {
     }
 
     fn committed(&self) -> bool {
-        self.git.as_ref().is_some_and(|git| git.repo && git.commits)
+        self.git.as_ref().is_some_and(GitInfo::committed)
     }
 
-    /// Working at once needs a copy of the project for each agent, and a Git branch to merge them into.
     fn together(&self) -> bool {
-        self.committed() && (self.branch != BranchMode::Current || self.git.as_ref().is_some_and(|git| git.branch.is_some()))
+        self.git.as_ref().is_some_and(|git| git.together(&self.branch))
     }
 
     fn branch_hint(&self) -> String {
@@ -124,19 +126,6 @@ fn template_glyph(id: &WorkstreamTemplate) -> Glyph {
     }
 }
 
-/// The models offered for an agent, without repeats: the one it uses, the known ones and the one chosen here.
-fn models(team: &AppSettings, agent: &ProviderConfig, chosen: &AgentChoice) -> Vec<String> {
-    let known = team.picker_models.as_ref().and_then(|all| all.get(&agent.id)).cloned().unwrap_or_else(|| meta(&agent.id).map(|m| m.models.iter().map(|m| (*m).to_owned()).collect()).unwrap_or_default());
-    let mut list: Vec<String> = Vec::new();
-    let own = (chosen.provider_id == agent.id).then(|| chosen.model.clone());
-    for model in std::iter::once(agent.model.clone()).chain(known).chain(own) {
-        if !model.is_empty() && !list.contains(&model) {
-            list.push(model);
-        }
-    }
-    list
-}
-
 pub fn hint(text: impl Into<SharedString>) -> Div {
     div().mt(px(7.)).text_size(px(13.)).line_height(px(19.)).text_color(c(MUTED)).child(text.into())
 }
@@ -157,6 +146,20 @@ pub fn well(input: Input) -> Div {
 impl RoomWindow {
     pub fn new_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_setup(Purpose::New, window, cx);
+    }
+
+    /// A new workstream for an issue on GitHub. The user looks over the form before anything starts.
+    pub fn new_stream_for(&mut self, brief: Brief, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_setup(Purpose::New, window, cx);
+        let Some(setup) = &mut self.setup else { return };
+        (setup.choosing, setup.folder, setup.branch, setup.issue) = (false, brief.folder, BranchMode::Local, Some((brief.repo, brief.number)));
+        setup.name.update(cx, |state, cx| state.set_value(brief.name, window, cx));
+        setup.branch_name.update(cx, |state, cx| state.set_value(brief.branch, window, cx));
+        setup.goal.update(cx, |state, cx| {
+            state.set_value(brief.goal, window, cx);
+            state.focus(window, cx);
+        });
+        self.look_at_folder(window, cx);
     }
 
     pub fn turn_into_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,6 +221,7 @@ impl RoomWindow {
             git: None,
             // A room that runs commands without asking keeps doing so.
             autonomy: current.map(|s| s.autonomy.clone()).unwrap_or(if from && room.auto_commands == Some(true) { Autonomy::Full } else { Autonomy::Low }),
+            issue: None,
             error: None,
             saving: false,
             purpose,
@@ -332,11 +336,19 @@ impl RoomWindow {
             task_mode: None,
         };
         let fresh = from.is_none();
+        let issue = setup.issue.clone().zip(setup.folder.clone());
         self.work_or(window, cx, move |engine| {
             let room = match from {
                 Some(id) => engine.store.to_workstream(&id, &choices)?,
                 None => engine.store.create_workstream(&choices)?,
             };
+            if let (Some(((repo, number), folder)), Ok(hub)) = (issue, engine.hub()) {
+                // The workstream is there either way. Without this it only isn't listed beside its issue.
+                let _ = hub.link(&room.id, &repo, Some(number));
+                if hub.page(&repo).is_ok_and(|page| page.line.folder.is_none()) {
+                    let _ = hub.act(&repo, Act::Folder { path: Some(folder) });
+                }
+            }
             Ok(if commands.is_some() { engine.store.change(&room.id, |room| -> Outcome<()> { room.command_rules = commands; Ok(()) })?.0 } else { room })
         }, move |this, room, window, cx| {
             let id = room.id.clone();
@@ -622,7 +634,7 @@ impl RoomWindow {
             let mut list = sheet(340.);
             for agent in this.connected() {
                 list = list.child(title(format!("{} · {}", short_label(&agent.id), agent.mode.as_str().to_uppercase())));
-                for model in models(&team, agent, &current) {
+                for model in offered_models(&team, agent, (current.provider_id == agent.id).then_some(&*current.model)) {
                     let on = agent.id == current.provider_id && model == current.model;
                     let (id, chosen) = (agent.id.clone(), model.clone());
                     let words = if model == "default" { "Default model".to_owned() } else { model.clone() };

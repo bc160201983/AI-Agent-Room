@@ -28,6 +28,8 @@ pub enum Menu {
     Alerts,
     /// What can be done with the open room.
     Room,
+    /// A choice about a project on GitHub, by its name.
+    GitHub(&'static str),
 }
 
 /// What opens a menu. It stays marked while the menu is open.

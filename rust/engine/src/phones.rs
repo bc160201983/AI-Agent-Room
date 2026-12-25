@@ -4,12 +4,17 @@
 //! It listens only on this PC's Tailscale address, and every request but pairing needs a paired device's key.
 
 use crate::events::{CommandRequest, Event};
+use crate::github::{self, Hub};
+use crate::phone_new::{self, New};
+use crate::phone_view;
+pub use crate::phone_view::PlanLimit;
 use crate::run::locked;
 use crate::trouble::Outcome;
-use crate::{Engine, SendOptions, stopped_partway};
+use crate::{Engine, SendOptions};
 use agent_room_agents::serve::{Line, Reply, Request, Server};
 use agent_room_core::context::{js_end, js_len, js_start};
 use agent_room_core::json::Num;
+use agent_room_core::ledger::Entry;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::secrets::random;
@@ -21,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -48,6 +54,10 @@ const OPENED: usize = 4;
 /// Messages waiting on this PC go first, so a device's unread message waits this long after a run.
 const PASS_ON: Duration = Duration::from_millis(500);
 const UNREAD: usize = 20;
+/// How many rooms made for devices are kept in mind.
+const REMEMBERED: usize = 50;
+/// Asking the agents' programs about their plans takes seconds, so an answer is used again for this long.
+const LIMITS_LAST: f64 = 5.0 * 60_000.0;
 
 // --- What the other side gets
 
@@ -158,7 +168,23 @@ pub trait Host: Send + Sync {
     fn send(&self, room: &str, text: &str) -> Outcome<()>;
     fn note(&self, room: &str, id: &str, text: &str) -> bool;
     fn stop(&self, room: &str);
+    /// Makes a room or a workstream. Nothing starts in it yet.
+    fn make(&self, new: New) -> Outcome<Arc<Room>>;
+    /// Archives a room, or deletes it for good.
+    fn take_away(&self, room: &str, for_good: bool) -> Outcome<()>;
     fn answer(&self, command: &str, approved: bool);
+    /// Asks a question beside the work. The answer comes into the room by itself.
+    fn ask_side(&self, room: &str, text: &str) -> Outcome<()>;
+    fn answering(&self, room: &str) -> bool;
+    fn settings(&self) -> AppSettings;
+    /// The requests to agents that a room made.
+    fn used(&self, room: &str) -> Vec<Arc<Entry>>;
+    /// How much of the agents' plans is used. This takes seconds.
+    fn limits(&self) -> Vec<PlanLimit>;
+    /// The user's projects on GitHub, when this app shows them.
+    fn hub(&self) -> Option<Arc<Hub>> {
+        None
+    }
 }
 
 impl Host for Arc<Engine> {
@@ -190,8 +216,40 @@ impl Host for Arc<Engine> {
         Engine::stop(self, room);
     }
 
+    fn make(&self, new: New) -> Outcome<Arc<Room>> {
+        Engine::make(self, new)
+    }
+
+    fn take_away(&self, room: &str, for_good: bool) -> Outcome<()> {
+        Engine::take_away(self, room, for_good)
+    }
+
     fn answer(&self, command: &str, approved: bool) {
         self.answer_command(command, approved);
+    }
+
+    fn ask_side(&self, room: &str, text: &str) -> Outcome<()> {
+        Engine::ask_side(self, room, text).map(|_| ())
+    }
+
+    fn answering(&self, room: &str) -> bool {
+        self.is_answering_side(room)
+    }
+
+    fn settings(&self) -> AppSettings {
+        Engine::settings(self)
+    }
+
+    fn used(&self, room: &str) -> Vec<Arc<Entry>> {
+        self.meter.ledger.of_room(room)
+    }
+
+    fn limits(&self) -> Vec<PlanLimit> {
+        phone_view::limits(self)
+    }
+
+    fn hub(&self) -> Option<Arc<Hub>> {
+        Engine::hub(self).ok().cloned()
     }
 }
 
@@ -267,6 +325,9 @@ struct State {
     send_at: Option<Instant>,
     /// Grows each time access is turned on or off, which ends the thread that looked after it.
     turn: u64,
+    /// What the agents' programs said about their plans, and when.
+    limits: Option<(f64, Vec<PlanLimit>)>,
+    checking: bool,
 }
 
 pub type Find = Box<dyn Fn() -> Option<Ipv4Addr> + Send + Sync>;
@@ -281,6 +342,9 @@ pub struct Phones {
     wake: Condvar,
     /// One address at a time.
     binding: Mutex<()>,
+    /// The rooms that devices had made, by the name each gave its request. One that asks again, because the answer got lost,
+    /// gets the same room.
+    made: Mutex<Vec<(String, Arc<Room>)>>,
     me: Weak<Phones>,
 }
 
@@ -292,15 +356,73 @@ fn tailscale_among(rows: &[(String, Ipv4Addr)], mac: bool) -> Option<Ipv4Addr> {
     named.or(found.iter().find(|(name, _)| mac && name.starts_with("utun"))).map(|(_, ip)| *ip)
 }
 
-pub fn tailscale_address() -> Option<Ipv4Addr> {
-    let networks = sysinfo::Networks::new_with_refreshed_list();
-    let mut rows: Vec<(String, Ipv4Addr)> = networks
+/// The networks of this PC with their addresses.
+#[cfg(not(windows))]
+fn networks() -> Vec<(String, Ipv4Addr)> {
+    use std::net::IpAddr;
+    sysinfo::Networks::new_with_refreshed_list()
         .iter()
         .flat_map(|(name, network)| network.ip_networks().iter().filter_map(move |ip| match ip.addr {
-            IpAddr::V4(ip) if !ip.is_loopback() => Some((name.clone(), ip)),
-            _ => None,
+            IpAddr::V4(ip) => Some((name.clone(), ip)),
+            IpAddr::V6(_) => None,
         }))
-        .collect();
+        .collect()
+}
+
+/// The networks of this PC that are up, with their addresses. This asks Windows itself, because sysinfo leaves out every
+/// network without a hardware address, and Tailscale's has none.
+#[cfg(windows)]
+fn networks() -> Vec<(String, Ipv4Addr)> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    let words = |text: *const u16| unsafe {
+        if text.is_null() {
+            return String::new();
+        }
+        let length = (0..).take_while(|at| *text.add(*at) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(text, length))
+    };
+    let mut found = Vec::new();
+    let mut size = 16 * 1024;
+    // A network can appear between two calls, and then the answer needs more room than Windows said.
+    for _ in 0..4 {
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let first = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        let skip = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        match unsafe { GetAdaptersAddresses(AF_INET.into(), skip, std::ptr::null(), first, &mut size) } {
+            NO_ERROR => {}
+            ERROR_BUFFER_OVERFLOW => continue,
+            _ => break,
+        }
+        let mut next = first.cast_const();
+        // Windows wrote a list into the buffer. Everything in it stays valid while the buffer is there.
+        while let Some(network) = unsafe { next.as_ref() } {
+            next = network.Next;
+            if network.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            // The user can change the first name, but not the second.
+            let name = format!("{} {}", words(network.FriendlyName), words(network.Description));
+            let mut one = network.FirstUnicastAddress.cast_const();
+            while let Some(address) = unsafe { one.as_ref() } {
+                one = address.Next;
+                let socket = address.Address.lpSockaddr;
+                if !socket.is_null() && unsafe { (*socket).sa_family } == AF_INET {
+                    let ip = unsafe { (*socket.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr };
+                    found.push((name.clone(), Ipv4Addr::from(ip.to_ne_bytes())));
+                }
+            }
+        }
+        break;
+    }
+    found
+}
+
+pub fn tailscale_address() -> Option<Ipv4Addr> {
+    let mut rows = networks();
     rows.sort();
     tailscale_among(&rows, cfg!(target_os = "macos"))
 }
@@ -329,7 +451,7 @@ fn number(value: f64) -> Value {
 }
 
 /// Leaves out what isn't there, as JavaScript does.
-fn object<const N: usize>(rows: [(&str, Value); N]) -> Value {
+pub(crate) fn object<const N: usize>(rows: [(&str, Value); N]) -> Value {
     Value::Object(rows.into_iter().filter(|(_, value)| !value.is_null()).map(|(name, value)| (name.to_owned(), value)).collect::<Map<_, _>>())
 }
 
@@ -346,6 +468,18 @@ fn asked(request: &Request) -> Result<Map<String, Value>, (u16, Value)> {
         Ok(_) => Ok(Map::new()),
         Err(_) => Err(trouble(400, "The request is not valid JSON.")),
     }
+}
+
+/// What the user wrote on a device.
+fn message_text(input: &Map<String, Value>) -> Result<&str, (u16, Value)> {
+    let text = input.get("text").and_then(Value::as_str).unwrap_or_default().trim();
+    if text.is_empty() {
+        return Err(trouble(400, "Write a message first."));
+    }
+    if js_len(text) > 20_000 {
+        return Err(trouble(400, "This message is too long for the phone. Send it from the PC."));
+    }
+    Ok(text)
 }
 
 /// The messages of a room, with those that nobody read where the work stopped.
@@ -398,8 +532,10 @@ impl Phones {
             pending: vec![],
             send_at: None,
             turn: 0,
+            limits: None,
+            checking: false,
         };
-        Arc::new_cyclic(|me| Phones { store, host, find, changed, state: Mutex::new(state), wake: Condvar::new(), binding: Mutex::new(()), me: me.clone() })
+        Arc::new_cyclic(|me| Phones { store, host, find, changed, state: Mutex::new(state), wake: Condvar::new(), binding: Mutex::new(()), made: Mutex::default(), me: me.clone() })
     }
 
     fn save(&self, saved: &Saved) -> Outcome<()> {
@@ -669,6 +805,20 @@ impl Phones {
                 refetch(state, "note_read");
             }
             Event::Plan { .. } => refetch(state, "plan_updated"),
+            Event::ChangeProposed(_) | Event::ChangeUpdated(_) => refetch(state, "change_updated"),
+            Event::MemoryUpdated(_) => refetch(state, "memory_updated"),
+            Event::SideEnded { .. } => refetch(state, "side_ended"),
+            Event::RoomMade(_) => refetch(state, "rooms_changed"),
+            Event::GitHub { repo } => state.tell("github", &json!({ "type": "github", "repo": repo }), false),
+            Event::GitHubNews(news) => {
+                let mut told = json!(news);
+                told["type"] = json!("github_news");
+                state.tell("github_news", &told, false);
+            }
+            Event::RoomGone { .. } => {
+                state.forget(room);
+                refetch(state, "rooms_changed");
+            }
             _ => {}
         }
     }
@@ -769,6 +919,24 @@ impl Phones {
                 ok(200)
             }
             ["rooms"] if get => Ok(Reply::Json(200, self.summaries()?)),
+            ["limits"] if get => Ok(Reply::Json(200, self.limits())),
+            ["new"] if get => Ok(Reply::Json(200, phone_new::choices(&self.host.settings(), &self.all_rooms()?))),
+            ["new"] if post => self.make(&asked(request)?),
+            ["folders"] if post => {
+                let input = asked(request)?;
+                let path = input.get("path").and_then(Value::as_str).unwrap_or_default();
+                phone_new::folders(path).map(|found| Reply::Json(200, found)).map_err(|why| trouble(400, why))
+            }
+            ["folder"] if post => {
+                let input = asked(request)?;
+                let path = input.get("path").and_then(Value::as_str).unwrap_or_default();
+                phone_new::about(path, &self.all_rooms()?).map(|found| Reply::Json(200, found)).map_err(|why| trouble(400, why))
+            }
+            ["github", rest @ ..] if get || post => {
+                let hub = self.host.hub().ok_or_else(missing)?;
+                let known: Vec<String> = if post { self.all_rooms()?.iter().filter_map(|room| room.workspace_path.clone()).collect() } else { vec![] };
+                github::phone::route(&hub, get, rest, &asked(request)?, &known).map(|found| Reply::Json(200, found))
+            }
             ["rooms", id, rest @ ..] => {
                 let room = self.host.room(id).ok_or_else(|| trouble(404, "This room no longer exists."))?;
                 locked(&self.state).open(&device, id);
@@ -776,8 +944,26 @@ impl Phones {
                     [] if get => Ok(Reply::Json(200, self.detail(&room))),
                     ["full", ..] if get => Ok(Reply::Json(200, self.full(&room))),
                     ["messages", ..] if post => self.take_message(&device, &room, &asked(request)?),
+                    ["github", rest @ ..] => {
+                        let hub = self.host.hub().ok_or_else(missing)?;
+                        github::phone::beside(&hub, &room.id, get, rest, &if get { Map::new() } else { asked(request)? }).map(|found| Reply::Json(200, found))
+                    }
+                    ["side"] if post => {
+                        self.host.ask_side(&room.id, message_text(&asked(request)?)?).map_err(|error| trouble(409, error.to_string()))?;
+                        ok(202)
+                    }
+                    ["changes", id] if get => {
+                        let change = room.diff_proposals.iter().find(|change| change.id == *id).ok_or_else(|| trouble(404, "This change is no longer in the room."))?;
+                        Ok(Reply::Json(200, phone_view::change(change, true)))
+                    }
                     ["stop", ..] if post => {
                         self.host.stop(&room.id);
+                        ok(200)
+                    }
+                    ["delete"] if post => {
+                        // Nothing is deleted for good unless the device says so.
+                        let Some(archive) = asked(request)?.get("archive").and_then(Value::as_bool) else { return Err(trouble(400, "Say whether to archive the room or to delete it.")) };
+                        self.host.take_away(&room.id, !archive).map_err(|error| trouble(500, error.to_string()))?;
                         ok(200)
                     }
                     ["continue", ..] if post => {
@@ -799,6 +985,36 @@ impl Phones {
             }
             _ => Err(missing()),
         }
+    }
+
+    fn all_rooms(&self) -> Result<Vec<Arc<Room>>, (u16, Value)> {
+        self.host.rooms().map_err(|error| trouble(500, error.to_string()))
+    }
+
+    /// Makes a room or a workstream, and starts the agents when there is a goal or a first message.
+    fn make(&self, input: &Map<String, Value>) -> Result<Reply, (u16, Value)> {
+        let Some(asked) = input.get("request").and_then(Value::as_str).filter(|id| (8..=64).contains(&id.len())) else { return Err(trouble(400, "The request has no name.")) };
+        let answer = |room: &Room, problem: Option<String>| Ok(Reply::Json(201, object([("id", json!(room.id)), ("name", json!(room.name)), ("problem", json!(problem))])));
+        let mut made = locked(&self.made);
+        if let Some((_, room)) = made.iter().find(|(id, _)| id == asked) {
+            return answer(room, None);
+        }
+        // Only a room can wait for its first message.
+        let empty = input.get("text").and_then(Value::as_str).is_none_or(|text| text.trim().is_empty());
+        let text = if empty { "" } else { message_text(input)? };
+        let new = phone_new::read(input, text, &self.host.settings(), &self.all_rooms()?).map_err(|why| trouble(400, why))?;
+        let room = self.host.make(new).map_err(|error| trouble(500, error.to_string()))?;
+        made.push((asked.to_owned(), room.clone()));
+        if let Some(hub) = self.host.hub() {
+            // The room is there already. Without the link it only doesn't show its issue.
+            let _ = github::phone::link(&hub, &room.id, input);
+        }
+        let old = made.len().saturating_sub(REMEMBERED);
+        made.drain(..old);
+        drop(made);
+        // The room is there already, so a problem with its agents comes beside it.
+        let problem = if empty { None } else { self.host.send(&room.id, text).err().map(|error| error.to_string()) };
+        answer(&room, problem)
     }
 
     fn pair(&self, input: &Map<String, Value>) -> Result<Value, (u16, Value)> {
@@ -851,13 +1067,7 @@ impl Phones {
     }
 
     fn take_message(&self, device: &str, room: &Room, input: &Map<String, Value>) -> Result<Reply, (u16, Value)> {
-        let text = input.get("text").and_then(Value::as_str).unwrap_or_default().trim();
-        if text.is_empty() {
-            return Err(trouble(400, "Write a message first."));
-        }
-        if js_len(text) > 20_000 {
-            return Err(trouble(400, "This message is too long for the phone. Send it from the PC."));
-        }
+        let text = message_text(input)?;
         if !self.host.busy(&room.id) {
             let mut all = locked(&self.state).take_notes(&room.id);
             all.push(text.to_owned());
@@ -940,17 +1150,9 @@ impl Phones {
         let plans = run.map(|run| current_plans(&current_replies(room, run)).into_iter().map(|plan| {
             object([("agent", json!(plan.provider_id)), ("steps", plan.steps.iter().map(step).collect()), ("more", json!(plan.more)), ("doneOnly", json!(plan.done_only))])
         }).collect::<Vec<_>>());
-        let task = |task: &WorkstreamTask| {
-            let result = task.result.as_deref().filter(|text| !text.is_empty());
-            object([
-                ("number", json!(task.number)),
-                ("title", json!(task.title)),
-                ("status", json!(task.status)),
-                ("agent", json!(task.agent)),
-                ("result", json!(result.map(|text| js_start(text, 600)))),
-                ("stoppedPartway", json!(stopped_partway(task))),
-            ])
-        };
+        let (used, settings) = (self.host.used(&room.id), self.host.settings());
+        let task = |task: &WorkstreamTask| phone_view::task(task, busy, &used);
+        let project: Vec<String> = room.workspace_path.iter().flat_map(|folder| self.store.project_notes(folder)).rev().map(|note| note.text).collect();
         let can_continue = !busy && match &room.workstream {
             Some(stream) => stream.tasks.iter().any(|t| matches!(t.status, TaskStatus::Todo | TaskStatus::Doing)),
             None => !room.messages.is_empty(),
@@ -966,12 +1168,37 @@ impl Phones {
             ("earlier", json!(all.len() - shown.len())),
             ("commands", json!(commands)),
             ("canContinue", json!(can_continue)),
+            ("canDelete", json!(true)),
+            ("github", json!(self.host.hub().and_then(|hub| hub.repo_of_room(room)))),
+            ("side", phone_view::side(room, self.host.answering(&room.id), &settings)),
+            ("overview", phone_view::overview(room, &project, &used, &settings)),
         ]);
         let mut detail = json!(self.summary(room, live.as_ref(), busy, &commands));
         if let (Value::Object(detail), Value::Object(more)) = (&mut detail, more) {
             detail.extend(more);
         }
         detail
+    }
+
+    /// What is known about the agents' plans. When that is old, they are asked again and the devices hear when it is there.
+    fn limits(&self) -> Value {
+        let (known, checking) = {
+            let mut state = locked(&self.state);
+            let old = state.limits.as_ref().is_none_or(|(at, _)| now_ms() - at > LIMITS_LAST);
+            if old && !state.checking {
+                let me = self.me.clone();
+                let ask = move || {
+                    let Some(me) = me.upgrade() else { return };
+                    let found = catch_unwind(AssertUnwindSafe(|| me.host.limits())).unwrap_or_default();
+                    let mut state = locked(&me.state);
+                    (state.limits, state.checking) = (Some((now_ms(), found)), false);
+                    state.tell("limits", &json!({ "type": "limits" }), false);
+                };
+                state.checking = std::thread::Builder::new().name("plan-limits".into()).spawn(ask).is_ok();
+            }
+            (state.limits.as_ref().map(|(_, limits)| limits.clone()).unwrap_or_default(), state.checking)
+        };
+        json!({ "limits": known, "checking": checking, "clock": Num(now_ms()) })
     }
 
     /// Another PC shows the room with the same view as its own, so it gets the room as it is, recent messages whole.
@@ -1018,6 +1245,16 @@ impl State {
         rooms.retain(|known| known != room);
         rooms.insert(0, room.into());
         rooms.truncate(OPENED);
+    }
+
+    /// The room is gone, and so is what was kept for it here.
+    fn forget(&mut self, room: &str) {
+        self.live.remove(room);
+        self.failed.remove(room);
+        self.notes.remove(room);
+        self.unread.remove(room);
+        self.pending.retain(|((known, ..), _)| known != room);
+        self.opened.values_mut().for_each(|rooms| rooms.retain(|known| known != room));
     }
 
     /// False when none of them had to go.

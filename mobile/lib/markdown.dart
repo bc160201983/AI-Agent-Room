@@ -164,6 +164,31 @@ List<String> _cells(String line) {
   return row.split(RegExp(r'(?<!\\)\|')).map((cell) => cell.trim().replaceAll(r'\|', '|')).toList();
 }
 
+// The words alone, for a card that only has room for the start of a text. Headings give way to what they are about.
+String plainText(String source) {
+  final lines = <String>[], headings = <String>[];
+  String words(String text) => parseInline(text).map((piece) => piece.text).join().replaceAll(RegExp(r'\s+'), ' ').trim();
+  void read(List<Block> blocks) {
+    for (final block in blocks) {
+      switch (block) {
+        case Heading(:final text):
+          headings.add(words(text));
+        case Paragraph(:final text) || Item(:final text):
+          lines.add(words(text));
+        case Quote(:final blocks):
+          read(blocks);
+        case Code() || Grid() || Rule():
+          break;
+      }
+    }
+  }
+
+  // A long report is not read to its end for two lines.
+  read(parseMarkdown(source.length > 1500 ? source.substring(0, 1500) : source));
+  final said = (lines.any((line) => line.isNotEmpty) ? lines : headings).where((line) => line.isNotEmpty);
+  return said.isEmpty ? source.trim() : said.join('\n');
+}
+
 // A stretch of text and how it looks.
 class Piece {
   const Piece(this.text, {this.bold = false, this.italic = false, this.struck = false, this.code = false, this.link});
@@ -224,10 +249,12 @@ List<Piece> parseInline(String text, [Piece look = const Piece(''), int depth = 
 
 // A message, laid out for a narrow screen.
 class MarkdownText extends StatefulWidget {
-  const MarkdownText(this.text, {super.key, this.color = textColor, this.size = 16});
+  const MarkdownText(this.text, {super.key, this.color = textColor, this.size = 16, this.onLink});
   final String text;
   final Color color;
   final double size;
+  // What a tap on a link does. Without it the address is copied.
+  final ValueChanged<String>? onLink;
   @override
   State<MarkdownText> createState() => _MarkdownTextState();
 }
@@ -255,8 +282,8 @@ class _MarkdownTextState extends State<MarkdownText> {
     super.dispose();
   }
 
-  TapGestureRecognizer _copies(String address) {
-    final tap = TapGestureRecognizer()..onTap = () => _copy(address, 'Link copied');
+  TapGestureRecognizer _follows(String address) {
+    final tap = TapGestureRecognizer()..onTap = () => widget.onLink == null ? _copy(address, 'Link copied') : widget.onLink!(address);
     _taps.add(tap);
     return tap;
   }
@@ -273,7 +300,7 @@ class _MarkdownTextState extends State<MarkdownText> {
         for (final piece in parseInline(text))
           TextSpan(
             text: piece.text,
-            recognizer: piece.link != null && piece.link!.startsWith('http') ? _copies(piece.link!) : null,
+            recognizer: piece.link != null && piece.link!.startsWith('http') ? _follows(piece.link!) : null,
             style: TextStyle(
               fontWeight: piece.bold ? FontWeight.w600 : null,
               fontStyle: piece.italic ? FontStyle.italic : null,
@@ -347,7 +374,11 @@ class _MarkdownTextState extends State<MarkdownText> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: mark == '•' ? 20 : 27,
+                width: mark == '•'
+                    ? 20
+                    : mark.length > 2
+                    ? 36
+                    : 27,
                 child: done != null
                     ? Padding(
                         padding: const EdgeInsets.only(top: 4),

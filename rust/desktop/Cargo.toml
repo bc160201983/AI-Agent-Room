@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [features]
 # Lets a test drive the window and take pictures of it. Never part of a release.
-driver = ["gpui-kit/driver", "dep:serde_json"]
+driver = ["gpui-kit/driver"]
 
 [dependencies]
 agent-room-agents = { path = "../agents" }
@@ -20,7 +20,7 @@ async-channel = "2.5"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gpui-kit = "1.1"
 pulldown-cmark = { version = "0.13", default-features = false }
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

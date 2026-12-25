@@ -156,8 +156,8 @@ impl RoomWindow {
     }
 
     fn entries(&self) -> Vec<Entry> {
-        // With another PC's room on the screen, nothing here may change the room of this PC that is behind it.
-        let away = self.remote.is_some();
+        // With another PC's room or a project on the screen, nothing here may change the room of this PC behind it.
+        let away = !self.room_shows();
         let room = self.shown();
         let (stream, busy, folder) = (room.is_workstream(), self.live.busy(&room.id), room.workspace_path.is_some());
         let order = self.order();
@@ -177,16 +177,22 @@ impl RoomWindow {
             }
         }
         for (place, (at, other)) in rooms().enumerate() {
-            let kind = if other.id == room.id { "Open now" } else if other.is_workstream() { "Workstream" } else { "Room" };
+            let kind = if other.id == room.id && !away { "Open now" } else if other.is_workstream() { "Workstream" } else { "Room" };
             let detail = [Some(kind.to_owned()), self.live.busy(&other.id).then(|| "Working".to_owned()), other.workspace_path.as_deref().map(|path| folder_name(path).to_owned())];
             let row = entry("Rooms", format!("room-{}", other.id), if other.is_workstream() { glyph::WORKFLOW } else { glyph::MESSAGE_SQUARE }, other.name.clone(), move |this, window, cx| this.show(at, window, cx)).detail(detail.into_iter().flatten().collect::<Vec<_>>().join(" · "));
             all.push(if place < 9 { row.keys(crate::keys(&(place + 1).to_string())) } else { row });
+        }
+        for line in &self.github.lines {
+            let repo = line.repo.clone();
+            let detail = line.issues.map_or_else(|| line.repo.clone(), |count| format!("{count} open issues"));
+            all.push(entry("GitHub", format!("github-{repo}"), glyph::GITHUB, line.name.clone(), move |this, window, cx| this.open_project(&repo, window, cx)).detail(detail));
         }
         let act = |id: &'static str, glyph: Glyph, title: String, run: fn(&mut RoomWindow, &mut Window, &mut Context<RoomWindow>)| entry("Actions", id, glyph, title, run);
         let kind = if stream { "workstream" } else { "room" };
         all.extend([
             act("new", glyph::PLUS, "New room".into(), |this, window, cx| this.new_room(window, cx)).keys(crate::keys("N")),
             act("new-workstream", glyph::WORKFLOW, "New workstream".into(), |this, window, cx| this.new_stream(window, cx)).keys(crate::keys("Shift N")),
+            act("add-project", glyph::GITHUB, "Add a GitHub project…".into(), |this, window, cx| this.follow_project(window, cx)),
             act("find", glyph::SEARCH, "Find in chat".into(), |this, window, cx| this.open_find(window, cx)).keys(crate::keys("F")).blocked(room.messages.is_empty(), "Nothing to find yet"),
             act("side", glyph::MESSAGE_CIRCLE_QUESTION, "Open the side chat".into(), |this, window, cx| this.open_side(String::new(), window, cx)).detail("Ask without interrupting. Or type /btw in the message box."),
         ]);
@@ -212,6 +218,7 @@ impl RoomWindow {
             act("rename", glyph::PENCIL, format!("Rename {kind}"), |this, window, cx| this.rename(window, cx)),
             act("checkpoint", glyph::BOOKMARK_PLUS, "Save checkpoint".into(), |this, window, cx| this.checkpoint(window, cx)).blocked(busy, WAIT),
             act("archive", glyph::ARCHIVE, format!("Archive {kind}"), |this, window, cx| this.put_away_room(window, cx)),
+            act("delete", glyph::TRASH_2, format!("Delete {kind}…"), |this, window, cx| this.delete_room(window, cx)),
             act("archived", glyph::ARCHIVE_RESTORE, "Archived rooms".into(), |this, window, cx| this.open_archive(window, cx)),
             act("settings", glyph::SETTINGS_2, "Settings".into(), |this, window, cx| this.open_settings(Page::Agents, window, cx)).keys(crate::keys(",")),
         ]);
@@ -238,7 +245,7 @@ impl RoomWindow {
             }).keys("Esc"));
         }
         if away {
-            const ANYWHERE: [&str; 12] = ["new", "new-workstream", "find", "archived", "settings", "clis", "check", "sidebar", "shortcuts", "help", "quit", "stop"];
+            const ANYWHERE: [&str; 13] = ["new", "new-workstream", "add-project", "find", "archived", "settings", "clis", "check", "sidebar", "shortcuts", "help", "quit", "stop"];
             all.retain(|entry| entry.group != "Actions" || ANYWHERE.contains(&entry.id.as_str()));
         }
         all
@@ -420,6 +427,7 @@ impl RoomWindow {
             .child(item("rename-room", glyph::PENCIL, format!("Rename {kind}"), "").on(cx, |this, window, cx| this.rename(window, cx)))
             .child(item("save-checkpoint", glyph::BOOKMARK_PLUS, "Save checkpoint".into(), hint(busy, WAIT)).on(cx, |this, window, cx| this.checkpoint(window, cx)))
             .child(item("archive-room", glyph::ARCHIVE, format!("Archive {kind}"), "").on(cx, |this, window, cx| this.put_away_room(window, cx)))
+            .child(item("delete-this-room", glyph::TRASH_2, format!("Delete {kind}…"), "").on(cx, |this, window, cx| this.delete_room(window, cx)))
             .child(crate::menu::rule())
             .child(item("find-in-chat", glyph::SEARCH, "Find in chat".into(), hint(empty, "Nothing to find yet")).aside(crate::keys("F")).on(cx, |this, window, cx| this.open_find(window, cx)))
             .child(item("open-in", glyph::CODE_XML, format!("Open in {}", self.editor_name()), hint(!folder, NO_FOLDER)).on(cx, |this, window, cx| this.open_outside(None, window, cx)))
