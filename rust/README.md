@@ -29,7 +29,7 @@ runs, so quit it first.
 
 The app writes down every request that it sends to an agent, in `usage\<year>-<month>.jsonl` in its data folder: the tokens,
 the cost, what the request was for, and the provider's own report. No messages are in it. Work from before this version isn't
-in the figures. **Inspector → Costs** shows them for this room or all rooms.
+in the figures. **Costs**, in the panel on the right, shows them for this room or all rooms.
 
 - **Reported, estimated or unknown.** An estimate says "about". What a provider doesn't tell says "Not reported" and never
   counts as zero. Tokens from a cache are part of the input, and reasoning is part of the output, so neither counts twice.

@@ -11,7 +11,7 @@ Install the app from the [latest release](https://github.com/bc160201983/AI-Agen
 1. Open **Settings** and choose how to connect each agent. Installed CLIs use their own model and effort defaults on a fresh setup. You can select a model or type an ID. A green dot means configuration was detected. Use **Test** to check a connection. **Settings → Manage agents** shows whether each CLI is signed in, its plan limits and its models. See [Managing agents](#managing-agents).
 2. **Test** and **Fetch list** use the current draft. **Cancel** discards it. A connection test can send a real request to your chosen provider. Save settings when ready.
 3. Attach individual files with **+** or open a project to give agents access to its files. Requests, attachments, selected evidence and relevant command output may be shared with providers involved in the task.
-4. Choose a mode in the message box. Check the recipients and press **Enter** to send. **Ctrl + N** opens a new room. Room drafts, selected files and terminal logs stay separate while the app is open.
+4. Choose a mode in the message box. Check the recipients and press **Enter** to send. **Ctrl + N** opens a new room. Room drafts, selected files and terminal logs stay separate for each room.
 
 | Mode | How it works |
 | --- | --- |
@@ -54,7 +54,7 @@ A run goes on until the goal is met, however many steps that takes. When the orc
 
 When an agent reaches its plan limit, or its service or your connection is down, another agent on the team stands in. If nobody can answer, the run waits and tries again, every 15 minutes at most for a limit and every 10 for an outage. Activity shows **Asking … again when its limit resets** with the time of the next try. To stop waiting, choose another agent in the workstream’s settings. The computer has to stay on and awake, with the app open.
 
-**Stop** ends the work and puts the current task back on the list. **Continue** carries on with what is left, starting with a task that was stopped partway, also after the app restarts. The agent gets its earlier report on that task and continues from there instead of starting over. In its own copy, what it had made is kept on the task's branch until the task is done. Until then, **Changes** shows it as not in your project. A message you write while it works waits until the run finishes. Choose **Send now** on it to pass it on straight away: each agent at work reads it at its next step, and the orchestrator before its next turn. If you ask it to stop and save, the agents save their work and the orchestrator ends the run, saying what is done and what is left. **Stop** ends the run at once. Choose the orchestrator’s name in the message box to change the goal, models or autonomy. Changes apply from the next step, also while it works, and a task already underway finishes with its agent. You can also ask in the chat, for example “use Claude for the tasks” or “let Claude orchestrate”. The orchestrator can switch to an agent you name, but never changes the team on its own.
+**Stop** ends the work and puts the current task back on the list. **Continue** carries on with what is left, starting with a task that was stopped partway, also after the app restarts. The agent gets its earlier report on that task and continues from there instead of starting over. In its own copy, what it had made is kept on the task's branch until the task is done. The same goes for finished work that Git can't merge, for example because you have changes to the same file that aren't committed, or are in the middle of a merge: the task says what is in the way, and running it again brings the work in. Until then, **Changes** shows it as not in your project. A message you write while it works waits until the run finishes. Choose **Send now** on it to pass it on straight away: each agent at work reads it at its next step, and the orchestrator before its next turn. If you ask it to stop and save, the agents save their work and the orchestrator ends the run, saying what is done and what is left. **Stop** ends the run at once. Choose the orchestrator’s name in the message box to change the goal, models or autonomy. Changes apply from the next step, also while it works, and a task already underway finishes with its agent. You can also ask in the chat, for example “use Claude for the tasks” or “let Claude orchestrate”. The orchestrator can switch to an agent you name, but never changes the team on its own.
 
 Agent CLIs run with their own edit and shell tools turned off, so every change goes through the app. Some agents take that for a read-only project. The app tells them it isn't, and tells the orchestrator to give the task again when an agent says it can't write.
 
@@ -66,10 +66,12 @@ Edits in a workstream are written straight to your folder, without a separate re
 
 | Level | Runs without asking | Asks first |
 | --- | --- | --- |
-| Low | Edits, new files and renames | Every command, and deleting a file |
+| Low | Edits, new files and renames | Every command, and deleting a file in your folder |
 | Medium | Also deleting files, and common test, build and Git status commands | Any other command |
 | High | Also most other commands, such as installing a project package | Commands that look like they delete or move files, change Git history or branches, publish, push, install for the whole computer, use tools such as `curl` or reach outside the project |
 | Full access | Every command | Nothing |
+
+A task that works in its own copy may delete files there at every level, because nothing in your folder changes until its work passes the check and goes in. Except at Full access, commands that name a file with passwords or keys, such as `.env`, ask first, and so do edits to files that other programs start by themselves, such as `.claude`, `.husky` or `.mcp.json`. In its own copy, an agent can't change those files at all, and tells you what should go in them.
 
 This is a safety net, not a sandbox. The app judges a command by its text, so it can miss a harmful one. Tests and builds run your project’s own code, and the app can’t check what that code does. Use version control, and keep High and Full access for projects you can restore. Autonomy only applies to workstreams. In an ordinary room, see [Commands](#commands).
 
@@ -87,7 +89,7 @@ You can keep writing while agents work. Each message waits above the box and sen
 
 To tell a working agent something without stopping it, choose **Send now** (the arrow in a speech bubble) beside a waiting message. The agent reads it before its next step and takes it into account from then on. Your message then shows inside the agent's reply. Works in Lead and Pipeline mode, and for each agent in a workstream. It is not available while the Council answers, or for a message with attached files. An API agent takes a step for each tool it uses, so it reads your message within seconds. A CLI agent runs its own tools inside one step, so it may finish first. If it finishes before reading your message, the message sends as the next one instead.
 
-Waiting messages are saved with their attached files, so they are still there after the app closes or reloads. They come back paused, because the run they were waiting for has ended. Choose **Resume** to send them. Drafts in the message box are not saved.
+Waiting messages are saved with their attached files, so they are still there after the app closes or reloads. They come back paused, because the run they were waiting for has ended. Choose **Resume** to send them. In the Rust app, drafts and their files come back too, also those in the side chat and in the forms for GitHub.
 
 In the Rust app, Claude Code, Codex and Antigravity go on in the same conversation after your next message, a stop, a pause or a restart of the app, so they don't read everything again. See [Going on where an agent was](../rust/README.md#going-on-where-an-agent-was).
 
@@ -209,9 +211,10 @@ Issues are written by strangers, so the agents that sort, draft replies and writ
 - The bell lists approvals, finished replies and failures. **Settings → General** chooses which kinds to keep, whether to show desktop alerts while you are away, and a sound. Clicking a desktop alert opens its room.
 - **Fork** on a reply, or **Room actions → Fork room**, copies the room up to that reply into a new room. Workstreams can't be forked. Both rooms use the same project folder.
 - The side chat works in every room. Start a message with `/btw`, or select text in a reply and choose **Ask in side chat**. **Quote** (Ctrl + L) adds the selected text to your message.
+- In the Rust app, **Tab** and **Shift + Tab** go through every button, with a line around the one you are on, and the arrow keys go through an open menu. **Enter** or **Space** chooses.
 - **Ctrl + K** searches rooms, actions and project files. **Ctrl + /** lists every shortcut, and **Ctrl + F** finds text in the chat.
 - **Room actions → Open in** opens the project in an installed editor such as VS Code, Cursor, Windsurf or Zed. Choose the editor in **Settings → General**.
-- **Room actions → Delete room** in the Rust app deletes the open room for good after you confirm, or archives it instead. In both apps, the bin icon in the archive deletes an archived room for good. Project files and attached images are not touched.
+- **Room actions → Delete room** in the Rust app deletes the open room for good after you confirm, or archives it instead. In both apps, the bin icon in the archive deletes an archived room for good. Project files are not touched. In the Rust app, pictures you sent go with the last room that uses them.
 
 ## Phone
 
@@ -224,8 +227,8 @@ The Android app controls this app from your phone, wherever you are, on as many 
 - Follow the tasks on the **Board**, with a column for each state to swipe between, or as a list. Tap a task for its result, evidence, time and tokens.
 - See in **Overview** what each agent did and with which model, the changed files line by line, the tokens, what the agents remember, and how the room is set up. Approving a change stays on the PC.
 - Start a workstream or a room with **New**, on any PC that is connected. Only what is possible there can be chosen: its connected agents and their models, and branches where the folder is a Git project. In a room you choose which agent leads. Its model is the one set on the PC. The room opens on the phone, and on the PC it is added to the list without changing what is open there.
-- Send a message. While agents work, it goes to them as **Send now**, and they read it at their next step.
-- Approve or decline a command an agent wants to run, from the first screen or in its room.
+- Send a message. While agents work, it goes to them as **Send now**, and they read it at their next step. Words you haven't sent stay in the box, also after Android closes the app.
+- Approve or decline a command an agent wants to run, from the first screen or in its room. For a moment after another command appears or goes, the buttons don't react, so that a second tap can't answer the wrong one.
 - **Stop** the work, or **Continue** a workstream.
 - Look after your projects on [GitHub](#github) through one of your PCs: answer and sort issues, give one to agents, merge pull requests and publish releases. **GitHub** is on the first screen. In a room of such a project, **Overview** has its issue, branch and pull request. In any other room, it connects the room to a project or creates a repository for it.
 - Delete a room with the bin at the top of it. It asks first, and can archive the room instead, so that you can restore it on the PC. Agents at work there are stopped. Project files stay.
@@ -244,7 +247,7 @@ The app listens only on the Tailscale address, never on your local network or th
 
 The phone shows the last 60 messages of a room, and cuts very long replies, with a note that the full text is on the PC. Files stay on the PC. **New**, **GitHub**, **Side chat**, **Overview**, the plan limits and deleting a room need the native Rust app on the PC. With the Electron app, a room shows **Chat** and, for a workstream, **Board**.
 
-The phone app alerts you when a command needs approval or work finishes or stops. By default that works while the app is open. The alert says which room and PC it is about, and opens that room. Turn on **Stay connected in the background** in the phone app's settings to keep all PCs connected while it is in the background, with a quiet notification. Android may still delay alerts while the phone is idle, and closing the app from Recents disconnects it.
+The phone app alerts you when a command needs approval or work finishes or stops. By default that works while the app is open. The alert says which room and PC it is about, and opens that room. Turn on **Stay connected in the background** in the phone app's settings to keep all PCs connected while it is in the background, with a quiet notification. If Android doesn't let the app show alerts, its settings say so, with **Allow** beside it. Android may still delay alerts while the phone is idle, and closing the app from Recents disconnects it.
 
 ## Other PCs
 
@@ -284,9 +287,9 @@ An approved command runs with your user account and can reach files outside the 
 **Read only** blocks file edits, reversions, memory exports and command execution through the app. Locking the room stops its current work. In writable rooms, commands you approve can change project files. Keep project backups or use version control.
 
 - Agents can edit part of a file, create a file, rename or move one, and delete one. A card shows the kind of change and the lines added and removed. When a message has several, **Apply all** applies them together. If an agent changes the same file again before you answer, the card is updated instead of adding another. You can revert an applied change until the file changes again. Agents can only edit plain text files.
-- **Inspector → Changes** lists proposed changes. Auto-apply is off by default. When enabled, it requires an explicit approval from a separate reviewer, and deleting a file still waits for you. If a file changed, refresh the diff and check it carefully. Refresh combines the change with the current file when they don’t overlap. When they do, it compares the two versions and may show removal of newer edits. Ask for a new edit to preserve those changes.
-- **Inspector → Terminal** sets the test command and enables optional Pipeline verification. Automatic tests require the proposed changes to be applied. For manually applied changes, use **Verify** next to a change. The app checks the file contents before and after testing. A result describes that check at that time.
-- **Inspector → Costs** shows estimated API spend. A cap of zero disables that limit. Paid calls reserve an estimated allowance before dispatch. Estimates use a local table of each provider's listed prices. For OpenRouter, the app reads the current price list before a request and records the charge OpenRouter reports. A model without a listed price is counted at a high rate, so a cap may stop a run early. **Settings** shows the price used for an API model. Estimates may differ from invoices, particularly for interrupted requests. CLI and local Ollama usage count as zero in this view. The Rust app also counts tokens and cache use, shows what plan work would cost through an API, and has token limits for CLI agents. See [its page](../rust/README.md#tokens-costs-and-compaction).
+- **Changes**, in the panel on the right, lists proposed changes. Auto-apply is off by default. When enabled, it requires an explicit approval from a separate reviewer, and deleting a file still waits for you. If a file changed, refresh the diff and check it carefully. Refresh combines the change with the current file when they don’t overlap. When they do, it compares the two versions and may show removal of newer edits. Ask for a new edit to preserve those changes.
+- **Terminal** there sets the test command and enables optional Pipeline verification. Automatic tests require the proposed changes to be applied. For manually applied changes, use **Test** next to a change. The app checks the file contents before and after testing. A result describes that check at that time.
+- **Costs** there shows estimated API spend. A cap of zero disables that limit. Paid calls reserve an estimated allowance before dispatch. Estimates use a local table of each provider's listed prices. For OpenRouter, the app reads the current price list before a request and records the charge OpenRouter reports. A model without a listed price is counted at a high rate, so a cap may stop a run early. **Settings** shows the price used for an API model. Estimates may differ from invoices, particularly for interrupted requests. CLI and local Ollama usage count as zero in this view. The Rust app also counts tokens and cache use, shows what plan work would cost through an API, and has token limits for CLI agents. See [its page](../rust/README.md#tokens-costs-and-compaction).
 
 ## History and recovery
 

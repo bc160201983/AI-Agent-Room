@@ -16,7 +16,7 @@ The app keeps each PC's address and key in Android's encrypted storage. Open a P
 
 ## Alerts
 
-The app alerts you when an agent wants to run a command and when work finishes or stops in a room you aren't looking at. The alert says which PC the room is on, and tapping it opens the room. By default this works while the app is open. **Stay connected in the background** in the app's settings keeps the app running in the background with a quiet notification, so alerts still arrive. Android may delay them while the phone is idle, and closing the app from Recents disconnects it.
+The app alerts you when an agent wants to run a command and when work finishes or stops in a room you aren't looking at. The alert says which PC the room is on, and tapping it opens the room. By default this works while the app is open. If Android doesn't let the app show alerts, its settings say so. **Stay connected in the background** in the app's settings keeps the app running in the background with a quiet notification, so alerts still arrive. Android may delay them while the phone is idle, and closing the app from Recents disconnects it.
 
 ## Build
 

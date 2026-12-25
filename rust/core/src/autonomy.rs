@@ -1,4 +1,5 @@
-//! Which commands an agent may run without asking. Mirrors `shared/autonomy.ts`.
+//! Which commands an agent may run without asking. It started as a copy of `shared/autonomy.ts`, and is stricter on
+//! purpose: it sees through more ways to write the same command.
 
 use crate::catalog::pattern;
 use crate::model::{Autonomy, CommandRules};
