@@ -5,6 +5,7 @@
 use agent_room_core::json::Num;
 use agent_room_core::model::{MessageRole, ProviderId, RoomMessage};
 use agent_room_core::rooms::now_ms;
+use crate::cli::INSTRUCTIONS;
 use crate::events::patterns;
 use serde_json::Value;
 use std::fs::{self, File};
@@ -18,6 +19,8 @@ const LARGEST: u64 = 64 * 1024 * 1024;
 const MOST_MESSAGES: usize = 600;
 const LONGEST: usize = 40_000;
 pub const LISTED: usize = 40;
+/// Most of the newest ones can be the rooms' own.
+const LOOKED_AT: usize = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -205,16 +208,16 @@ pub fn list(source: Source, root: &Path) -> Vec<Session> {
         Some((file, changed, about.len()))
     }).collect();
     all.sort_by(|a, b| b.1.total_cmp(&a.1));
-    all.truncate(LISTED);
-    all.into_iter().filter_map(|(file, updated_at, size)| {
+    all.into_iter().take(LOOKED_AT).filter_map(|(file, updated_at, size)| {
         let mut head = Vec::new();
         File::open(&file).ok()?.take(HEAD).read_to_end(&mut head).ok()?;
         let found = read(source, &head);
-        if found.turns.is_empty() {
+        // The rooms' own conversations with the agent are in there too.
+        if found.turns.iter().find(|turn| turn.user).is_none_or(|first| first.text.starts_with(INSTRUCTIONS)) {
             return None;
         }
         Some(Session { file: file.strip_prefix(root).ok()?.to_owned(), title: found.title.unwrap_or_else(|| "Untitled session".into()), folder: found.folder, updated_at, size })
-    }).collect()
+    }).take(LISTED).collect()
 }
 
 /// Reads one of the listed conversations.
@@ -309,6 +312,8 @@ mod tests {
             says("assistant", "Added."),
         ]);
         write(root.path(), "2026/12/21/history.jsonl", &[says("user", "No")]);
+        // A room's own conversation with the agent.
+        write(root.path(), "2026/12/21/rollout-2.jsonl", &[says("user", "# AGENTS.md instructions for x"), says("user", &format!("{INSTRUCTIONS}\nYou are ChatGPT")), says("assistant", "Hi")]);
         let list = list(Source::Codex, root.path());
         assert_eq!((list.len(), list[0].title.as_str()), (1, "Add a test"));
         let imported = import(Source::Codex, root.path(), &list[0].file).unwrap();

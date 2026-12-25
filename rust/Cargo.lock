@@ -194,6 +194,7 @@ name = "agent-room-agents"
 version = "0.1.0"
 dependencies = [
  "agent-room-core",
+ "agent-room-engine",
  "base64 0.22.1",
  "chrono",
  "flate2",

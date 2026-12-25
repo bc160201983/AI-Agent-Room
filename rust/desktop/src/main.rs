@@ -13,6 +13,7 @@ mod console;
 mod council;
 mod dock;
 mod editor;
+mod figures;
 mod find;
 mod format;
 mod general;
@@ -41,6 +42,7 @@ mod theme;
 mod timeline;
 mod topbar;
 mod tray;
+mod usage;
 mod window;
 mod work;
 

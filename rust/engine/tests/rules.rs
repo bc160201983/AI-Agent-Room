@@ -519,7 +519,7 @@ fn stops_giving_out_work_at_the_time_limit() {
         ("orchestrator", 1) => asks(vec![add("One\nTwo")]),
         ("orchestrator", 2) => asks(vec![run(1, json!({}))]),
         ("orchestrator", _) => {
-            assert!(request.tools.is_empty() && request.system_prompt.contains("time limit"));
+            assert!(request.tools.is_empty() && request.messages.last().unwrap().content.contains("time limit"));
             says("One is done, two is left.")
         }
         _ if request.messages.len() == 1 => { std::thread::sleep(Duration::from_millis(700)); asks(vec![call("read_file", json!({ "path": "a.txt" }))]) }
@@ -676,7 +676,7 @@ fn stops_giving_out_work_at_the_spending_limit() {
         ("orchestrator", 1) => asks(vec![add("One\nTwo")]),
         ("orchestrator", 2) => asks(vec![run(1, json!({}))]),
         ("orchestrator", _) => {
-            assert!(request.tools.is_empty() && request.system_prompt.contains("spending limit"));
+            assert!(request.tools.is_empty() && request.messages.last().unwrap().content.contains("spending limit"));
             says("One is done, two is left.")
         }
         _ if request.messages.len() == 1 => asks(vec![call("read_file", json!({ "path": "a.txt" }))]),

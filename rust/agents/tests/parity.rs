@@ -1,5 +1,8 @@
 //! The Rust app must send its agents exactly what the TypeScript app sends, and make the same of their answers.
 //! `parity.json` comes from `npm run parity:rust`.
+//!
+//! Three things differ on purpose, because this app also accounts for what an agent used: every command-line agent is
+//! asked for events, Claude Code gets the conversation in parts, and Claude's API is asked to keep it in its cache.
 #![cfg(windows)]
 
 mod common;
@@ -91,11 +94,64 @@ fn expected(row: &Value) -> Value {
     json!({ "reply": reply })
 }
 
+/// The recorded command line, with events asked for where the TypeScript app asks for plain text.
+fn with_events(args: &Value, ask: &Value) -> Value {
+    let mut args: Vec<String> = read(args);
+    let quiet = !ask["watch"].as_str().unwrap_or("").contains("work");
+    match ask["providerId"].as_str().unwrap() {
+        "claude" => {
+            args.splice(1..1, ["--input-format".to_owned(), "stream-json".into()]);
+            if quiet {
+                assert_eq!(args[3..6], ["--output-format", "text", "--no-session-persistence"]);
+                args[4] = "stream-json".into();
+                args.splice(6..6, ["--verbose".to_owned(), "--include-partial-messages".into()]);
+            }
+        }
+        "chatgpt" if quiet => args.insert(4, "--json".into()),
+        _ => {
+            if let Some(at) = args.iter().position(|a| a == "-o") {
+                assert_eq!(args[at + 1], if quiet { "text" } else { "stream-json" });
+                args[at + 1] = "stream-json".into();
+            }
+        }
+    }
+    json!(args)
+}
+
+/// The recorded input of Claude Code, and the parts it gets now. The same words are in both, apart from the last line.
+fn assert_same_words(recorded: &str, sent: &str) {
+    let sent: Value = serde_json::from_str(sent).unwrap();
+    let parts: Vec<&str> = sent["message"]["content"].as_array().unwrap().iter().map(|part| part["text"].as_str().unwrap()).collect();
+    let (old, new) = ("\n\nRespond concisely and directly to the latest user or tool output above.", "The conversation so far follows. Respond concisely and directly to its latest user or tool output.\n\n");
+    let (sent, recorded) = (parts.join("\n\n"), recorded.strip_suffix(old).unwrap().to_owned());
+    // Attached pictures are named before the conversation now.
+    let (talk, pictures) = recorded.split_once("\n\nThe user attached these images").map_or((recorded.as_str(), String::new()), |(talk, rest)| (talk, format!("The user attached these images{rest}\n\n")));
+    assert_eq!(sent, talk.replacen("=== CONVERSATION ===", &format!("{pictures}{new}=== CONVERSATION ==="), 1));
+}
+
+/// Takes out what asks Claude to keep a request in its cache. Everything else must be the same.
+fn without_cache(mut body: Value, claude: bool) -> Value {
+    if !claude || !body["tools"].is_array() {
+        return body;
+    }
+    assert_eq!(body.as_object_mut().unwrap().shift_remove("cache_control"), Some(json!({ "type": "ephemeral" })));
+    body["system"] = body["system"][0]["text"].clone();
+    for message in body["messages"].as_array_mut().unwrap() {
+        let Some(blocks) = message["content"].as_array_mut() else { continue };
+        let marked = blocks.last_mut().is_some_and(|block| block.as_object_mut().unwrap().shift_remove("cache_control").is_some());
+        // A single text is written as a string without one.
+        if marked && blocks.len() == 1 && blocks[0]["type"] == "text" {
+            message["content"] = blocks[0]["text"].clone();
+        }
+    }
+    body
+}
+
 #[test]
 fn command_lines_and_prompts() {
     for row in rows("args") {
         let program = row["program"].as_str().unwrap();
-        assert_eq!(json!(build_args(&request(&row["ask"]), Path::new(program))), row["args"], "{program} {}", row["ask"]);
+        assert_eq!(json!(build_args(&request(&row["ask"]), Path::new(program))), with_events(&row["args"], &row["ask"]), "{program} {}", row["ask"]);
     }
     for row in rows("prompts") {
         assert_eq!(build_prompt(&request(&row["ask"]), true), row["prompt"].as_str().unwrap());
@@ -135,8 +191,8 @@ fn what_the_programs_report() {
         }
         let end = stream.end();
         let mut ours = json!({ "text": end.text, "model": end.model, "error": end.error.unwrap_or_default() });
-        end.input_tokens.inspect(|n| ours["inputTokens"] = (*n).into());
-        end.output_tokens.inspect(|n| ours["outputTokens"] = (*n).into());
+        end.spent.usage.input.known().inspect(|n| ours["inputTokens"] = (*n).into());
+        end.spent.usage.output.known().inspect(|n| ours["outputTokens"] = (*n).into());
         assert_eq!(ours, row["end"], "{name}");
         assert_eq!(json!(*events.lock().unwrap()), row["events"], "{name}");
     }
@@ -155,7 +211,11 @@ fn whole_runs_of_the_programs() {
                 (request.watch, request.cli_path) = (watch, Some(stage.program.clone()));
                 assert_eq!(outcome(&Agents::new(), &request), expected(&row), "{name}");
                 let seen = stage.seen();
-                assert_eq!((&seen["args"], &seen["input"]), (&row["seen"]["args"], &row["seen"]["input"]), "{name}");
+                assert_eq!(seen["args"], with_events(&row["seen"]["args"], &row["ask"]), "{name}");
+                match (seen["input"].as_str(), row["seen"]["input"].as_str()) {
+                    (Some(ours), Some(theirs)) if row["ask"]["providerId"] == "claude" && !theirs.is_empty() => assert_same_words(theirs, ours),
+                    _ => assert_eq!(seen["input"], row["seen"]["input"], "{name}"),
+                }
                 if row["events"].is_array() {
                     assert_eq!(json!(*events.lock().unwrap()), row["events"], "{name}");
                 }
@@ -213,7 +273,8 @@ fn web_requests_and_their_answers() {
         assert_eq!(asked.len(), sent.len(), "{name}");
         for (ours, theirs) in asked.iter().zip(sent) {
             assert_eq!((ours.method.as_str(), &ours.path[1..]), ("POST", theirs["url"].as_str().unwrap().split_once("://").unwrap().1), "{name}");
-            assert_eq!(serde_json::from_slice::<Value>(&ours.body).unwrap(), theirs["body"], "{name}");
+            let claude = row["ask"]["providerId"] == "claude";
+            assert_eq!(without_cache(serde_json::from_slice(&ours.body).unwrap(), claude), theirs["body"], "{name}");
             let headers = theirs["headers"].as_object().unwrap();
             for (header, value) in headers {
                 assert_eq!(ours.header(header), value.as_str(), "{name} {header}");

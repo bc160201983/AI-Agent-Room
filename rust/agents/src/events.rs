@@ -7,7 +7,9 @@
 use crate::cancel::Cancel;
 use crate::types::*;
 use agent_room_core::json::{self, Num};
+use agent_room_core::ledger::PlanWindow;
 use agent_room_core::model::*;
+use agent_room_core::usage::{Count, Report, Source, Usage};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -146,9 +148,18 @@ enum PlanCall {
 pub struct Outcome {
     pub text: String,
     pub model: String,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
+    /// Nothing in it when the program didn't get to its report.
+    pub spent: Spent,
     pub error: Option<String>,
+}
+
+/// What one of the requests that Claude Code makes during its turn reported.
+struct Inner {
+    id: String,
+    usage: Value,
+    /// Its output is final. Until then the count is only a start.
+    ended: bool,
+    helper: bool,
 }
 
 pub struct CliEvents {
@@ -164,8 +175,14 @@ pub struct CliEvents {
     model: String,
     error: String,
     completed: bool,
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
+    /// Whether the program wrote any events at all.
+    heard: bool,
+    report: Option<Report>,
+    /// What parts of the turn reported, for one that never ends: requests of Claude Code, or steps of Antigravity.
+    inner: Vec<Inner>,
+    shortened: Vec<Shortened>,
+    plan_windows: Vec<PlanWindow>,
+    charged: bool,
     pending: Vec<(String, u32)>,
     steps: u32,
 
@@ -176,7 +193,10 @@ pub struct CliEvents {
     /// Room tool requests from the agent's earlier messages in this run.
     asked: Vec<String>,
 
-    agy_conversation: String,
+    /// The program's own name for the conversation.
+    session: String,
+    /// What the conversation had used before this run, when it isn't new.
+    earlier: Option<Value>,
     agy_step: Option<i64>,
     agy_finished: Vec<String>,
     blocked_read: bool,
@@ -196,20 +216,42 @@ impl CliEvents {
             model: String::new(),
             error: String::new(),
             completed: false,
-            input_tokens: None,
-            output_tokens: None,
+            heard: false,
+            report: None,
+            inner: Vec::new(),
+            shortened: Vec::new(),
+            plan_windows: Vec::new(),
+            charged: false,
             pending: Vec::new(),
             steps: 0,
             plan_calls: HashMap::new(),
             claude_tasks: Vec::new(),
             last_plan: None,
             asked: Vec::new(),
-            agy_conversation: String::new(),
+            session: String::new(),
+            earlier: None,
             agy_step: None,
             agy_finished: Vec::new(),
             blocked_read: false,
             following_up: false,
         }
+    }
+
+    /// The program carries on in a conversation that used this much, and where the agent had this to-do list.
+    pub(crate) fn carry_on(&mut self, earlier: Option<Value>, tasks: Vec<(String, PlanStep)>) {
+        (self.earlier, self.claude_tasks) = (earlier, tasks);
+    }
+
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub(crate) fn tasks(&self) -> &[(String, PlanStep)] {
+        &self.claude_tasks
+    }
+
+    pub fn heard(&self) -> bool {
+        self.heard
     }
 
     pub fn turn_complete(&self) -> bool {
@@ -260,6 +302,7 @@ impl CliEvents {
             if line.trim_start().starts_with('{')
                 && let Ok(event) = json::parse::<Value>(line)
             {
+                self.heard |= event["type"].is_string() || event["event"].is_string();
                 self.event(&event);
             }
         }
@@ -343,13 +386,118 @@ impl CliEvents {
         }
     }
 
-    fn usage(&mut self, data: &Value) {
-        let count = |long: &str, short: &str| {
-            let value = if data[long].is_null() { &data[short] } else { &data[long] };
-            value.as_f64().map(|n| n.max(0.0) as u64)
+    fn usage(&mut self, source: Source, raw: Value) {
+        let report = match &self.earlier {
+            Some(earlier) => Report::continued(source, raw, earlier, &self.steps_used()),
+            None => Report::new(source, raw),
         };
-        self.input_tokens = count("input_tokens", "input").or(self.input_tokens);
-        self.output_tokens = count("output_tokens", "output").or(self.output_tokens);
+        self.report = report.filter(|report| !report.usage().is_missing()).or(self.report.take());
+    }
+
+    fn inner(&mut self, id: &str, usage: &Value, ended: bool, helper: bool) {
+        if !usage.is_object() {
+            return;
+        }
+        match self.inner.iter_mut().find(|known| known.id == id) {
+            // Claude Code repeats a message for each of its parts, with the same usage.
+            Some(known) if !known.ended || ended => {
+                if let (Some(known), Some(usage)) = (known.usage.as_object_mut(), usage.as_object()) {
+                    known.extend(usage.clone());
+                }
+                known.ended |= ended;
+            }
+            Some(_) => {}
+            None => self.inner.push(Inner { id: id.to_owned(), usage: usage.clone(), ended, helper }),
+        }
+    }
+
+    /// Claude Code's own requests, one at a time, and what it says about its plan.
+    fn claude_usage(&mut self, e: &Value) {
+        let helper = truthy(&e["parent_tool_use_id"]);
+        match (field(&e["type"]), field(&e["subtype"])) {
+            ("stream_event", _) => {
+                let event = &e["event"];
+                match field(&event["type"]) {
+                    "message_start" => {
+                        self.context_after(&event["message"]["usage"], helper);
+                        self.inner(field(&event["message"]["id"]), &event["message"]["usage"], false, helper);
+                    }
+                    "message_delta" => {
+                        if let Some(id) = self.inner.iter().rev().find(|i| i.helper == helper).map(|i| i.id.clone()) {
+                            self.inner(&id, &event["usage"], true, helper);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ("assistant", _) => {
+                self.context_after(&e["message"]["usage"], helper);
+                self.inner(field(&e["message"]["id"]), &e["message"]["usage"], false, helper);
+            }
+            ("system", "init") => {
+                self.session = field(&e["session_id"]).to_owned();
+                self.charged |= !matches!(field(&e["apiKeySource"]), "" | "none" | "oauth");
+            }
+            ("system", "compact_boundary") => {
+                let about = &e["compact_metadata"];
+                let size = |name: &str| about[name].as_u64().map_or(Count::Missing, Count::Exact);
+                self.shortened.push(Shortened { automatic: about["trigger"] != "manual", before: size("pre_tokens"), after: size("post_tokens") });
+            }
+            ("rate_limit_event", _) => {
+                let info = &e["rate_limit_info"];
+                self.charged |= info["isUsingOverage"] == true;
+                let window = |(name, w): (&String, &Value)| {
+                    let used = w["utilization"].as_f64().filter(|n| n.is_finite() && *n >= 0.0)?;
+                    Some(PlanWindow { name: name.clone(), percent: (used * 100.0).round() as u32, resets_at: w["resetsAt"].as_u64() })
+                };
+                let windows: Vec<_> = info["unifiedWindows"].as_object().into_iter().flatten().filter_map(window).collect();
+                if !windows.is_empty() {
+                    self.plan_windows = windows;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The first request after a compaction shows how large the conversation is now.
+    fn context_after(&mut self, usage: &Value, helper: bool) {
+        if let Some(last) = self.shortened.last_mut().filter(|s| s.after.is_missing() && !helper)
+            && let Some(report) = Report::new(Source::ClaudeApi, usage.clone())
+        {
+            last.after = report.usage().input;
+        }
+    }
+
+    /// Everything the program said it used, also when it was stopped on the way.
+    fn spent(&self) -> Spent {
+        let known = Spent { shortened: self.shortened.clone(), plan: self.plan_windows.clone(), charged: self.charged, ..Default::default() };
+        if let Some(report) = &self.report {
+            return Spent { usage: report.usage(), report: Some(report.clone()), ..known };
+        }
+        let usage = self.steps_used();
+        // A sum of parts isn't a report of the provider's own, so it isn't kept as one.
+        Spent { usage, ..known }
+    }
+
+    /// What the requests of this run used so far, as far as the program told.
+    fn steps_used(&self) -> Usage {
+        let source = if self.provider == ProviderId::Claude { Source::ClaudeApi } else { Source::Antigravity };
+        let mut usage = Usage::default();
+        for inner in &self.inner {
+            let Some(report) = Report::new(source, inner.usage.clone()) else { continue };
+            let mut part = report.usage();
+            if part.is_missing() {
+                continue;
+            }
+            if !inner.ended {
+                part.output = Count::About(part.output.known().unwrap_or(0));
+            }
+            usage.add(&part);
+        }
+        if let (Count::About(n), Some(false)) = (usage.output, self.inner.last().map(|i| i.ended)) {
+            usage.output = Count::About(n + estimate_tokens(&self.text));
+        }
+        usage
     }
 
     fn fail(&mut self, message: &str, otherwise: &str) {
@@ -357,6 +505,7 @@ impl CliEvents {
     }
 
     fn claude(&mut self, e: &Value) {
+        self.claude_usage(e);
         // A subagent's messages aren't the reply.
         if truthy(&e["parent_tool_use_id"]) {
             return;
@@ -396,11 +545,12 @@ impl CliEvents {
             "result" => {
                 self.completed = true;
                 if truthy(&e["is_error"]) || e["subtype"] != "success" {
-                    self.fail(field(&e["result"]), "Claude stopped before completing the response.");
+                    self.fail(first(&[&e["result"], &e["errors"][0]]), "Claude stopped before completing the response.");
                 } else {
                     self.replace(field(&e["result"]));
                 }
-                self.usage(&e["usage"]);
+                let keep = ["usage", "modelUsage", "total_cost_usd", "num_turns"];
+                self.usage(Source::ClaudeCli, keep.into_iter().filter(|name| !e[*name].is_null()).map(|name| (name.to_owned(), e[name].clone())).collect());
             }
             _ => {}
         }
@@ -409,9 +559,10 @@ impl CliEvents {
     fn codex(&mut self, e: &Value) {
         let item = &e["item"];
         match field(&e["type"]) {
+            "thread.started" => self.session = field(&e["thread_id"]).to_owned(),
             "turn.completed" => {
                 self.completed = true;
-                self.usage(&e["usage"]);
+                self.usage(Source::Codex, e["usage"].clone());
             }
             "turn.failed" => self.fail(field(&e["error"]["message"]), "Codex failed to complete the turn."),
             stage @ ("item.started" | "item.updated" | "item.completed") => {
@@ -460,15 +611,15 @@ impl CliEvents {
     fn antigravity(&mut self, e: &Value) {
         let kind = field(&e["event"]);
         if kind == "init" {
-            if self.agy_conversation.is_empty() {
-                self.agy_conversation = field(&e["conversation_id"]).to_owned();
+            if self.session.is_empty() {
+                self.session = field(&e["conversation_id"]).to_owned();
                 self.model = field(&e["init"]["model"]).to_owned();
             }
             return;
         }
         let data = if kind == "result" { &e["result"] } else { &e["step_update"] };
         let conversation = first(&[&data["conversation_id"], &e["conversation_id"]]);
-        let other = !conversation.is_empty() && !self.agy_conversation.is_empty() && conversation != self.agy_conversation;
+        let other = !conversation.is_empty() && !self.session.is_empty() && conversation != self.session;
         if other || self.completed {
             return;
         }
@@ -479,6 +630,9 @@ impl CliEvents {
             return;
         }
         let index = data["step_index"].as_i64();
+        if data["usage"].is_object() {
+            self.inner(&index.unwrap_or_default().to_string(), &data["usage"], true, false);
+        }
         let step_type = field(&data["step_type"]);
         if step_type == "agent_response" || (!truthy(&data["step_type"]) && truthy(&data["text_delta"])) {
             if index.is_some() && self.agy_step != index {
@@ -534,7 +688,7 @@ impl CliEvents {
 
     fn antigravity_result(&mut self, data: &Value) {
         self.completed = true;
-        self.usage(&data["usage"]);
+        self.usage(Source::Antigravity, data["usage"].clone());
         let response = field(&data["response"]);
         if !response.trim().is_empty() {
             self.replace(response);
@@ -590,7 +744,7 @@ impl CliEvents {
                 if e["status"] == "error" {
                     self.fail(field(&e["error"]["message"]), "Gemini failed to complete the turn.");
                 }
-                self.usage(&e["stats"]);
+                self.usage(Source::GeminiCli, e["stats"].clone());
             }
             _ => {}
         }
@@ -701,8 +855,7 @@ impl CliEvents {
         Outcome {
             text,
             model: self.model.clone(),
-            input_tokens: self.input_tokens,
-            output_tokens: self.output_tokens,
+            spent: self.spent(),
             error: Some(error.to_owned()).filter(|e| !e.is_empty()),
         }
     }

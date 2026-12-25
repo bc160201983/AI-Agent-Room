@@ -1,9 +1,9 @@
-//! The fields of the side panel: the user's own terminal, the spending caps and the room's memory.
-//! Mirrors `TerminalTab`, `CostsTab` and `MemoryTab` in `src/components/InspectorPanel.tsx`.
+//! The fields of the side panel: the user's own terminal, the caps and limits, and the room's memory.
+//! Mirrors `TerminalTab` and `MemoryTab` in `src/components/InspectorPanel.tsx`. `usage.rs` draws the Costs panel.
 
 use crate::format::grouped;
 use crate::glyphs as glyph;
-use crate::icons::{icon, mark};
+use crate::icons::icon;
 use crate::live::{Back, Log};
 use crate::composer::Draft;
 use crate::menu::{button, small, switch};
@@ -11,7 +11,7 @@ use crate::settings::link;
 use crate::setup::well;
 use crate::theme::*;
 use crate::window::{RoomWindow, heading, mono, named, small_button, tip};
-use agent_room_core::catalog::{PROVIDERS, short_label};
+use agent_room_core::catalog::PROVIDERS;
 use agent_room_core::context::js_end;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
@@ -22,13 +22,20 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 /// A field that follows a saved value until someone writes in it.
-struct Field<M: InputModeKind> {
+pub struct Field<M: InputModeKind> {
     state: Entity<InputBaseState<M>>,
     /// The saved value it was last filled with, and the room that belongs to.
     shown: (String, String),
 }
 
+/// A field of one line.
+pub type Line = Field<InputMode>;
+
 impl<M: InputModeKind> Field<M> {
+    pub fn state(&self) -> &Entity<InputBaseState<M>> {
+        &self.state
+    }
+
     fn follow(&mut self, room: &str, saved: &str, window: &mut Window, cx: &mut App) {
         // What is being written stays, also when an agent changes the same thing meanwhile.
         let writing = self.shown.0 == room && self.state.read(cx).focus_handle(cx).is_focused(window) && *self.state.read(cx).value() != *self.shown.1;
@@ -41,7 +48,7 @@ impl<M: InputModeKind> Field<M> {
     }
 
     /// What was written, when it isn't what is saved.
-    fn changed(&mut self, cx: &App) -> Option<(String, String)> {
+    pub fn changed(&mut self, cx: &App) -> Option<(String, String)> {
         let text = self.state.read(cx).value().to_string();
         if self.shown.0.is_empty() || text == self.shown.1 {
             return None;
@@ -73,10 +80,12 @@ static LISTS: [List; 4] = [
 const EVERYWHERE: &str = "settings";
 
 pub struct Fields {
-    command: Field<InputMode>,
-    session_cap: Field<InputMode>,
-    task_cap: Field<InputMode>,
-    orders: Vec<Field<InputMode>>,
+    command: Line,
+    pub session_cap: Line,
+    pub task_cap: Line,
+    pub orders: Vec<Line>,
+    /// The user's own limit for each agent on a plan.
+    pub limits: Vec<Line>,
     goal: Field<TextareaMode>,
     brief: Field<TextareaMode>,
     additions: Vec<Entity<InputState>>,
@@ -117,6 +126,7 @@ impl Fields {
             session_cap: line("0", keep, window, cx),
             task_cap: line("0", keep, window, cx),
             orders: PROVIDERS.iter().map(|_| line("1", keep, window, cx)).collect(),
+            limits: PROVIDERS.iter().map(|_| line("No limit", keep, window, cx)).collect(),
             goal: area("What is the room solving right now?", 2, window, cx),
             brief: area("", 4, window, cx),
             additions,
@@ -145,6 +155,10 @@ impl RoomWindow {
                 field.follow(EVERYWHERE, &(*config.fallback_priority).to_string(), window, cx);
             }
         }
+        for (id, field) in PROVIDERS.iter().zip(&mut fields.limits) {
+            let tokens = settings.usage_limits.as_ref().and_then(|all| all.agents.get(id)).map_or(0.0, |limit| *limit.tokens);
+            field.follow(EVERYWHERE, &if tokens > 0.0 { grouped(tokens) } else { String::new() }, window, cx);
+        }
     }
 
     /// Saves what was written in the side panel.
@@ -160,6 +174,17 @@ impl RoomWindow {
         }
         if let Some((room, brief)) = brief {
             self.change_memory(room, move |memory| memory.rolling_brief = brief, window, cx);
+        }
+        let limits = self.fields.written_limits(cx);
+        if !limits.is_empty() {
+            self.fields.limits.iter_mut().for_each(|field| field.shown.1.clear());
+            self.change_limits(window, cx, move |all| for (id, tokens) in &limits {
+                let limit = all.agents.entry(id.clone()).or_default();
+                limit.tokens = (*tokens).into();
+                if *limit.hours <= 0.0 {
+                    limit.hours = 5.0.into();
+                }
+            });
         }
         let fields = &mut self.fields;
         let (session, task) = (fields.session_cap.changed(cx), fields.task_cap.changed(cx));
@@ -200,6 +225,7 @@ impl RoomWindow {
             Ok((settings, engine.store.costs(), engine.settings()))
         }, |this, (settings, costs, team), _, cx| {
             (this.settings, this.costs, this.team) = (settings.into(), costs.into(), Some(team.into()));
+            this.count_again();
             cx.notify();
         });
     }
@@ -313,50 +339,6 @@ impl RoomWindow {
                     })))
                     .child(small("send-terminal", "Send output to room", false).child(icon(glyph::SEND, 13.0, TEXT)).child("Send output to room").tooltip(tip("Asks the agents to find the cause of the errors in the latest output and suggest a fix.")).when(!has_output, |this| this.opacity(0.45)).when(has_output, |this| this.on_click(cx.listener(|this, _, window, cx| this.send_log(window, cx))))),
             )
-    }
-
-    // --- Costs
-
-    pub fn costs_panel(&self, cx: &Context<Self>) -> Div {
-        let words = |text: String| div().text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(text);
-        let cap = |label: &'static str, field: &Field<InputMode>| div().flex_1().min_w_0().child(words(label.into()).mb(px(7.))).child(well(Input::new(&field.state).aria_label(label)).h(px(33.)));
-        let rows = PROVIDERS.iter().zip(&self.fields.orders).filter_map(|(id, order)| Some((self.settings.providers.get(id)?, self.costs.by_provider.get(id)?, order)));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(22.))
-            .child(
-                div().flex().items_end().justify_between().gap(px(12.))
-                    .child(div().child(words("Estimated spend since reset".into())).child(div().text_size(px(23.)).line_height(px(31.)).child(format!("${:.4}", *self.costs.total_cost_usd))))
-                    .child(small("reset-costs", "Reset Counter", false).child(icon(glyph::ROTATE_CCW, 13.0, TEXT)).child("Reset Counter").tooltip(tip("Sets the spending and the usage of every agent back to zero. What rooms have used stays in their messages.")).on_click(cx.listener(|this, _, window, cx| this.work(window, cx, |engine| engine.reset_costs(), |this, costs, _, cx| {
-                        this.costs = costs.into();
-                        cx.notify();
-                    })))),
-            )
-            .child(
-                div()
-                    .child(div().flex().gap(px(9.)).mb(px(10.)).child(cap("Session cap ($)", &self.fields.session_cap)).child(cap("Cap for each task ($)", &self.fields.task_cap)))
-                    .child(words("Set 0 for no cap. Requests reserve an estimate before they start. Actual charges may differ. Models without a listed price count at a high rate, so a cap may stop a run early. CLI usage is excluded.".into())),
-            )
-            .child(div().child(heading("Usage and fallback order")).children(rows.map(|(cfg, used, order)| {
-                let label = format!("{} fallback order", short_label(&cfg.id));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(13.))
-                    .py(px(9.))
-                    .border_b_1()
-                    .border_color(c(LINE))
-                    .child(mark(&cfg.id, 16.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().flex().items_baseline().gap(px(5.)).child(short_label(&cfg.id).to_owned()).child(div().text_size(px(12.5)).text_color(c(FAINT)).child(cfg.mode.as_str().to_uppercase())))
-                            .child(words(format!("{} requests, {} tokens, ${:.4}", *used.requests, grouped(*used.input_tokens + *used.output_tokens), *used.cost_usd)).text_size(px(13.))),
-                    )
-                    .child(div().flex_none().flex().items_center().gap(px(10.)).text_size(px(13.5)).text_color(c(MUTED)).child("Order").child(div().w(px(46.)).child(well(Input::new(&order.state).aria_label(label)).h(px(30.)))))
-            })))
     }
 
     // --- Memory

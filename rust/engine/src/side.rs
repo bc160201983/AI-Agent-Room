@@ -10,6 +10,7 @@ use agent_room_agents::{Role, Tool, Turn};
 use agent_room_core::catalog::short_label;
 use agent_room_core::changes::change_label;
 use agent_room_core::context::{js_start, memory_for_prompt};
+use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use serde_json::json;
 use std::sync::Mutex;
@@ -51,7 +52,7 @@ impl Run {
             "=== FILE CHANGES ===", &changes(&room),
             "=== LATEST FROM THE MAIN CHAT ===", &said,
         ].join("\n");
-        let answer = self.inspect(room.workspace_path.as_deref(), &agent, settings, &Route { quiet: true, ..Default::default() }, &Seen::default(),
+        let answer = self.inspect(room.workspace_path.as_deref(), &agent, settings, &Route { quiet: true, purpose: Purpose::SideChat, ..Default::default() }, &Seen::default(),
             &|_| Prompt { system: system.clone(), messages: messages.clone(), ..Default::default() }, None)?;
         Ok(answer.reply.text)
     }
@@ -106,7 +107,7 @@ impl Run {
             description: "Pass the user’s latest message, word for word, to the orchestrator running the work. Use it when the user asks for a change to the work: an instruction, a change to the plan, tasks or agents, or to stop. Not for questions.".into(),
             parameters: json!({ "type": "object", "properties": {} }),
         };
-        let answer = self.inspect(room.workspace_path.as_deref(), &agent, &chosen, &Route { quiet: true, ..Default::default() }, &Seen::default(),
+        let answer = self.inspect(room.workspace_path.as_deref(), &agent, &chosen, &Route { quiet: true, purpose: Purpose::SideChat, ..Default::default() }, &Seen::default(),
             &|_| Prompt { system: system.clone(), messages: messages.clone(), ..Default::default() }, Some(&Extra { tools: vec![tool], run: &pass }))?;
         Ok(answer.reply.text)
     }

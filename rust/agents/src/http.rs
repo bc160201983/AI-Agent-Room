@@ -7,7 +7,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::{Attempt, Policy};
 use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 
@@ -72,6 +72,24 @@ pub struct Way<'a> {
     pub limit: Option<Duration>,
     /// For models that run on someone's own PC.
     pub patient: bool,
+    pub partial: &'a Mutex<Partial>,
+}
+
+/// What is known of a reply before it is complete.
+#[derive(Default)]
+pub struct Partial {
+    /// The provider has the request, so it counts even when no answer comes.
+    pub taken: bool,
+    /// The provider's report so far.
+    pub usage: Value,
+    /// Everything written so far, in characters.
+    pub written: usize,
+}
+
+impl Way<'_> {
+    fn taken(&self) {
+        self.partial.lock().unwrap_or_else(PoisonError::into_inner).taken = true;
+    }
 }
 
 pub fn send(call: &Call, way: &Way) -> Result<Value, AgentError> {
@@ -111,11 +129,20 @@ async fn answer(web: &Web, call: &Call, way: &Way<'_>) -> Result<Value, AgentErr
     if let Some(limit) = way.limit {
         request = request.timeout(limit);
     }
-    let offline = |e: reqwest::Error| AgentError { retryable: true, outage: true, ..AgentError::new(format!("{label} network error: {}", cause(&e))) };
+    let offline = |e: reqwest::Error| {
+        // It was sent, but the answer took too long.
+        if e.is_timeout() && !e.is_connect() {
+            way.taken();
+        }
+        AgentError { retryable: true, outage: true, ..AgentError::new(format!("{label} network error: {}", cause(&e))) }
+    };
     let mut response = request.send().await.map_err(offline)?;
     let status = response.status().as_u16();
+    if response.status().is_success() {
+        way.taken();
+    }
     if response.status().is_success() && way.watch.progress && is_stream(&response) {
-        let mut reader = StreamReader::new(way.watch);
+        let mut reader = StreamReader::new(way.watch, way.partial);
         let read = async {
             while !reader.done
                 && let Some(piece) = response.chunk().await.map_err(|e| cause(&e))?

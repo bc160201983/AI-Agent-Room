@@ -2,11 +2,12 @@
 //! goal is met. Mirrors `electron/orchestrator/workstream.ts`.
 
 use crate::attachments::images_for;
+use crate::carry::Thread;
 use crate::costs::round6;
 use crate::engine::{Engine, command_label};
 use crate::events::Event;
 use crate::guard::{about_task, duty_words, rule_words, suited};
-use crate::history::{Talk, clean_history, context_limit, shortened_note};
+use crate::history::{Talk, clean_history, context_limit, shortened_note, talk_shortened};
 use crate::inspect::inspect;
 use crate::lead::{AgentTask, Asked, Effort, Job, Place};
 use crate::reviews::shared;
@@ -19,6 +20,7 @@ use agent_room_agents::{Fields, Tool, Turn, is_file_tool};
 use agent_room_core::catalog::{PROVIDERS, short_label};
 use agent_room_core::changes::change_label;
 use agent_room_core::context::{Fullness, active_messages, context_health, js_end, js_len, js_start, memory_for_prompt};
+use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::rules::{goes_in_circles, missing_proof, split_after, waits_for};
@@ -183,7 +185,8 @@ fn tools_used(steps: &[WorkStep]) -> String {
 
 /// The room's messages as the orchestrator reads them: which tools it used, and which task each report is for, so after
 /// a stop it can see where the work was.
-fn orchestrator_history(room: &Room, budget: f64, attached: &str) -> Vec<Turn> {
+/// `messages` are the ones of the room to tell.
+fn orchestrator_history(room: &Room, messages: &[&RoomMessage], budget: f64, attached: &str) -> Vec<Turn> {
     let tasks: HashMap<&str, &WorkstreamTask> = room.tasks().iter().map(|t| (t.id.as_str(), t)).collect();
     let mut latest: HashMap<&str, &str> = HashMap::new();
     for message in &room.messages {
@@ -191,7 +194,7 @@ fn orchestrator_history(room: &Room, budget: f64, attached: &str) -> Vec<Turn> {
             latest.insert(id, &message.id);
         }
     }
-    let shown: Vec<Cow<RoomMessage>> = active_messages(room).0.into_iter().map(|message| {
+    let shown: Vec<Cow<RoomMessage>> = messages.iter().map(|&message| {
         let Some(by) = &message.workstream else { return Cow::Borrowed(message) };
         if by.by == StreamPart::Orchestrator {
             if !message.content.trim().is_empty() || message.steps().is_empty() {
@@ -443,7 +446,7 @@ impl Tidier {
         self.writing.store(true, Ordering::Release);
         let (run, ready, writing, wait_for) = (self.run.clone(), self.ready.clone(), self.writing.clone(), self.wait_for.clone());
         let started = std::thread::Builder::new().name("summary".into()).spawn(move || {
-            match run.summarize(&settings, true, true) {
+            match run.summarize(&settings, true, true, true) {
                 Ok(summary) => {
                     if !run.cancel.is_set() {
                         *locked(&ready) = summary;
@@ -479,6 +482,10 @@ struct Conductor<'a> {
     system: String,
     tools: Vec<Tool>,
     talk: Talk,
+    /// The conversation goes on in the next run. This is the room as it was when this one began.
+    thread: Thread,
+    start: Arc<Room>,
+    attached: &'a str,
     open: Option<Open>,
     /// The choices this run works with. Ones saved meanwhile apply from the next step.
     known: String,
@@ -525,6 +532,13 @@ impl Conductor<'_> {
         let Some(open) = &self.open else { return Ok(()) };
         locked(&open.message).duration_ms = Some((now_ms() - open.since).into());
         self.run.update(&open.message).map(drop)
+    }
+
+    /// The messages of the room that the orchestrator knows: the ones from before, and the reports of the agents.
+    fn told(&self, room: &Room) -> Vec<String> {
+        let before: HashSet<&str> = self.start.messages.iter().map(|m| m.id.as_str()).collect();
+        let reports = |m: &RoomMessage| m.workstream.as_ref().is_some_and(|w| w.by == StreamPart::Agent);
+        active_messages(room).0.into_iter().filter(|m| before.contains(m.id.as_str()) || reports(m)).map(|m| m.id.clone()).collect()
     }
 
     fn prepare_words(&mut self, room: &Room) -> Outcome<()> {
@@ -628,8 +642,10 @@ impl Conductor<'_> {
             let limit = context_limit(&self.orchestrator.provider_id);
             // A conversation that has grown too long is shortened, so the work carries on instead of stopping.
             if self.talk.size() > limit {
+                let before = self.talk.size();
                 let steps = self.talk.shorten(limit, &format!("The tasks now:\n{}", list_tasks(run.room()?.tasks())));
                 if steps > 0 {
+                    run.shortened(talk_shortened(&self.orchestrator.provider_id, None, before, &self.talk, limit, steps));
                     // What it read is no longer in the conversation, so reading it again is not a repeat.
                     seen.clear();
                     let agent = self.orchestrator.provider_id.clone();
@@ -650,16 +666,24 @@ impl Conductor<'_> {
             let tasks = room.tasks();
             run.status(format!("Orchestrator · {}", if tasks.is_empty() { "planning".into() } else { format!("{} of {} tasks done", tasks.iter().filter(|t| t.status == TaskStatus::Done).count(), tasks.len()) }));
             let ending = if !last { String::new() } else {
-                format!("\nThe run stops here{}, so tools are closed. Say what is done and what is left. The user can ask you to continue.",
+                format!("The run stops here{}, so tools are closed. Say what is done and what is left. The user can ask you to continue.",
                     if circling { format!(", because no agent has finished a turn in the last {STEPS_WITHOUT_WORK} steps") } else { over.as_ref().map(|why| format!(". {}", why.trim_end_matches('.'))).unwrap_or_default() })
             };
             let agent = self.orchestrator.provider_id.clone();
             let images = images_for(&run.engine.store, room.messages.iter())?;
             let message_id = locked(&open.message).id.clone();
+            if self.thread.run.is_empty() {
+                self.thread.run.clone_from(&message_id);
+            }
+            let knows = self.told(&room);
             let team = std::iter::once(agent.clone()).chain(self.plan.agents.iter().map(|a| a.provider_id.clone())).collect();
-            let route = Route { message_id: Some(message_id), phase: Some(Phase::Answer), only: Some(team), ..Default::default() };
-            let answer = run.call(&agent, &self.lead, &route, &Seen { log: Some(&open.log), ..Default::default() }, &|_| Prompt {
-                system: format!("{}{ending}", self.system),
+            let route = Route { message_id: Some(message_id), phase: Some(Phase::Answer), only: Some(team), purpose: Purpose::Orchestrator, ..Default::default() };
+            let answer = run.call(&agent, &self.lead, &route, &Seen { log: Some(&open.log), ..Default::default() }, &|config| Prompt {
+                carry: run.carry(&self.thread, config, knows.clone(), |known| run.since_then(&self.start, &config.id, known, |missed| {
+                    orchestrator_history(&self.start, missed, *self.settings.context_budget_tokens, self.attached)
+                })),
+                system: self.system.clone(),
+                closing: ending.clone(),
                 messages: self.talk.turns.clone(),
                 images: images.clone(),
                 tools: if last { vec![] } else { self.tools.clone() },
@@ -739,6 +763,8 @@ impl Conductor<'_> {
                         }
                     }
                 }
+                let own = locked(&open.message).id.clone();
+                run.finished(&self.thread, &by, knows.into_iter().chain([own]).collect());
                 return self.publish();
             }
             self.talk.turns.push(Turn::reply(&answer.reply));
@@ -1058,7 +1084,11 @@ impl Run {
         let room = self.room()?;
         let stream = stream_of(&room)?;
         let orchestrator = stream.orchestrator.clone();
+        let talk = Talk::new(orchestrator_history(&room, &active_messages(&room).0, *settings.context_budget_tokens, attached));
         let mut conductor = Conductor {
+            thread: Thread::new(&room, "orchestrator", "", &talk),
+            start: room.clone(),
+            attached,
             run: self,
             settings,
             lead: available(settings, &orchestrator, "orchestrator")?,
@@ -1066,7 +1096,7 @@ impl Run {
             plan: Plan { folder: None, agents: vec![], parallel: 1, target: None, check: String::new(), push: false, rules: None, mode: None, started: now_ms(), baseline: None, review: false },
             system: String::new(),
             tools: vec![],
-            talk: Talk::new(orchestrator_history(&room, *settings.context_budget_tokens, attached)),
+            talk,
             open: None,
             known: choices(stream),
             said: room.messages.iter().rev().find(|m| m.role == MessageRole::User).map(|m| m.content.clone()).unwrap_or_default(),

@@ -86,7 +86,7 @@ impl RoomWindow {
                         .on_click(cx.listener(|this, _, _, cx| this.set_panel(Some(Panel::Memory), cx))),
                 )
             })
-            .child(fact("spend", format!("${:.2}", *self.costs.total_cost_usd)).tooltip(tip("Estimated session spend")).on_click(cx.listener(|this, _, _, cx| this.set_panel(Some(Panel::Costs), cx))))
+            .child(fact("spend", format!("${:.2}", *self.costs.total_cost_usd)).tooltip(tip("Spent on paid APIs since the last reset. Work on plans isn’t in it. Click for tokens, cache and costs.")).on_click(cx.listener(|this, _, _, cx| this.set_panel(Some(Panel::Costs), cx))))
             .child(
                 pressable("lock", if locked { "Allow file changes" } else { "Lock project files" })
                     .flex()

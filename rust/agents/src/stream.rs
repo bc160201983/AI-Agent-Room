@@ -1,10 +1,12 @@
 //! Turns the pieces of a streamed API reply into the same shape as a reply that arrives whole. Mirrors
 //! `electron/providers/stream.ts`.
 
+use crate::http::Partial;
 use crate::types::*;
 use agent_room_core::json;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
@@ -16,6 +18,7 @@ enum Format {
 
 pub struct StreamReader<'a> {
     watch: &'a Watch,
+    partial: &'a Mutex<Partial>,
     pending: Vec<u8>,
     result: Map<String, Value>,
     text: String,
@@ -46,9 +49,10 @@ fn append(object: &mut Value, key: &str, text: &str) {
 }
 
 impl<'a> StreamReader<'a> {
-    pub fn new(watch: &'a Watch) -> Self {
+    pub fn new(watch: &'a Watch, partial: &'a Mutex<Partial>) -> Self {
         StreamReader {
             watch,
+            partial,
             pending: Vec::new(),
             result: Map::new(),
             text: String::new(),
@@ -87,9 +91,17 @@ impl<'a> StreamReader<'a> {
                     return Err(filled(&error["message"]).or(error.as_str()).map_or_else(|| error.to_string(), str::to_owned));
                 }
                 self.event(event);
+                let mut partial = self.partial.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(usage) = self.result.get("usage").or(self.result.get("usageMetadata")) {
+                    partial.usage.clone_from(usage);
+                }
             }
         }
         Ok(())
+    }
+
+    fn wrote(&self, text: &str) {
+        self.partial.lock().unwrap_or_else(PoisonError::into_inner).written += text.len();
     }
 
     fn writing(&self) {
@@ -98,6 +110,7 @@ impl<'a> StreamReader<'a> {
 
     fn say(&mut self, text: &Value) {
         if let Some(text) = filled(text) {
+            self.wrote(text);
             self.text.push_str(text);
             self.writing();
             if self.watch.progress {
@@ -127,7 +140,9 @@ impl<'a> StreamReader<'a> {
                     entry["id"] = call["id"].clone();
                 }
                 for key in ["name", "arguments"] {
-                    append(&mut entry["function"], key, call["function"][key].as_str().unwrap_or(""));
+                    let text = call["function"][key].as_str().unwrap_or("");
+                    append(&mut entry["function"], key, text);
+                    self.partial.lock().unwrap_or_else(PoisonError::into_inner).written += text.len();
                 }
             }
         } else if filled(&item["type"]).is_some() {
@@ -188,10 +203,14 @@ impl<'a> StreamReader<'a> {
                 for key in ["text", "thinking", "signature"] {
                     if let Some(text) = filled(&delta[key]) {
                         append(block, key, text);
+                        if key == "thinking" {
+                            self.partial.lock().unwrap_or_else(PoisonError::into_inner).written += text.len();
+                        }
                     }
                 }
                 self.say(&delta["text"]);
                 if let Some(input) = filled(&delta["partial_json"]) {
+                    self.wrote(input);
                     self.inputs.entry(index).or_default().push_str(input);
                     self.writing();
                 }

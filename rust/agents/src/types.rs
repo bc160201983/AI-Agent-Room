@@ -1,7 +1,10 @@
 //! What goes to an agent and what comes back. Mirrors `electron/providers/types.ts`.
 
 use crate::cancel::Cancel;
+use crate::carry::Carry;
+use agent_room_core::ledger::PlanWindow;
 use agent_room_core::model::*;
+use agent_room_core::usage::{Count, Report, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
@@ -134,6 +137,8 @@ pub struct Request {
     pub cancel: Cancel,
     /// The longest this request may take, when that is shorter than usual.
     pub time_limit: Option<Duration>,
+    /// Lets a command-line agent carry on in its own conversation. The request still has all of it, for a new one.
+    pub carry: Option<Carry>,
 }
 
 impl Request {
@@ -149,6 +154,13 @@ impl Request {
             cli_path: config.cli_path.clone(),
             ..Default::default()
         }
+    }
+
+    /// The tools to describe, and whether they can still be called. Tools that were used stay in place when they close:
+    /// without them the whole conversation would start differently, and nothing of it would come from a cache.
+    pub fn offered(&self) -> (&[Tool], bool) {
+        let closed = self.tools.is_empty() && self.messages.iter().any(|m| !m.tool_calls.is_empty());
+        if closed { (&self.closed_tools, false) } else { (&self.tools, true) }
     }
 
     pub(crate) fn effort(&self) -> Option<&str> {
@@ -174,13 +186,36 @@ impl std::fmt::Debug for Request {
     }
 }
 
+/// A time the agent's own program made its conversation shorter during a request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shortened {
+    pub automatic: bool,
+    pub before: Count,
+    pub after: Count,
+}
+
+/// What a request used, as far as that is known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    pub usage: Usage,
+    pub report: Option<Report>,
+    pub shortened: Vec<Shortened>,
+    /// How full the limits of the agent's plan are, when its program says so.
+    pub plan: Vec<PlanWindow>,
+    /// The program is signed in with an API key, or goes on past the limits of its plan, so its work is charged.
+    pub charged: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
+    /// Everything the agent read, also from a cache, and everything it wrote. Estimated when `spent` doesn't say.
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(skip)]
+    pub spent: Spent,
     /// The model that answered.
     pub raw_model: String,
     /// What the provider says it charged, in USD. Only OpenRouter reports this.
@@ -204,6 +239,8 @@ pub struct AgentError {
     pub outage: bool,
     /// The user stopped it.
     pub stopped: bool,
+    /// What the request had used by then. None when the provider never took it on.
+    pub spent: Option<Box<Spent>>,
 }
 
 impl AgentError {
@@ -213,6 +250,10 @@ impl AgentError {
 
     pub fn retryable(message: impl Into<String>) -> Self {
         AgentError { retryable: true, ..Self::new(message) }
+    }
+
+    pub(crate) fn after(self, spent: Spent) -> Self {
+        AgentError { spent: Some(Box::new(spent)), ..self }
     }
 
     pub fn stopped() -> Self {

@@ -32,4 +32,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 libc = "0.2"
 
 [dev-dependencies]
+# For the tests in which agents go on with their work in a room.
+agent-room-engine = { path = "../engine" }
 tempfile = "3"

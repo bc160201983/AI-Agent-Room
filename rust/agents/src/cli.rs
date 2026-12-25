@@ -1,8 +1,11 @@
 //! Runs an agent through its command-line program. Mirrors `electron/providers/cliAdapters.ts`.
 //!
-//! One difference: a room tool request that isn't valid JSON, or that has no end, goes back to the agent as an error.
+//! Differences: a room tool request that isn't valid JSON, or that has no end, goes back to the agent as an error.
 //! It used to stay in the reply as text, so the agent never learned that nothing had run.
+//! Every request asks for events, because only they say what it used. Claude Code gets the conversation in separate
+//! parts. Agents carry on in the conversation their own program keeps, which `carry` is about.
 
+use crate::carry::{Known, Next};
 use crate::events::{CliEvents, ENDED_EARLY, TOOL_END, TOOL_START, patterns};
 use crate::find::{agent_program, is_agy};
 use crate::pictures::{GONE, all, folders, opened};
@@ -10,7 +13,9 @@ use crate::process::{self, Ended, Heard, Input, Limits, Start};
 use crate::types::*;
 use agent_room_core::catalog::{self, ProviderMeta};
 use agent_room_core::context::js_len;
-use agent_room_core::model::ProviderId;
+use agent_room_core::model::{PlanStep, ProviderId};
+use agent_room_core::rooms::now_ms;
+use agent_room_core::usage::Count;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -46,6 +51,7 @@ patterns! {
     NOT_WITH_CODEX = r"(?i)not supported when using Codex";
     NO_CODE_ASSIST = r"(?i)no longer supported for Gemini Code Assist";
     NOTHING_PRODUCED = r"(?i)^jetski:\s*no output produced";
+    NO_SESSIONS = r"(?i)unknown option|session";
     COLORS = r"\x1b\[[0-9;]*m";
 }
 
@@ -98,21 +104,101 @@ fn read_call(body: &str) -> Option<ToolCall> {
     Some(call)
 }
 
+/// How every conversation from this app begins.
+pub(crate) const INSTRUCTIONS: &str = "=== SYSTEM INSTRUCTIONS ===";
+
 pub fn build_prompt(request: &Request, with_tools: bool) -> String {
-    let mut parts = vec![format!("=== SYSTEM INSTRUCTIONS ===\n{}", request.system_prompt)];
-    if with_tools && !request.tools.is_empty() {
-        parts.push(explain_tools(&request.tools));
+    prompt(request, with_tools, None)
+}
+
+fn prompt(request: &Request, with_tools: bool, next: Option<&Next>) -> String {
+    let said = next.map_or(request, |next| &next.request);
+    let mut parts = match next {
+        None => before_conversation(request, with_tools),
+        Some(next) => changed(next),
+    };
+    if next.is_none() {
+        parts.push("=== CONVERSATION ===".into());
     }
+    parts.extend(conversation(said).into_iter().map(|(_, part)| part));
+    parts.extend(closed_note(request, with_tools));
+    parts.extend(attached(said));
+    parts.push("Respond concisely and directly to the latest user or tool output above.".into());
+    parts.join("\n\n")
+}
+
+/// The prompt for Claude Code. What never changes comes first, and each step adds a part at the end. In real runs on
+/// 25 December 2026 (version 2.1.358) an identical prompt came from the cache as a whole, but one that had grown did not:
+/// only Claude Code's own instructions did, also with a `cache_control` mark on a part. So a conversation that goes on
+/// goes on in Claude Code's own copy.
+pub fn build_parts(request: &Request) -> Vec<String> {
+    parts(request, None)
+}
+
+fn parts(request: &Request, next: Option<&Next>) -> Vec<String> {
+    let said = next.map_or(request, |next| &next.request);
+    let mut parts = if let Some(next) = next {
+        let mut first = changed(next);
+        first.extend(attached(said));
+        if first.is_empty() { vec![] } else { vec![first.join("\n\n")] }
+    } else {
+        let mut first = before_conversation(request, true);
+        first.extend(attached(request));
+        first.push("The conversation so far follows. Respond concisely and directly to its latest user or tool output.".into());
+        first.push("=== CONVERSATION ===".into());
+        vec![first.join("\n\n")]
+    };
+    let mut before = None;
+    for (role, text) in conversation(said) {
+        match parts.last_mut().filter(|_| role == Role::Tool && matches!(before, Some(Role::Assistant | Role::Tool))) {
+            // An answer and the results of its calls arrive together.
+            Some(open) => *open += &format!("\n\n{text}"),
+            None => parts.push(text),
+        }
+        before = Some(role);
+    }
+    parts.extend(closed_note(request, true));
+    parts
+}
+
+fn before_conversation(request: &Request, with_tools: bool) -> Vec<String> {
+    let mut parts = vec![format!("{INSTRUCTIONS}\n{}", request.system_prompt)];
+    let (tools, _) = request.offered();
+    if with_tools && !tools.is_empty() {
+        parts.push(explain_tools(tools));
+    }
+    parts
+}
+
+/// The instructions for a conversation that knows other ones.
+fn changed(next: &Next) -> Vec<String> {
+    if next.rules.is_empty() { vec![] } else { vec![next.rules.clone()] }
+}
+
+fn closed_note(request: &Request, with_tools: bool) -> Option<String> {
+    let (tools, open) = request.offered();
+    (with_tools && !open && !tools.is_empty()).then(|| "[The room tools can no longer be used in this reply. Answer with what is already here.]".into())
+}
+
+/// The pictures the user attached. Codex gets the pictures themselves.
+fn attached(request: &Request) -> Vec<String> {
+    if request.images.is_empty() || request.provider == ProviderId::ChatGpt {
+        return vec![];
+    }
+    let mut parts = vec!["The user attached these images in order. Inspect them with your native file reader. If an image is unavailable, explain that limitation.".to_owned()];
+    parts.extend(request.images.iter().map(|image| image.path.display().to_string()));
+    parts
+}
+
+fn conversation(request: &Request) -> Vec<(Role, String)> {
+    let mut parts = Vec::new();
     let (opened, order) = (opened(request), all(request));
-    parts.push("=== CONVERSATION ===".into());
     for (at, turn) in request.messages.iter().enumerate() {
         match turn.role {
-            Role::User => parts.push(format!("[USER]\n{}", turn.content)),
+            Role::User => parts.push((Role::User, format!("[USER]\n{}", turn.content))),
             Role::Assistant => {
-                parts.push(format!("[ASSISTANT]\n{}", turn.content));
-                for call in &turn.tool_calls {
-                    parts.push(format!("[ASSISTANT TOOL REQUEST {}]\n{}", call.name, to_json(&call.arguments)));
-                }
+                let calls = turn.tool_calls.iter().map(|call| format!("\n\n[ASSISTANT TOOL REQUEST {}]\n{}", call.name, to_json(&call.arguments)));
+                parts.push((Role::Assistant, format!("[ASSISTANT]\n{}{}", turn.content, calls.collect::<String>())));
             }
             Role::Tool => {
                 let image = opened.iter().find(|(place, _)| *place == at).map(|(_, image)| *image);
@@ -123,16 +209,16 @@ pub fn build_prompt(request: &Request, with_tools: bool) -> String {
                     None if turn.image.is_some() => GONE.into(),
                     None => String::new(),
                 };
-                parts.push(format!("[TOOL RESULT: {}]\n{}{place}", turn.tool_name.as_deref().filter(|n| !n.is_empty()).unwrap_or("tool"), turn.content));
+                parts.push((Role::Tool, format!("[TOOL RESULT: {}]\n{}{place}", turn.tool_name.as_deref().filter(|n| !n.is_empty()).unwrap_or("tool"), turn.content)));
             }
         }
     }
-    if !request.images.is_empty() && request.provider != ProviderId::ChatGpt {
-        parts.push("The user attached these images in order. Inspect them with your native file reader. If an image is unavailable, explain that limitation.".into());
-        parts.extend(request.images.iter().map(|image| image.path.display().to_string()));
-    }
-    parts.push("Respond concisely and directly to the latest user or tool output above.".into());
-    parts.join("\n\n")
+    parts
+}
+
+fn claude_prompt(parts: &[String]) -> Vec<u8> {
+    let content: Vec<Value> = parts.iter().map(|text| json!({ "type": "text", "text": text })).collect();
+    format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null })).into_bytes()
 }
 
 fn to_json(value: &impl serde::Serialize) -> String {
@@ -168,7 +254,22 @@ fn explain_tools(tools: &[Tool]) -> String {
 const CLAUDE_READS: &str = "Read,Grep,Glob";
 const CLAUDE_READS_AND_PLANS: &str = "Read,Grep,Glob,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet";
 
+/// The conversation of its own that an agent's program works in.
+#[derive(Clone, Copy)]
+enum Session<'a> {
+    /// A new one that nobody goes on with. Codex and Antigravity keep every conversation, and name it themselves.
+    New,
+    /// A new one that Claude Code keeps under this name.
+    Keep(&'a str),
+    Again(&'a str),
+}
+
 pub fn build_args(request: &Request, program: &Path) -> Vec<String> {
+    arguments(request, request, program, Session::New)
+}
+
+/// `said` has what is told now, and `request` everything.
+fn arguments(request: &Request, said: &Request, program: &Path, session: Session) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut add = |parts: &[&str]| args.extend(parts.iter().map(|part| (*part).to_owned()));
     let image_folders = folders(request);
@@ -176,10 +277,13 @@ pub fn build_args(request: &Request, program: &Path) -> Vec<String> {
     let watch = &request.watch;
     match request.provider {
         ProviderId::Claude => {
-            add(&["-p", "--output-format", if watch.work { "stream-json" } else { "text" }, "--no-session-persistence"]);
-            if watch.work {
-                add(&["--verbose", "--include-partial-messages"]);
+            add(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
+            match session {
+                Session::New => add(&["--no-session-persistence"]),
+                Session::Keep(id) => add(&["--session-id", id]),
+                Session::Again(id) => add(&["--resume", id]),
             }
+            add(&["--verbose", "--include-partial-messages"]);
             for folder in &image_folders {
                 add(&["--add-dir", folder]);
             }
@@ -193,10 +297,7 @@ pub fn build_args(request: &Request, program: &Path) -> Vec<String> {
             effort.inspect(|effort| add(&["--effort", effort]));
         }
         ProviderId::ChatGpt => {
-            add(&["exec", "--skip-git-repo-check", "--color", "never"]);
-            if watch.work {
-                add(&["--json"]);
-            }
+            add(&["exec", "--skip-git-repo-check", "--color", "never", "--json"]);
             add(&["-c", r#"approval_policy="never""#]);
             // Codex 0.177 sends its to-do list only when its own plan tool is on. The tool changes no files.
             if watch.plan {
@@ -208,7 +309,10 @@ pub fn build_args(request: &Request, program: &Path) -> Vec<String> {
             }
             model.inspect(|model| add(&["-m", model]));
             effort.inspect(|effort| add(&["-c", &format!(r#"model_reasoning_effort="{effort}""#)]));
-            for image in all(request) {
+            if let Session::Again(id) = session {
+                add(&["resume", id]);
+            }
+            for image in all(said) {
                 add(&["--image", &image.path.display().to_string()]);
             }
             add(&["-"]);
@@ -219,6 +323,9 @@ pub fn build_args(request: &Request, program: &Path) -> Vec<String> {
             }
             // The prompt goes through its input, because Windows cuts off long command lines.
             add(&["--input-format", "stream-json", "--output-format", "stream-json"]);
+            if let Session::Again(id) = session {
+                add(&["--conversation", id]);
+            }
             if request.read_only {
                 add(&["--mode", "plan"]);
             }
@@ -252,7 +359,7 @@ pub fn build_args(request: &Request, program: &Path) -> Vec<String> {
             for folder in &image_folders {
                 add(&["--include-directories", folder]);
             }
-            add(&["-p", "", "-o", if watch.work { "stream-json" } else { "text" }]);
+            add(&["-p", "", "-o", "stream-json"]);
             if request.read_only {
                 add(&["--approval-mode", "plan"]);
             }
@@ -293,11 +400,117 @@ pub fn run(request: &Request, times: &Times) -> Result<Reply, AgentError> {
         return Err(AgentError::new(format!("{command} CLI was not found on PATH. Install with: {}", meta.cli_install_hint)));
     };
     let agy = request.provider == ProviderId::Gemini && is_agy(&program);
+    let run = |next: Option<&Next>, session: Session, known: Option<&Known>| run_program(request, times, meta, &program, next, session, known).0;
+    let able = matches!(request.provider, ProviderId::Claude | ProviderId::ChatGpt) || agy;
+    let Some(carry) = request.carry.as_ref().filter(|_| able) else { return run(None, Session::New, None) };
+
+    let instructions = before_conversation(request, true).join("\n\n");
+    let known = carry.all.known(&carry.name);
+    let at = now_ms();
+    let keep = |reply: &Reply, (id, tasks): (String, Vec<(String, PlanStep)>), before: Option<(Known, &Next)>| {
+        // Without a report it isn't known where the next one starts to count. A conversation that its program shortened
+        // may have lost the instructions, so the next step begins a new one with everything in it.
+        match &reply.spent.report {
+            Some(report) if !id.is_empty() && reply.spent.shortened.is_empty() => {
+                carry.all.put(&carry.name, Known { id, total: Some(report.total()), tasks, ..carry.after(request, reply, before, &instructions, at) });
+            }
+            _ => carry.all.forget(&carry.name),
+        }
+    };
+    // Something other than a limit, an outage or a stop. Those pass, and the conversation stays as it is.
+    let broken = |error: &AgentError| !(error.stopped || error.rate_limit || error.outage || error.retryable);
+    let unused = |error: &AgentError| error.spent.as_ref().is_none_or(|spent| spent.usage.is_missing());
+    // Antigravity tells what each step used, also in a run that is cut short. The next total has that too, so what came
+    // before it has to be found anew then.
+    let mut lost: Option<(Spent, Option<AgentError>)> = None;
+    if let Some((known, next)) = known.and_then(|known| carry.next(request, &known, &instructions).map(|next| (known, next))) {
+        let (result, session) = run_program(request, times, meta, &program, Some(&next), Session::Again(&known.id), Some(&known));
+        // Claude Code used to go on under a new name. Another one that did so doesn't know what was said.
+        let same = request.provider == ProviderId::Claude || session.0.is_empty() || session.0 == known.id;
+        match result {
+            Ok(reply) if same => {
+                keep(&reply, session, Some((known, &next)));
+                return Ok(reply);
+            }
+            Ok(reply) => lost = Some((reply.spent, None)),
+            Err(error) if same && broken(&error) && unused(&error) => lost = Some((Spent::default(), Some(error))),
+            Err(error) => {
+                // An outage or a time limit may also come from this conversation, so it isn't tried forever.
+                let trouble = known.trouble + if error.stopped || error.rate_limit { 0 } else if error.outage { 1 } else { 2 };
+                if !same || broken(&error) || trouble >= 3 {
+                    carry.all.forget(&carry.name);
+                } else {
+                    carry.all.put(&carry.name, Known { cut: carry.run.clone(), trouble, total: if agy { Some(Value::Null) } else { known.total.clone() }, ..known });
+                }
+                return Err(error);
+            }
+        }
+    }
+
+    let id = new_id();
+    let session = if request.provider == ProviderId::Claude { Session::Keep(&id) } else { Session::New };
+    let (mut result, made) = run_program(request, times, meta, &program, None, session, None);
+    match (&result, &lost) {
+        (Ok(reply), _) => keep(reply, made, None),
+        // It fails either way, so the conversation wasn't the reason and is still good.
+        (Err(error), Some((_, Some(_)))) if broken(error) && unused(error) => {}
+        // What it read until then is in its conversation, so it goes on there. The app tells it everything again, because
+        // the last words may be missing.
+        (Err(error), _) if !broken(error) && !made.0.is_empty() => {
+            carry.all.put(&carry.name, Known { id: made.0, total: Some(if agy { Value::Null } else { json!({}) }), size: before_size(request, &instructions), cut: carry.run.clone(), trouble: u32::from(!error.stopped && !error.rate_limit), at, ..Default::default() });
+        }
+        (Err(error), _) => {
+            carry.all.forget(&carry.name);
+            // An older version may not take a name for a new conversation.
+            if matches!(session, Session::Keep(_)) && broken(error) && unused(error) && NO_SESSIONS.is_match(&error.message) {
+                result = run(None, Session::New, None);
+            }
+        }
+    }
+    // What the first try used counts too.
+    if let Some((first, _)) = lost.filter(|(first, _)| !first.usage.is_missing()) {
+        let add = |spent: Spent| {
+            let mut usage = first.usage;
+            usage.add(&spent.usage);
+            Spent { usage, report: None, charged: spent.charged || first.charged, ..spent }
+        };
+        result = match result {
+            Ok(reply) => {
+                let spent = add(reply.spent);
+                let total = |count: Count| count.known().unwrap_or(0);
+                Ok(Reply { input_tokens: total(spent.usage.input), output_tokens: total(spent.usage.output), spent, ..reply })
+            }
+            Err(error) => {
+                let spent = add(error.spent.as_deref().cloned().unwrap_or_default());
+                Err(error.after(spent))
+            }
+        };
+    }
+    result
+}
+
+/// How much a new conversation got of the app.
+fn before_size(request: &Request, instructions: &str) -> usize {
+    instructions.len() + crate::carry::size(&request.messages)
+}
+
+type Made = (String, Vec<(String, PlanStep)>);
+
+/// Runs the program once. Also returns its name for the conversation, and the agent's to-do list there.
+fn run_program(request: &Request, times: &Times, meta: &ProviderMeta, program: &Path, next: Option<&Next>, session: Session, known: Option<&Known>) -> (Result<Reply, AgentError>, Made) {
+    let mut made = Made::default();
+    let result = run_once(request, times, meta, program, next, session, known, &mut made);
+    (result, made)
+}
+
+#[allow(clippy::too_many_arguments, reason = "a run depends on this many things")]
+fn run_once(request: &Request, times: &Times, meta: &ProviderMeta, program: &Path, next: Option<&Next>, session: Session, known: Option<&Known>, made: &mut Made) -> Result<Reply, AgentError> {
+    let agy = request.provider == ProviderId::Gemini && is_agy(program);
     // Antigravity already inspects the project inside its own turn. Offering duplicate read tools made it request a
     // listing and restart with no memory of its own reads. Keep room tools for proposals and collaboration.
     let native_review = agy && request.read_only && request.cwd.as_deref().is_some_and(|c| !c.is_empty())
         && !request.tools.is_empty() && request.tools.iter().all(|tool| is_file_tool(&tool.name));
-    let prompt = build_prompt(request, !native_review);
+    let prompt = prompt(request, !native_review, next);
     let input = if agy {
         let guidance = if native_review {
             "Use your built-in read-only search and file readers within the open project. Inspect relevant sources once. Skip private files, generated output and external paths. Give your final written answer in this turn. Do not request a room tool or return tool-call markup."
@@ -307,24 +520,35 @@ pub fn run(request: &Request, times: &Times) -> Result<Reply, AgentError> {
             "Answer directly using the available evidence."
         };
         agy_prompt(&format!("{prompt}\n\n[{guidance} Attached text is already in the message. Do not run shell commands or request access to other folders. Skip unavailable files and finish with the evidence you have.]"))
+    } else if request.provider == ProviderId::Claude {
+        claude_prompt(&parts(request, next))
     } else {
         prompt.clone().into_bytes()
     };
 
-    let mut events = (agy || request.watch.work).then(|| CliEvents::new(request, native_review));
-    let mut plain = Plain::default();
+    let mut events = CliEvents::new(request, native_review);
+    if let Some(known) = known {
+        events.carry_on(known.total.clone(), known.tasks.clone());
+    }
+    // An older version may answer in plain text all the same.
+    let mut plain = (!agy && !request.watch.work).then(Plain::default);
     // Only Antigravity takes more than one prompt on the same input. The others start when it closes.
     let mut open = agy;
     let limits = Limits { total: request.time_limit.map_or(times.total, |limit| limit.min(times.total)), silent: times.silent, linger: times.linger };
-    let args = build_args(request, &program);
-    let start = Start { program: &program, args: &args, cwd: request.cwd.as_deref(), input, more_input: agy, env: &[process::ONLY_INSTALLED], errors: None };
+    let args = arguments(request, next.map_or(request, |next| &next.request), program, session);
+    // Claude Code puts the state of the project's git into its instructions. That changes with every edited file, and
+    // then nothing it read before comes from its cache.
+    let env = [process::ONLY_INSTALLED, ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1")];
+    let env = if request.provider == ProviderId::Claude { &env[..] } else { &env[..1] };
+    let start = Start { program, args: &args, cwd: request.cwd.as_deref(), input, more_input: agy, env, errors: None };
     let Ended { errors, code, timed_out, lingered } =
         process::run(start, &limits, &request.cancel, |piece| {
-            let Some(events) = events.as_mut() else {
-                plain.write(piece, &request.watch);
-                return Heard { answered: false, then: Input::Keep };
-            };
             events.write(piece);
+            if events.heard() {
+                plain = None;
+            } else if let Some(plain) = plain.as_mut() {
+                plain.write(piece, &request.watch);
+            }
             let mut then = Input::Keep;
             if open && events.turn_complete() {
                 open = false;
@@ -334,16 +558,24 @@ pub fn run(request: &Request, times: &Times) -> Result<Reply, AgentError> {
         })
         .map_err(|error| could_not_start(meta, error))?;
 
-    let outcome = events.as_mut().map(CliEvents::end);
+    // The words of a program that wrote no events at all.
+    let mut outcome = events.end();
+    *made = (events.session().to_owned(), events.tasks().to_vec());
+    let plain = plain.filter(|_| !events.heard()).map(|plain| plain.text().trim().to_owned());
+    if plain.is_some() {
+        outcome.error = None;
+    }
+    let spent = std::mem::take(&mut outcome.spent);
+    let after = |error: AgentError| if spent == Spent::default() { error } else { error.after(spent.clone()) };
     if request.cancel.is_set() {
-        return Err(AgentError::stopped());
+        return Err(after(AgentError::stopped()));
     }
     // A complete answer counts, even when its program had to be closed.
-    let finished = lingered || (timed_out && events.as_ref().is_some_and(CliEvents::turn_complete));
+    let finished = lingered || (timed_out && events.turn_complete());
     if timed_out && !finished {
-        return Err(AgentError::retryable(format!("{} CLI timed out.", meta.short_label)));
+        return Err(after(AgentError::retryable(format!("{} CLI timed out.", meta.short_label))));
     }
-    let reported = outcome.as_ref().and_then(|o| o.error.as_deref());
+    let reported = outcome.error.as_deref();
     if (code != Some(0) && !finished) || reported.is_some() {
         // The error the agent itself reported says more than warnings its program printed on the way.
         let exited = code.map_or("Exited without a code".to_owned(), |code| format!("Exited with code {code}"));
@@ -357,32 +589,37 @@ pub fn run(request: &Request, times: &Times) -> Result<Reply, AgentError> {
         };
         let shown = tail(problem, 500);
         let message = if agy && shown.starts_with("Gemini ") { shown.to_owned() } else { format!("{} CLI failed: {shown}{hint}", meta.short_label) };
-        return Err(failure(message, shown));
+        return Err(after(failure(message, shown)));
     }
 
-    let raw = outcome.as_ref().map_or_else(|| plain.text().trim().to_owned(), |o| o.text.clone());
+    let raw = plain.unwrap_or(outcome.text);
     if raw.is_empty() {
-        return Err(AgentError::retryable(format!("{} returned no output.", meta.short_label)));
+        return Err(after(AgentError::retryable(format!("{} returned no output.", meta.short_label))));
     }
     if NOTHING_PRODUCED.is_match(&raw) {
-        return Err(AgentError::retryable(format!("Gemini CLI returned no output: {}", raw.chars().take(300).collect::<String>())));
+        return Err(after(AgentError::retryable(format!("Gemini CLI returned no output: {}", raw.chars().take(300).collect::<String>()))));
     }
     let (text, tool_calls) = parse_tool_calls(&raw);
-    let answer_only = events.as_ref().is_some_and(CliEvents::answer_only);
+    let answer_only = events.answer_only();
     if answer_only && text.is_empty() {
-        return Err(AgentError::retryable(if events.is_some_and(|e| e.blocked()) {
+        return Err(after(AgentError::retryable(if events.blocked() {
             "Gemini returned no answer after a blocked file read. Attach the relevant files in a new message."
         } else {
             "Gemini requested more tools instead of returning an answer. Retry with a narrower question."
-        }));
+        })));
     }
-    let model = outcome.as_ref().map(|o| o.model.as_str()).filter(|m| !m.is_empty()).or(Some(request.model.as_str()).filter(|m| !m.is_empty())).unwrap_or("cli-default");
+    let model = Some(outcome.model.as_str()).filter(|m| !m.is_empty()).or(Some(request.model.as_str()).filter(|m| !m.is_empty())).unwrap_or("cli-default");
+    // It read the conversation until now again too.
+    let read = js_len(&prompt) + known.map_or(0, |known| known.size);
+    let usage = spent.usage.or_about((read as u64).div_ceil(4), estimate_tokens(&raw));
+    let total = |count: Count| count.known().unwrap_or(0);
     Ok(Reply {
         text,
         tool_calls: if answer_only || native_review { vec![] } else { tool_calls },
-        input_tokens: outcome.as_ref().and_then(|o| o.input_tokens).unwrap_or_else(|| (js_len(&prompt) as u64).div_ceil(4)),
-        output_tokens: outcome.as_ref().and_then(|o| o.output_tokens).unwrap_or_else(|| estimate_tokens(&raw)),
+        input_tokens: total(usage.input),
+        output_tokens: total(usage.output),
         raw_model: format!("{model} (CLI)"),
+        spent: Spent { usage, ..spent },
         ..Default::default()
     })
 }

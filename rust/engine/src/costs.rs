@@ -2,11 +2,12 @@
 
 use crate::trouble::{Outcome, fail};
 use agent_room_agents::Request;
-use agent_room_core::catalog::{ModelRate, empty_costs, estimate_cost_usd, model_output_limit, model_rate};
+use agent_room_core::catalog::{ModelRate, empty_costs, estimate_cost_usd, model_output_limit};
 use agent_room_core::context::js_len;
 use agent_room_core::json::Num;
 use agent_room_core::model::*;
 use agent_room_core::store::Store;
+use agent_room_core::usage::Usage;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -68,7 +69,6 @@ impl Drop for Reservation {
 }
 
 pub struct Used {
-    pub cost_usd: f64,
     pub summary: CostSummary,
     pub task_usd: f64,
 }
@@ -145,25 +145,22 @@ impl Costs {
         Ok(Reservation { max_output_tokens: Some(most as u32), held: Some((self.state.clone(), key)) })
     }
 
-    /// Writes down what a reply used. `charged` is what the provider says it cost.
-    pub fn record(&self, room_id: &str, config: &ProviderConfig, model: &str, input: u64, output: u64, charged: Option<f64>, rate: Option<ModelRate>) -> Outcome<Used> {
-        // Providers can answer with a more specific name that has no listed price.
-        let priced = if model_rate(&config.id, model).1 { model } else { &config.model };
-        let (input, output) = (input as f64, output as f64);
-        let cost_usd = charged.unwrap_or_else(|| estimate_cost_usd(&config.id, priced, &config.mode, input, output, rate));
+    /// Counts what a request used towards the budgets.
+    pub fn record(&self, room_id: &str, id: &ProviderId, usage: &Usage, cost_usd: f64) -> Outcome<Used> {
+        let tokens = |count: agent_room_core::usage::Count| Num(count.known().unwrap_or(0) as f64);
         // One at a time, so that two agents answering together don't lose each other's figures.
         let mut state = self.state();
         let mut summary = self.store.costs();
-        let entry = summary.by_provider.entry(config.id.clone()).or_default();
-        entry.input_tokens += Num(input);
-        entry.output_tokens += Num(output);
+        let entry = summary.by_provider.entry(id.clone()).or_default();
+        entry.input_tokens += tokens(usage.input);
+        entry.output_tokens += tokens(usage.output);
         entry.cost_usd = round6(*entry.cost_usd + cost_usd).into();
         entry.requests += Num(1.0);
         summary.total_cost_usd = round6(*summary.total_cost_usd + cost_usd).into();
         self.store.save_costs(&summary)?;
         let task = state.tasks.entry(room_id.into()).or_default();
         *task = round6(*task + cost_usd);
-        Ok(Used { cost_usd, summary, task_usd: *task })
+        Ok(Used { summary, task_usd: *task })
     }
 }
 
@@ -197,13 +194,13 @@ mod tests {
 
         let cli = ProviderConfig { mode: ConnectionMode::Cli, ..config.clone() };
         assert_eq!(costs.reserve("a", &cli, &request, None, &settings).unwrap().max_output_tokens, None);
-        let used = costs.record("a", &config, "claude-opus-5-5-20260901", 100_000, 80_000, None, None).unwrap();
-        assert_eq!((used.cost_usd, used.task_usd, *used.summary.total_cost_usd), (2.0, 2.0, 2.0));
+        let used = costs.record("a", &config.id, &Usage::default().or_about(100_000, 80_000), 2.0).unwrap();
+        assert_eq!((used.task_usd, *used.summary.total_cost_usd), (2.0, 2.0));
         assert!(costs.reserve("a", &config, &request, None, &settings).err().unwrap().to_string().starts_with("Task budget cap ($2.00)"));
         assert!(costs.reserve("b", &config, &request, None, &settings).is_ok());
         costs.reset_task("a");
         assert!(costs.reserve("a", &config, &request, None, &settings).is_ok());
-        costs.record("b", &config, "x", 0, 0, Some(9.0), None).unwrap();
+        costs.record("b", &config.id, &Usage::default(), 9.0).unwrap();
         assert!(costs.reserve("a", &config, &request, None, &settings).err().unwrap().to_string().starts_with("Session budget cap"));
     }
 

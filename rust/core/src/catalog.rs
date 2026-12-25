@@ -274,71 +274,102 @@ pub struct ModelRate {
     pub output: f64,
     /// A higher rate for the whole request once its input passes this many tokens: over, input, output.
     pub long: Option<(f64, f64, f64)>,
+    /// For input that comes from the provider's cache.
+    pub cached: f64,
+    /// How many times the usual input rate it costs to write to the cache, and to keep it there for an hour.
+    pub write: f64,
+    pub write_hour: f64,
+}
+
+impl ModelRate {
+    /// Without a price for the cache, input from it costs the same as any other.
+    pub const fn new(input: f64, output: f64) -> Self {
+        ModelRate { input, output, long: None, cached: input, write: 1.0, write_hour: 1.0 }
+    }
+
+    pub const fn cached(self, cached: f64) -> Self {
+        ModelRate { cached, ..self }
+    }
+
+    /// The rate for a request with this much input. The cache gets dearer along with the input.
+    pub fn at(self, input: f64) -> Self {
+        match self.long {
+            Some((over, long_input, long_output)) if input > over => ModelRate { input: long_input, output: long_output, cached: self.cached * long_input / self.input, long: None, ..self },
+            _ => self,
+        }
+    }
 }
 
 const fn rate(input: f64, output: f64) -> ModelRate {
-    ModelRate { input, output, long: None }
+    ModelRate::new(input, output)
 }
 
 const fn long_rate(input: f64, output: f64, long_input: f64, long_output: f64, over: f64) -> ModelRate {
-    ModelRate { input, output, long: Some((over, long_input, long_output)) }
+    ModelRate { long: Some((over, long_input, long_output)), ..ModelRate::new(input, output) }
 }
 
 const OVER: f64 = 272_000.0;
 
-/// From each provider's price list in December 2026. The first match wins, so specific versions come before their family.
-static CLAUDE_RATES: [(&str, ModelRate); 18] = [
-    ("claude-fable-5-2", rate(8.0, 40.0)),
-    ("claude-mythos-5-2", rate(8.0, 40.0)),
-    ("claude-fable", rate(10.0, 50.0)),
-    ("claude-mythos", rate(10.0, 50.0)),
-    ("claude-opus-5-6", rate(4.0, 20.0)),
-    ("claude-opus-5-5", rate(4.0, 20.0)),
-    ("claude-opus-5", rate(5.0, 25.0)),
-    ("claude-opus-4-8", rate(5.0, 25.0)),
-    ("claude-opus-4-7", rate(5.0, 25.0)),
-    ("claude-opus-4-6", rate(5.0, 25.0)),
-    ("claude-opus-4-5", rate(5.0, 25.0)),
-    ("claude-sonnet-5", rate(2.0, 10.0)),
-    ("claude-haiku-5-5", long_rate(0.1, 0.5, 0.5, 2.5, 100_000.0)),
-    ("claude-haiku-4-5", rate(1.0, 5.0)),
-    ("claude-opus-4", rate(15.0, 75.0)),
-    ("claude-sonnet-4", rate(3.0, 15.0)),
-    ("claude-3-7-sonnet", rate(3.0, 15.0)),
-    ("claude-3-5-haiku", rate(0.8, 4.0)),
+/// From each provider's price list in December 2026, with the price of input from the cache. The first match wins, so
+/// specific versions come before their family.
+static CLAUDE_RATES: [(&str, ModelRate); 22] = [
+    ("claude-fable-5-2", rate(8.0, 40.0).cached(0.2)),
+    ("claude-mythos-5-2", rate(8.0, 40.0).cached(0.2)),
+    ("claude-fable-5-1", rate(10.0, 50.0).cached(0.25)),
+    ("claude-mythos-5-1", rate(10.0, 50.0).cached(0.25)),
+    ("claude-fable", rate(10.0, 50.0).cached(1.0)),
+    ("claude-mythos", rate(10.0, 50.0).cached(1.0)),
+    ("claude-opus-5-6", rate(4.0, 20.0).cached(0.2)),
+    ("claude-opus-5-5", rate(4.0, 20.0).cached(0.2)),
+    ("claude-opus-5", rate(5.0, 25.0).cached(0.5)),
+    ("claude-opus-4-8", rate(5.0, 25.0).cached(0.5)),
+    ("claude-opus-4-7", rate(5.0, 25.0).cached(0.5)),
+    ("claude-opus-4-6", rate(5.0, 25.0).cached(0.5)),
+    ("claude-opus-4-5", rate(5.0, 25.0).cached(0.5)),
+    ("claude-sonnet-5-6", rate(2.0, 10.0).cached(0.1)),
+    ("claude-sonnet-5-5", rate(2.0, 10.0).cached(0.1)),
+    ("claude-sonnet-5", rate(2.0, 10.0).cached(0.2)),
+    ("claude-haiku-5-5", long_rate(0.1, 0.5, 0.5, 2.5, 100_000.0).cached(0.01)),
+    ("claude-haiku-4-5", rate(1.0, 5.0).cached(0.1)),
+    ("claude-opus-4", rate(15.0, 75.0).cached(1.5)),
+    ("claude-sonnet-4", rate(3.0, 15.0).cached(0.3)),
+    ("claude-3-7-sonnet", rate(3.0, 15.0).cached(0.3)),
+    ("claude-3-5-haiku", rate(0.8, 4.0).cached(0.08)),
 ];
 
 /// Other models need an exact name. A new model often costs more than the one whose name it extends.
 fn exact_rate(name: &str) -> Option<ModelRate> {
     Some(match name {
-        "gpt-6.3-astra" | "gpt-6.2-astra" => long_rate(8.0, 40.0, 16.0, 60.0, OVER),
-        "gpt-6-astra" => long_rate(10.0, 50.0, 20.0, 75.0, OVER),
-        "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6-sol" => long_rate(2.0, 10.0, 4.0, 15.0, OVER),
-        "gpt-6.1-terra" => long_rate(1.0, 5.0, 2.0, 7.5, OVER),
-        "gpt-6-luna" => long_rate(0.1, 0.5, 0.2, 0.75, OVER),
-        "gpt-5.6-sol" | "gpt-5.5" => long_rate(5.0, 30.0, 10.0, 45.0, OVER),
-        "gpt-5.6-terra" => long_rate(2.0, 12.0, 4.0, 18.0, OVER),
-        "gpt-5.6-luna" => long_rate(0.2, 1.2, 0.4, 1.8, OVER),
+        "gpt-6.3-astra" | "gpt-6.2-astra" => long_rate(8.0, 40.0, 16.0, 60.0, OVER).cached(0.4),
+        "gpt-6-astra" => long_rate(10.0, 50.0, 20.0, 75.0, OVER).cached(1.0),
+        "gpt-6.2-sol" | "gpt-6.1-sol" => long_rate(2.0, 10.0, 4.0, 15.0, OVER).cached(0.1),
+        "gpt-6-sol" => long_rate(2.0, 10.0, 4.0, 15.0, OVER).cached(0.2),
+        "gpt-6.1-terra" => long_rate(1.0, 5.0, 2.0, 7.5, OVER).cached(0.05),
+        "gpt-6-luna" => long_rate(0.1, 0.5, 0.2, 0.75, OVER).cached(0.01),
+        "gpt-5.6-sol" | "gpt-5.5" => long_rate(5.0, 30.0, 10.0, 45.0, OVER).cached(0.5),
+        "gpt-5.6-terra" => long_rate(2.0, 12.0, 4.0, 18.0, OVER).cached(0.2),
+        "gpt-5.6-luna" => long_rate(0.2, 1.2, 0.4, 1.8, OVER).cached(0.02),
         "gpt-5.5-pro" | "gpt-5.4-pro" => long_rate(30.0, 180.0, 60.0, 270.0, OVER),
-        "gpt-5.4" => long_rate(2.5, 15.0, 5.0, 22.5, OVER),
-        "gpt-5.4-mini" => rate(0.75, 4.5),
-        "gpt-5.4-nano" => rate(0.2, 1.25),
-        "gpt-5.3-codex" | "gpt-5.2" => rate(1.75, 14.0),
+        "gpt-5.4" => long_rate(2.5, 15.0, 5.0, 22.5, OVER).cached(0.25),
+        "gpt-5.4-mini" => rate(0.75, 4.5).cached(0.075),
+        "gpt-5.4-nano" => rate(0.2, 1.25).cached(0.02),
+        "gpt-5.3-codex" | "gpt-5.2" => rate(1.75, 14.0).cached(0.175),
         "gpt-5.2-pro" => rate(21.0, 168.0),
-        "gpt-5.1" => rate(1.25, 10.0),
-        "gpt-4.1" => rate(2.0, 8.0),
-        "gpt-4.1-mini" => rate(0.4, 1.6),
-        "gpt-4o" => rate(2.5, 10.0),
-        "gpt-4o-mini" => rate(0.15, 0.6),
-        "gemini-4-carbon" => rate(4.0, 20.0),
-        "gemini-4-neon" => rate(3.0, 15.0),
+        "gpt-5.1" => rate(1.25, 10.0).cached(0.125),
+        "gpt-4.1" => rate(2.0, 8.0).cached(0.5),
+        "gpt-4.1-mini" => rate(0.4, 1.6).cached(0.1),
+        "gpt-4o" => rate(2.5, 10.0).cached(1.25),
+        "gpt-4o-mini" => rate(0.15, 0.6).cached(0.075),
+        "gemini-4-carbon" => rate(4.0, 20.0).cached(0.2),
+        "gemini-4-neon" => rate(3.0, 15.0).cached(0.15),
         // gemini-3.8-flash is half this price until 1 January 2027. Google answers for 2.5 Pro with it.
-        "gemini-4-hydrogen" | "gemini-helium" | "gemini-3.8-flash" | "gemini-3.6-flash" | "gemini-2.5-pro" => rate(1.5, 7.5),
-        "gemini-3.5-flash-lite" | "gemini-2.5-flash" => rate(0.3, 2.5),
-        "gemini-3.1-flash-lite" => rate(0.25, 1.5),
-        "gemini-3.1-pro" => long_rate(2.0, 12.0, 4.0, 18.0, 200_000.0),
-        "gemini-3-flash" => rate(0.5, 3.0),
-        "gemini-2.5-flash-lite" => rate(0.1, 0.4),
+        "gemini-4-hydrogen" | "gemini-helium" => rate(1.5, 7.5).cached(0.075),
+        "gemini-3.8-flash" | "gemini-3.6-flash" | "gemini-2.5-pro" => rate(1.5, 7.5).cached(0.15),
+        "gemini-3.5-flash-lite" | "gemini-2.5-flash" => rate(0.3, 2.5).cached(0.03),
+        "gemini-3.1-flash-lite" => rate(0.25, 1.5).cached(0.025),
+        "gemini-3.1-pro" => long_rate(2.0, 12.0, 4.0, 18.0, 200_000.0).cached(0.2),
+        "gemini-3-flash" => rate(0.5, 3.0).cached(0.05),
+        "gemini-2.5-flash-lite" => rate(0.1, 0.4).cached(0.01),
         _ => return None,
     })
 }
@@ -359,6 +390,21 @@ fn unlisted(id: &ProviderId) -> ModelRate {
 
 /// A model's price, and whether it is listed.
 pub fn model_rate(id: &ProviderId, model: &str) -> (ModelRate, bool) {
+    let (rate, listed) = list_price(id, model);
+    let name = model.to_lowercase();
+    // Anthropic charges for writing to the cache, and OpenAI does since GPT-5.6. Google starts in January 2027, but
+    // doesn't report how much was written.
+    let (write, write_hour) = if *id == ProviderId::Claude || name.contains("claude-") {
+        (1.25, 2.0)
+    } else if name.contains("gpt-6") || name.contains("gpt-5.6") {
+        (1.25, 2.5)
+    } else {
+        (1.0, 1.0)
+    };
+    (ModelRate { write, write_hour, ..rate }, listed)
+}
+
+fn list_price(id: &ProviderId, model: &str) -> (ModelRate, bool) {
     let alias = if *id == ProviderId::Gemini { gemini_api_model(model) } else { model.to_owned() };
     let alias = alias.trim().to_lowercase();
     if *id == ProviderId::Claude || alias.contains("claude-") {
@@ -394,12 +440,8 @@ pub fn estimate_cost_usd(id: &ProviderId, model: &str, mode: &ConnectionMode, in
     if *mode == ConnectionMode::Cli || *id == ProviderId::Ollama {
         return 0.0;
     }
-    let price = known.unwrap_or_else(|| model_rate(id, model).0);
-    let (per_input, per_output) = match price.long {
-        Some((over, long_input, long_output)) if input > over => (long_input, long_output),
-        _ => (price.input, price.output),
-    };
-    let cost = (input * per_input + output * per_output) / 1_000_000.0;
+    let price = known.unwrap_or_else(|| model_rate(id, model).0).at(input);
+    let cost = (input * price.input + output * price.output) / 1_000_000.0;
     (cost * 1e6).round() / 1e6
 }
 
@@ -460,6 +502,7 @@ pub fn default_settings() -> AppSettings {
         editor: "auto".into(),
         run_in_background: None,
         picker_models: None,
+        usage_limits: None,
         extra: Extra::new(),
     }
 }

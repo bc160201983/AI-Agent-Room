@@ -708,6 +708,24 @@ record!(AppNotification {
     pub read: bool,
 });
 
+record!(
+/// The user's own limit for an agent on a plan.
+UsageLimit {
+    /// New input and output together. 0 means no limit.
+    pub tokens: Num,
+    /// The time they are counted over.
+    pub hours: Num,
+    /// Nothing more is sent to the agent once the limit is reached, until older use is out of the count.
+    pub stop: bool,
+});
+
+record!(UsageLimits {
+    /// The share of a limit at which an alert comes. Not set means 80, and 0 means never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warn_percent: Option<Num>,
+    pub agents: BTreeMap<ProviderId, UsageLimit>,
+});
+
 record!(AppSettings {
     pub providers: BTreeMap<ProviderId, ProviderConfig>,
     pub max_handoffs_per_turn: Num,
@@ -738,6 +756,9 @@ record!(AppSettings {
     pub run_in_background: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picker_models: Option<BTreeMap<ProviderId, Vec<String>>>,
+    /// The Electron app doesn't know these.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_limits: Option<UsageLimits>,
 });
 
 /// An old room without a lead or judge. The store gives it the one from the settings.
@@ -752,6 +773,18 @@ fn usual_test_command() -> String {
 impl AppSettings {
     pub fn stays_running(&self) -> bool {
         self.run_in_background != Some(false)
+    }
+
+    /// The user's own limit for an agent on a plan.
+    pub fn usage_limit(&self, id: &ProviderId) -> Option<&UsageLimit> {
+        let on_plan = self.providers.get(id).is_some_and(|p| p.mode == ConnectionMode::Cli);
+        self.usage_limits.as_ref()?.agents.get(id).filter(|limit| on_plan && *limit.tokens > 0.0 && *limit.hours > 0.0)
+    }
+
+    /// The share of a limit, in percent, at which an alert comes.
+    pub fn usage_warning(&self) -> Option<f64> {
+        let share = self.usage_limits.as_ref().and_then(|l| l.warn_percent).map_or(80.0, |n| *n);
+        (share > 0.0).then_some(share.min(100.0))
     }
 }
 

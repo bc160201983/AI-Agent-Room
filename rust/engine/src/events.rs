@@ -1,8 +1,10 @@
 //! What the engine reports while it works. Mirrors `StreamEvent` in `shared/types.ts`.
 
+use crate::meter::UsageAlert;
 use crate::terminal::{Pipe, Ran};
 use agent_room_core::context::ContextHealth;
 use agent_room_core::json::number;
+use agent_room_core::ledger::{Compaction, Entry};
 use agent_room_core::model::*;
 use agent_room_core::work::Phase;
 use serde::{Deserialize, Serialize};
@@ -44,6 +46,11 @@ pub enum Event {
     /// The lead asks for help: from one agent, or from the whole team.
     Escalated { from: ProviderId, to: Option<ProviderId>, reason: String },
     Costs { costs: Arc<CostSummary>, task_usd: f64 },
+    /// A request was written down, also one that failed or was stopped.
+    Used(Arc<Entry>),
+    /// A conversation was made shorter.
+    Shortened(Arc<Compaction>),
+    UsageAlert(UsageAlert),
     Terminal { run_id: String, pipe: Pipe, text: String },
     TerminalDone(Arc<Ran>),
     CommandRequested(CommandRequest),

@@ -2,11 +2,12 @@
 //! Mirrors the lead loop of `electron/orchestrator/orchestratorEngine.ts`.
 
 use crate::attachments::images_for;
+use crate::carry::Thread;
 use crate::costs::round6;
 use crate::edits::{self, About, Versions, create_change, is_change_tool, prepare};
 use crate::engine::command_label;
 use crate::events::Event;
-use crate::history::{HelpNeeded, Talk, bullets, context_limit, escalation_packet, room_history, shortened_note};
+use crate::history::{HelpNeeded, Talk, add_words, bullets, clean_history, context_limit, escalation_packet, news, room_history, shortened_note, talk_shortened};
 use crate::inspect::{ReadRanges, inspect};
 use crate::reviews::{put_change, shared};
 use crate::router::{Prompt, Route, Seen, enabled, ordered_team};
@@ -15,14 +16,16 @@ use crate::team::pending;
 use crate::terminal::{Ran, run_command};
 use crate::tools::TOOLS;
 use crate::trouble::{Outcome, Trouble, fail, pattern};
-use agent_room_agents::{Fields, Tool, Turn, is_file_tool};
+use agent_room_agents::{Fields, Known, Tool, Turn, is_file_tool};
 use agent_room_core::autonomy::{decided, runs_without_asking};
 use agent_room_core::catalog::{meta, short_label};
 use agent_room_core::changes::{ChangeKind, change_kind, change_label, current_path, files_after};
-use agent_room_core::context::{js_end, js_start, memory_for_prompt};
+use agent_room_core::context::{active_messages, js_end, js_start, memory_for_prompt};
+use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::work::{AWAITING_APPROVAL, Phase};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -170,6 +173,15 @@ fn arg<'a>(args: &'a Fields, name: &str) -> &'a str {
     args.get(name).and_then(|v| v.as_str()).unwrap_or_default()
 }
 
+/// What the app itself knows about a run, for when its older steps are shortened: the files the agent changed, and what
+/// its plan still has open.
+fn where_it_stands(room: &Room, effort: &Effort, message: &RoomMessage) -> String {
+    let changed: Vec<String> = room.diff_proposals.iter().filter(|p| effort.changes.contains(&p.id)).map(|p| format!("{} ({})", change_label(p), p.status)).collect();
+    let open: Vec<String> = message.plans().last().into_iter().flat_map(|p| &p.steps).filter(|s| !matches!(s.status, PlanStatus::Completed | PlanStatus::Cancelled)).map(|s| s.text.clone()).collect();
+    let part = |title: &str, items: Vec<String>| (!items.is_empty()).then(|| format!("{title}\n{}", bullets(&items)));
+    [part("Files you changed so far:", changed), part("Still open in your plan:", open)].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+}
+
 /// The words agents use when they don't get further.
 fn says_stuck(text: &str) -> bool {
     pattern!(STUCK, r"(?i)\b(i am stuck|i'm stuck|unable to resolve|cannot figure out|need a second opinion|need help from another model)\b");
@@ -307,6 +319,13 @@ impl Run {
             Some(task) => vec![Turn::user(&task.brief)],
             None => room_history(&room, *settings.context_budget_tokens, attached),
         });
+        // An agent's instructions stay word for word the same through the run, because a provider's cache only serves what
+        // is the same from the start. What changes meanwhile is told once, where the conversation has got to.
+        let words: RefCell<HashMap<ProviderId, (Place, String)>> = RefCell::default();
+        // The room as it was when the work began, for an agent that knows a part of it.
+        let start = room.clone();
+        let mut told = room.memory.clone();
+        let mut undecided: HashSet<String> = HashSet::new();
         let config = &settings.providers[&active];
         let message = RoomMessage {
             id: Uuid::new_v4().to_string(),
@@ -327,6 +346,16 @@ impl Run {
         let message_id = message.id.clone();
         self.append(message.clone())?;
         let message: Live = Arc::new(message.into());
+        let thread = Thread::new(&start, &task.as_ref().map_or("room".into(), |task| format!("task/{}", task.id)), &message_id, &talk);
+        let knows: Vec<String> = if task.is_some() { vec![] } else { active_messages(&start).0.iter().map(|m| m.id.clone()).collect() };
+        // What an agent hears that worked on this before.
+        let instead = |agent: &ProviderId, known: &Known| match &task {
+            Some(task) => {
+                let changed = self.changed_since(start.workspace_path.as_deref(), known.at);
+                Some(vec![Turn::user(format!("[You worked on this task before. What you did and read is above in this conversation. {changed} This is where it stands now.]\n\n{}", task.brief))])
+            }
+            None => self.since_then(&start, agent, known, |missed| clean_history(missed, *settings.context_budget_tokens, attached)),
+        };
         effort.message = Some(message.clone());
         let log = self.track(&message, task.as_ref().map(|t| t.id.as_str()), None);
 
@@ -352,6 +381,12 @@ impl Run {
                 None => format!("{} ({}) · step {step}/{most}", short_label(&active), settings.providers[&active].role),
             });
             room = self.room()?;
+            let news = news(&told, &room, &effort.changes, &undecided);
+            if !news.is_empty() {
+                add_words(&mut talk.turns, &news, false);
+            }
+            told = room.memory.clone();
+            undecided = room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending && effort.changes.contains(&p.id)).map(|p| p.id.clone()).collect();
             let place = effort.place(&room);
             let tools: Vec<Tool> = TOOLS.iter()
                 .filter(|t| place.writable().is_some() || (t.name != "run_command" && !is_change_tool(&t.name)))
@@ -360,8 +395,10 @@ impl Run {
             // A conversation that has grown too long is shortened, so the work carries on instead of stopping.
             let limit = context_limit(&active);
             if talk.size() > limit {
-                let steps = talk.shorten(limit, "");
+                let before = talk.size();
+                let steps = talk.shorten(limit, &where_it_stands(&room, effort, &locked(&message)));
                 if steps > 0 {
+                    self.shortened(talk_shortened(&active, task.as_ref().map(|t| t.id.clone()), before, &talk, limit, steps));
                     // What it read is no longer in the conversation, so reading it again is not a repeat.
                     effort.changed_disk();
                     log.did(&active, WorkKind::Memory, "Conversation history", &shortened_note(steps));
@@ -372,13 +409,25 @@ impl Run {
             let time = (has_teammates && !collaborated && lead_ms > 0.0).then(|| Duration::from_millis((lead_ms - elapsed).max(1000.0) as u64));
             let images = images_for(&self.engine.store, room.messages.iter())?;
             let rules = if task.is_some() { Rules::Task } else { Rules::Lead };
-            let ending = if !last { String::new() } else { format!("\n{}", if effort.rereading { REREAD_STOP } else { LAST_STEP }) };
+            let ending = if !last { "" } else if effort.rereading { REREAD_STOP } else { LAST_STEP };
             let writing = Writing::default();
-            let route = Route { message_id: Some(message_id.clone()), phase: Some(Phase::Answer), only: task.as_ref().map(|t| t.team.clone()), ..Default::default() };
+            let route = Route { message_id: Some(message_id.clone()), phase: Some(Phase::Answer), only: task.as_ref().map(|t| t.team.clone()), purpose: if task.is_some() { Purpose::Task } else { Purpose::Answer }, ..Default::default() };
             let ask = || with_time_limit(&self.cancel, time, &writing, |cancel| {
                 let seen = Seen { log: Some(&log), plans: true, writing: Some(&writing), cancel: Some(cancel) };
                 self.call(&active, settings, &route, &seen, &|config| Prompt {
-                    system: self.system_prompt(&room, &place, config, settings, rules) + &ending,
+                    system: {
+                        let mut words = words.borrow_mut();
+                        match words.get(&config.id) {
+                            Some((at, words)) if *at == place => words.clone(),
+                            _ => {
+                                let new = self.system_prompt(&room, &place, config, settings, rules);
+                                words.insert(config.id.clone(), (place.clone(), new.clone()));
+                                new
+                            }
+                        }
+                    },
+                    carry: self.carry(&thread, config, knows.clone(), |known| instead(&config.id, known)),
+                    closing: ending.into(),
                     messages: talk.turns.clone(),
                     images: images.clone(),
                     tools: if last { vec![] } else { tools.clone() },
@@ -441,6 +490,7 @@ impl Run {
                     }
                     m.duration_ms = Some((now_ms() - effort.started).into());
                 }
+                self.finished(&thread, &active, knows.iter().chain([&message_id]).cloned().collect());
                 self.update(&message)?;
                 return Ok(());
             }
@@ -595,7 +645,9 @@ impl Run {
                         // Written down, so that teammates don't repeat it.
                         let end: Vec<&str> = output.lines().collect();
                         let end = end[end.len().saturating_sub(2)..].join(" ");
-                        self.add_dead_end(&format!("Command \"{command}\" failed (exit {}): {}", ran.exit(), js_start(&end, 140)))?;
+                        let failed = format!("Command \"{command}\" failed (exit {}): {}", ran.exit(), js_start(&end, 140));
+                        self.add_dead_end(&failed)?;
+                        push_dead_end(&mut told, &failed);
                     }
                     let failures = self.engine.count_failures(&format!("{}:{command}", self.room_id), ran.passed());
                     let stuck = !ran.passed() && failures as f64 >= settings.stuck_failure_threshold.max(1.0);
@@ -606,6 +658,7 @@ impl Run {
                     let end = arg(args, "dead_end").trim();
                     if !end.is_empty() {
                         self.add_dead_end(end)?;
+                        push_dead_end(&mut told, end);
                         tried.push(format!("Dead-end: {end}"));
                     }
                     talk.turns.push(Turn::result(call, "Dead-end recorded in shared memory."));
@@ -616,6 +669,7 @@ impl Run {
                     talk.turns.push(Turn::result(call, if new { "Remembered for every room in this project." } else { "This is already remembered, or there was nothing to remember." }));
                 } else if call.name == "update_memory" {
                     self.change_memory(|memory| update_memory(memory, args))?;
+                    update_memory(&mut told, args);
                     log.did(&active, WorkKind::Memory, "Room memory", "Updated");
                     talk.turns.push(Turn::result(call, "Shared memory updated."));
                 } else {
@@ -859,12 +913,7 @@ impl Run {
         if text.is_empty() || self.room()?.memory.dead_ends.iter().any(|d| d == text) {
             return Ok(());
         }
-        self.change_memory(|memory| {
-            memory.dead_ends.push(text.into());
-            let extra = memory.dead_ends.len().saturating_sub(12);
-            memory.dead_ends.drain(..extra);
-        })?;
-        Ok(())
+        self.change_memory(|memory| push_dead_end(memory, text)).map(drop)
     }
 
     fn add_consultation(&self, message: &Live, consult: ConsultationEvent) -> Outcome<()> {
@@ -891,7 +940,7 @@ impl Run {
         ];
         let prompt = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
         let place = Place::of(room);
-        let answer = self.inspect(place.folder.as_deref(), to, settings, &Route::default(), &Seen { log: Some(log), ..Default::default() }, &|config| Prompt {
+        let answer = self.inspect(place.folder.as_deref(), to, settings, &Route { purpose: Purpose::Help, ..Default::default() }, &Seen { log: Some(log), ..Default::default() }, &|config| Prompt {
             system: self.system_prompt(room, &place, config, settings, Rules::None),
             messages: vec![Turn::user(prompt.clone())],
             ..Default::default()
@@ -957,6 +1006,12 @@ impl Run {
 fn waiting(held: &[Held], room: &Room, effort: &Effort) -> Vec<DiffProposal> {
     let saved = room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending && effort.changes.contains(&p.id) && !held.iter().any(|h| h.proposal.id == p.id));
     held.iter().map(|h| &h.proposal).chain(saved).cloned().collect()
+}
+
+fn push_dead_end(memory: &mut MemoryState, text: &str) {
+    memory.dead_ends.push(text.trim().into());
+    let extra = memory.dead_ends.len().saturating_sub(12);
+    memory.dead_ends.drain(..extra);
 }
 
 fn update_memory(memory: &mut MemoryState, args: &Fields) {

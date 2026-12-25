@@ -12,6 +12,9 @@ use uuid::Uuid;
 
 const FILE: &str = "notifications.json";
 const LIMIT: usize = 200;
+/// Marks an alert about what an agent used. It has no kind of its own, because the Electron app reads the same file and
+/// stops at a kind it doesn't know.
+const USAGE: &str = "usage";
 
 fn excerpt(text: &str, size: usize) -> String {
     static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)```.*?```").expect("a valid pattern"));
@@ -80,6 +83,12 @@ impl Alerts {
                 };
                 AppNotification { provider_id: agent, ..alert(NotificationKind::Finished, title, last.map(|m| excerpt(&m.content, 160)).unwrap_or_default()) }
             }
+            // It is about the agent, not about the room where the last request happened to come from.
+            Event::UsageAlert(told) => {
+                let mut made = AppNotification { provider_id: Some(told.agent.clone()), ..alert(NotificationKind::Update, told.title.clone(), told.body.clone()) };
+                made.extra.insert(USAGE.into(), true.into());
+                return Some(made);
+            }
             _ => return None,
         };
         Some(AppNotification { room_id: Some(room_id.to_owned()), ..made })
@@ -87,7 +96,8 @@ impl Alerts {
 
     /// Keeps an alert, unless the user doesn't want this kind.
     pub fn add(&mut self, item: AppNotification, wanted: &NotificationSettings) -> Option<AppNotification> {
-        if !wanted.enabled || wanted.kinds.get(&item.kind) == Some(&false) {
+        // The user turns warnings about usage on and off beside the limits.
+        if !wanted.enabled || (wanted.kinds.get(&item.kind) == Some(&false) && !about_usage(&item)) {
             return None;
         }
         let item = AppNotification { id: Uuid::new_v4().to_string(), created_at: now_ms().into(), read: false, ..item };
@@ -95,6 +105,11 @@ impl Alerts {
         self.items.truncate(LIMIT);
         Some(item)
     }
+}
+
+/// Whether an alert is about the limits of an agent.
+pub fn about_usage(item: &AppNotification) -> bool {
+    item.extra.get(USAGE).is_some_and(|mark| *mark == true)
 }
 
 /// An alert about a new version, of this app or of an agent's program.
@@ -123,6 +138,21 @@ mod tests {
         room.workstream = Some(Workstream { tasks: vec![WorkstreamTask { status: TaskStatus::Done, ..Default::default() }], ..Default::default() });
         assert_eq!(alerts.observe("r", &ended(false), Some(&room), false).unwrap().title, "Shop is done");
         assert_eq!(excerpt(&"word ".repeat(60), 20), "word word word word…");
+    }
+
+    #[test]
+    fn a_warning_about_usage_shows_in_any_room_and_stays_known_as_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path(), Access::ReadWrite);
+        let mut wanted = default_settings().notifications;
+        wanted.kinds.insert(NotificationKind::Update, false);
+        let event = Event::UsageAlert(crate::UsageAlert { agent: ProviderId::Claude, title: "Claude has used 80% of its 5-hour limit".into(), body: "It resets at 15:00.".into() });
+        let mut alerts = Alerts::default();
+        let made = alerts.observe("r", &event, None, true).unwrap();
+        assert!(made.room_id.is_none() && alerts.add(made, &wanted).is_some());
+        Alerts::save(&alerts.items, &store);
+        let again = Alerts::load(&store);
+        assert!(about_usage(&again.items[0]) && again.items[0].kind == NotificationKind::Update && again.items[0].provider_id == Some(ProviderId::Claude));
     }
 
     #[test]

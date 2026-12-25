@@ -7,20 +7,24 @@
 use crate::approvals::Approvals;
 use crate::attachments::{self, Attachment};
 use crate::brain::Brain;
+use crate::brief::{self, Kept};
 use crate::costs::Costs;
 use crate::edits;
 use crate::events::{CommandRequest, Event, Listener};
 use crate::files::{Lines, read_file};
 use crate::history::quick_brief;
 use crate::lead::{Effort, Job, Place, Rules};
+use crate::meter::Meter;
 use crate::reviews::shared;
 use crate::router::{Prompt, Route, Seen, enabled, ordered_team, pipeline_team};
 use crate::run::{Live, Run, Waits, WorkLog, locked};
 use crate::trouble::{Outcome, Trouble, fail, pattern};
-use agent_room_agents::{Cancel, Turn};
+use agent_room_agents::{Cancel, Conversations, Turn};
 use agent_room_core::catalog::short_label;
 use agent_room_core::changes::{change_label, current_path, files_after};
 use agent_room_core::context::{ContextHealth, Fullness, active_messages, context_health, js_start};
+use agent_room_core::ledger::{Compaction, Ledger, Purpose, Way};
+use agent_room_core::usage::Count;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::store::Store;
@@ -35,6 +39,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const MAX_NOTE: usize = 20_000;
+const CONVERSATIONS: &str = "conversations.json";
 /// Messages that stay as they are when older ones are summarized.
 const KEEP_RECENT: usize = 4;
 
@@ -82,7 +87,11 @@ pub struct Engine {
     pub(crate) brain: Arc<dyn Brain>,
     pub(crate) keys: Keys,
     pub(crate) costs: Costs,
+    /// Every request, and the limits of the agents.
+    pub meter: Meter,
     pub(crate) approvals: Approvals,
+    /// The conversations that the agents' own programs keep.
+    pub(crate) conversations: Arc<Conversations>,
     pub(crate) timing: Timing,
     /// Git work on one repository happens one step at a time, so two tasks never merge at once.
     pub(crate) git: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -118,6 +127,13 @@ pub(crate) struct Summary {
     brief: String,
     before: String,
     count: usize,
+    kept: Kept,
+    /// How it was made, for the records.
+    by: Option<ProviderId>,
+    way: Way,
+    automatic: bool,
+    ms: f64,
+    requests: Vec<String>,
 }
 
 /// Counts an agent loop while it runs.
@@ -168,7 +184,12 @@ impl Engine {
 
     pub fn with_timing(store: Arc<Store>, brain: Arc<dyn Brain>, keys: Keys, listener: Listener, timing: Timing) -> Arc<Self> {
         let costs = Costs::new(store.clone());
-        Arc::new(Engine { store, brain, keys, costs, approvals: Approvals::default(), timing, git: Mutex::default(), copies: Mutex::default(), jobs: Mutex::default(), listener, state: Mutex::default(), turns: Mutex::default() })
+        let meter = Meter::new(Ledger::open(store.folder(), store.writes()));
+        // In a file, so that agents also go on after the app was closed.
+        let saved = store.read_object(CONVERSATIONS).into_iter().filter_map(|(name, known)| Some((name, serde_json::from_value(known).ok()?))).collect();
+        let file = store.clone();
+        let conversations = Arc::new(Conversations::new(saved, move |all| drop(file.write_json(CONVERSATIONS, all))));
+        Arc::new(Engine { conversations, store, brain, keys, costs, meter, approvals: Approvals::default(), timing, git: Mutex::default(), copies: Mutex::default(), jobs: Mutex::default(), listener, state: Mutex::default(), turns: Mutex::default() })
     }
 
     pub(crate) fn emit(&self, room_id: &str, event: Event) {
@@ -459,12 +480,23 @@ impl Engine {
         }))
     }
 
+    /// Deletes an archived room, and with it how its agents could go on. The agents' programs keep their own copies.
+    pub fn purge(&self, room_id: &str) -> Outcome<()> {
+        self.store.rooms.purge(room_id)?;
+        self.conversations.forget(&format!("{room_id}/"));
+        Ok(())
+    }
+
     /// Summarizes everything but the latest messages now.
     pub fn compact(self: &Arc<Self>, room_id: &str) -> Outcome<JoinHandle<()>> {
         let room = self.room(room_id)?;
         let settings = self.settings();
-        Ok(self.start(room_id, room.lead_provider.clone(), move |run| match run.summarize(&settings, true, false)? {
-            Some(summary) => run.save_summary(summary).map(drop),
+        Ok(self.start(room_id, room.lead_provider.clone(), move |run| match run.summarize(&settings, true, false, false)? {
+            Some(summary) => {
+                // The user asked for a fresh start, so the agents get one too.
+                run.engine.conversations.forget(&format!("{}/", run.room_id));
+                run.save_summary(summary).map(drop)
+            }
             None => Ok(()),
         }))
     }
@@ -761,7 +793,7 @@ impl Run {
     fn answer_message(&self, text: &str, prompt: &str, mode: CollaborationMode, lead: ProviderId, options: SendOptions, settings: &AppSettings) -> Outcome<()> {
         // The current request stays outside the summary.
         let health = context_health(&*self.room()?, *settings.context_budget_tokens);
-        if settings.auto_compact_context && health.status == Fullness::Crowded && health.active > 5 && let Some(summary) = self.summarize(settings, true, false)? {
+        if settings.auto_compact_context && health.status == Fullness::Crowded && health.active > 5 && let Some(summary) = self.summarize(settings, true, true, false)? {
             self.save_summary(summary)?;
         }
         let files = &options.attachments;
@@ -814,15 +846,20 @@ impl Run {
 
     /// Summarizes everything but the latest messages. Nothing is saved yet. `beside` says that work goes on meanwhile:
     /// then it leaves the live view alone, takes its time, and fails if no agent can write it.
-    pub(crate) fn summarize(&self, settings: &AppSettings, with_agent: bool, beside: bool) -> Outcome<Option<Summary>> {
+    pub(crate) fn summarize(&self, settings: &AppSettings, with_agent: bool, automatic: bool, beside: bool) -> Outcome<Option<Summary>> {
+        let started = now_ms();
         let room = self.room()?;
-        let (active, _) = active_messages(&room);
+        let (active, earlier) = active_messages(&room);
         if active.len() <= KEEP_RECENT {
             return Ok(None);
         }
         let cut = active.len() - KEEP_RECENT;
         let old = &active[..cut];
-        let mut brief = quick_brief(&room.memory.rolling_brief, old, &room.memory);
+        // The app's own part is made anew from all the messages, so it doesn't wear away.
+        let known = brief::written(&room.memory.rolling_brief);
+        let kept = brief::kept(&room, &earlier.into_iter().chain(old.iter().copied()).collect::<Vec<_>>());
+        let mut brief = quick_brief(known, old, &room.memory);
+        let (mut by, records) = (None, Arc::new(Mutex::new(Vec::new())));
         // A workstream names its team, so nobody else writes its summary.
         let team: Option<Vec<ProviderId>> = room.workstream.as_ref().map(|s| std::iter::once(&s.orchestrator).chain(stream_agents(s)).map(|a| a.provider_id.clone()).collect());
         let writers: Vec<_> = ordered_team(settings).into_iter().filter(|p| team.as_ref().is_none_or(|t| t.contains(&p.id))).collect();
@@ -835,20 +872,22 @@ impl Run {
                 let speaker = if m.role == MessageRole::User { "USER".into() } else { m.provider_id.as_ref().map_or("SYSTEM".into(), |id| short_label(id).to_uppercase()) };
                 format!("[{speaker}]: {}", js_start(&m.content, 1400))
             }).collect();
-            let known = &room.memory.rolling_brief;
             let question = format!("{}Conversation to compact:\n{}", if known.is_empty() { String::new() } else { format!("Existing Brief:\n{known}\n\n") }, spoken.join("\n\n"));
-            let route = Route { only: team, quiet: beside, ..Default::default() };
+            let route = Route { only: team, quiet: beside, purpose: Purpose::Summary, records: Some(records.clone()), ..Default::default() };
             let time = self.engine.timing.summary * if beside { 5 } else { 1 };
             // A slow summary would hold up the work, so after a while the quick summary is used instead.
             let answer = crate::run::with_time_limit(&self.cancel, Some(time), &Default::default(), |cancel| {
                 self.call(&writer.id, settings, &route, &Seen { cancel: Some(cancel), ..Default::default() }, &|_| Prompt {
-                    system: "Distill this engineering conversation into a crisp, high-signal technical brief under 350 words with 4 bullet sections: 1) Confirmed Facts & Code Paths, 2) Decisions Made, 3) Dead-Ends Already Tried (Do Not Repeat), 4) Current Open Issue. Omit chatter.".into(),
+                    system: brief::DISTILL.into(),
                     messages: vec![Turn::user(question.clone())],
                     ..Default::default()
                 })
             });
             match answer {
-                Ok(Some(answer)) if !answer.reply.truncated && !answer.reply.text.trim().is_empty() => brief = answer.reply.text.trim().into(),
+                Ok(Some(answer)) if !answer.reply.truncated && !answer.reply.text.trim().is_empty() => {
+                    brief = answer.reply.text;
+                    by = Some(answer.provider);
+                }
                 Err(Trouble::Stopped) => return Err(Trouble::Stopped),
                 Err(error) if beside => return Err(error),
                 _ if beside => return fail("The summary was not finished."),
@@ -858,11 +897,25 @@ impl Run {
         } else if beside {
             return fail("No agent can write a summary.");
         }
-        Ok(Some(Summary { brief, before: active[cut].id.clone(), count: old.len() }))
+        let requests = locked(&records).clone();
+        Ok(Some(Summary {
+            brief: brief::complete(&brief, by.is_some(), &room, &kept),
+            before: active[cut].id.clone(),
+            count: old.len(),
+            kept,
+            way: if by.is_some() { Way::Summary } else { Way::Quick },
+            by,
+            automatic,
+            ms: now_ms() - started,
+            requests,
+        }))
     }
 
     pub(crate) fn save_summary(&self, summary: Summary) -> Outcome<Arc<Room>> {
-        let Summary { brief, before, count } = summary;
+        let Summary { brief, before, count, kept, by, way, automatic, ms, requests } = summary;
+        let budget = *self.engine.store.settings().context_budget_tokens;
+        let size = |room: &Room| Count::About(context_health(room, budget).used_tokens as u64);
+        let was = size(&*self.room()?);
         let marker = RoomMessage {
             id: Uuid::new_v4().to_string(),
             role: MessageRole::System,
@@ -871,6 +924,7 @@ impl Run {
             compaction_marker: Some(CompactionMarker { compacted_count: (count as f64).into(), brief_preview: js_start(&brief, 260).into(), ..Default::default() }),
             ..Default::default()
         };
+        let message = Some(marker.id.clone());
         let (room, ()) = self.change(|room| {
             let at = room.messages.iter().position(|m| m.id == before).unwrap_or(room.messages.len());
             room.messages.insert(at, marker);
@@ -879,7 +933,8 @@ impl Run {
             room.memory.updated_at = now_ms().into();
         })?;
         self.emit(Event::MemoryUpdated(Arc::new(room.memory.clone())));
-        self.emit(Event::Compacted(context_health(&room, *self.engine.store.settings().context_budget_tokens)));
+        self.emit(Event::Compacted(context_health(&room, budget)));
+        self.shortened(Compaction { ms, message, agent: by, way, automatic, before: was, after: size(&room), limit: Some(budget), parts: count, requests, kept: kept.labels, ..Default::default() });
         self.emit(Event::RoomUpdated(room.clone()));
         Ok(room)
     }
@@ -888,7 +943,7 @@ impl Run {
         let [planner, builder, reviewer] = pipeline_team(settings)?;
         self.status(format!("Pipeline Stage 1/3: {} ({}) planning...", short_label(&planner.id), planner.role));
         let question = format!("Stage 1 (Architecture & Research Plan) for:\n{prompt}\n\n{attached}");
-        let plan = self.stage(&planner, settings, question, &format!("**Pipeline Stage 1 — Plan ({})**", planner.role))?;
+        let plan = self.stage(&planner, settings, Purpose::Plan, question, &format!("**Pipeline Stage 1 — Plan ({})**", planner.role))?;
         let known: HashSet<String> = self.room()?.diff_proposals.iter().map(|p| p.id.clone()).collect();
         self.status(format!("Pipeline Stage 2/3: {} ({}) implementing...", short_label(&builder.id), builder.role));
         let work = format!("Implement the Stage 1 plan for this task.\n{prompt}\n{attached}");
@@ -904,11 +959,11 @@ impl Run {
         let evidence = [prompt.to_owned(), attached.to_owned(), plan, built].into_iter().chain(changes).chain([report]).collect::<Vec<_>>().join("\n\n");
         self.status("Stage 3 of 3 · Reviewing changes");
         let question = format!("Stage 3. Review the implementation against the original requirements. Distinguish pending, applied and tested changes.\n\n{evidence}");
-        self.stage(&reviewer, settings, question, &format!("**Pipeline Stage 3 — Review ({})**", reviewer.role)).map(drop)
+        self.stage(&reviewer, settings, Purpose::Review, question, &format!("**Pipeline Stage 3 — Review ({})**", reviewer.role)).map(drop)
     }
 
     /// One agent's part of a pipeline, in a message of its own. Returns what the message says.
-    fn stage(&self, config: &ProviderConfig, settings: &AppSettings, question: String, title: &str) -> Outcome<String> {
+    fn stage(&self, config: &ProviderConfig, settings: &AppSettings, purpose: Purpose, question: String, title: &str) -> Outcome<String> {
         let message = self.begin_message(settings, &config.id)?;
         let message_id = {
             let mut m = locked(&message);
@@ -919,7 +974,7 @@ impl Run {
         let room = self.room()?;
         let place = Place::of(&room);
         let images = attachments::images_for(&self.engine.store, room.messages.iter())?;
-        let route = Route { message_id: Some(message_id), phase: Some(Phase::Answer), ..Default::default() };
+        let route = Route { message_id: Some(message_id), phase: Some(Phase::Answer), purpose, ..Default::default() };
         let answer = self.inspect(place.folder.as_deref(), &config.id, settings, &route, &Seen { log: Some(&log), plans: true, ..Default::default() }, &|config| Prompt {
             system: self.system_prompt(&room, &place, config, settings, Rules::None),
             messages: vec![Turn::user(question.clone())],

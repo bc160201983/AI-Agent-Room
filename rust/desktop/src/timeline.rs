@@ -2,7 +2,8 @@
 //!
 //! Only the messages in view are drawn, so a room with thousands of them scrolls like a short one.
 
-use crate::format::grouped;
+use crate::figures::{percent, worth};
+use crate::format::{capitalized, grouped};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, mark, mark_tile};
 use crate::text::answer;
@@ -11,6 +12,7 @@ use crate::theme::*;
 use crate::window::{RoomWindow, pressable, tip};
 use agent_room_core::catalog::short_label;
 use agent_room_core::changes::proposal_folder_issue;
+use agent_room_core::ledger::Totals;
 use agent_room_core::model::*;
 use agent_room_core::work::duration;
 use gpui_kit::base::SelectableText;
@@ -39,14 +41,20 @@ fn stop_reason(message: &RoomMessage) -> Option<String> {
     Some(reason + " The work may not be finished.")
 }
 
-/// Time and cost, short for the header and in full for its tooltip.
-fn facts(message: &RoomMessage) -> (String, String) {
+/// Time and cost, short for the header and in full for its tooltip. `used` is what the app wrote down about the requests
+/// for this message. What a plan covered only shows in the tooltip, because nobody was charged for it.
+fn facts(message: &RoomMessage, used: Option<&Totals>) -> (String, String) {
     let time = message.duration_ms.map(|n| *n).filter(|n| *n > 0.0);
     let cost = message.cost_usd.map(|n| *n).filter(|n| *n > 0.0);
     let tokens = message.tokens.as_ref().map(|t| *t.input + *t.output).filter(|n| *n > 0.0);
     let short = [time.map(duration), cost.map(|c| if c < 0.01 { format!("${c:.4}") } else { format!("${c:.2}") })];
     let full = [time.map(|t| format!("{:.1}s", t / 1000.0)), tokens.map(|n| grouped(n) + " tokens"), cost.map(|c| format!("${c:.4}"))];
-    (short.into_iter().flatten().collect::<Vec<_>>().join(", "), full.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+    let more = used.map(|used| {
+        let count = format!("{} {}", grouped(used.requests as f64), if used.requests == 1 { "request" } else { "requests" });
+        [Some(count), used.cache_hit().map(|share| format!("{}% from cache", percent(share))), worth(used).map(|worth| format!("plan work worth {worth}"))]
+    });
+    let full = full.into_iter().chain(more.into_iter().flatten());
+    (short.into_iter().flatten().collect::<Vec<_>>().join(", "), full.flatten().collect::<Vec<_>>().join(" · "))
 }
 
 /// Where a room became a workstream. Only marked when there was a conversation before it.
@@ -124,10 +132,11 @@ impl RoomWindow {
             let open = self.flipped(&key);
             let brief = if room.memory.rolling_brief.is_empty() { marker.brief_preview.clone() } else { room.memory.rolling_brief.clone() };
             let text = format!("Context Compacted ({} older turns distilled)", *marker.compacted_count);
+            let about = self.usage.sums.shortened.get(&message.id).map(|one| format!("{}. {}", crate::usage::change(&one.made), capitalized(&crate::usage::details(&one.made, one.used.as_ref()))));
             return div()
                 .child(divider(pressable(SharedString::from(key.clone()), text.clone()).aria_expanded(open).flex().items_center().gap(px(8.)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(icon(glyph::MINIMIZE_2, 14.0, MUTED)).child(text)))
                 .when(open, |this| {
-                    this.child(div().mt(px(8.)).mx_auto().max_w(px(672.)).p(px(12.)).border_1().border_color(c(EDGE)).rounded(px(12.)).bg(c(CARD)).text_size(px(13.)).line_height(px(20.)).text_color(c(SOFT)).child(SelectableText::new(SharedString::from(format!("text-{key}")), brief)))
+                    this.child(div().mt(px(8.)).mx_auto().max_w(px(672.)).p(px(12.)).border_1().border_color(c(EDGE)).rounded(px(12.)).bg(c(CARD)).text_size(px(13.)).line_height(px(20.)).text_color(c(SOFT)).children(about.map(|text| div().mb(px(9.)).text_color(c(MUTED)).child(text))).child(SelectableText::new(SharedString::from(format!("text-{key}")), brief)))
                 })
                 .into_any_element();
         }
@@ -275,7 +284,7 @@ impl RoomWindow {
     }
 
     fn reply_heading(&self, message: &RoomMessage, name: &str, cx: &Context<Self>) -> Stateful<Div> {
-        let (short, full) = facts(message);
+        let (short, full) = facts(message, self.usage.sums.messages.get(&message.id));
         let by = match (&message.workstream, &message.agent_role) {
             (Some(by), _) if by.by == StreamPart::Orchestrator => "Orchestrator".to_owned(),
             (Some(by), _) => by.label.clone().unwrap_or_default(),
@@ -358,6 +367,7 @@ impl RoomWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_room_core::ledger::{Money, Sum};
     use std::prelude::v1::test;
 
     fn message(limit: f64) -> RoomMessage {
@@ -378,7 +388,11 @@ mod tests {
     #[test]
     fn shows_time_and_cost() {
         let reply = RoomMessage { duration_ms: Some(61_500.0.into()), cost_usd: Some(0.0042.into()), tokens: Some(Tokens { input: 1200.0.into(), ..Default::default() }), ..Default::default() };
-        assert_eq!(facts(&reply), ("1m 1s, $0.0042".into(), "61.5s · 1,200 tokens · $0.0042".into()));
-        assert_eq!(facts(&RoomMessage::default()), (String::new(), String::new()));
+        assert_eq!(facts(&reply, None), ("1m 1s, $0.0042".into(), "61.5s · 1,200 tokens · $0.0042".into()));
+        assert_eq!(facts(&RoomMessage::default(), None), (String::new(), String::new()));
+        // What a plan covered isn't shown as money that was spent.
+        let used = Totals { requests: 3, cache_input: 1000, cached: Sum { tokens: 904, reported: 3, ..Default::default() }, usd: [(Money::Worth, 0.31)].into(), ..Default::default() };
+        let plan = RoomMessage { duration_ms: Some(1000.0.into()), ..Default::default() };
+        assert_eq!(facts(&plan, Some(&used)), ("1s".into(), "1.0s · 3 requests · 90% from cache · plan work worth $0.310".into()));
     }
 }

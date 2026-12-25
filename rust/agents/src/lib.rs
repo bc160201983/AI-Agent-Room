@@ -7,6 +7,7 @@
 pub mod accounts;
 mod api;
 mod cancel;
+mod carry;
 pub mod cli;
 pub mod events;
 pub mod find;
@@ -24,6 +25,7 @@ pub mod updates;
 pub mod web;
 
 pub use cancel::{Cancel, Listening};
+pub use carry::{Carry, Conversations, Known, ONCE};
 pub use pictures::sees_pictures;
 pub use registry::{Agents, CliStatus, TestResult};
 pub use types::*;

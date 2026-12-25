@@ -4,13 +4,16 @@
 use crate::costs::round6;
 use crate::events::Event;
 use crate::files::{Page, PageOptions, page};
+use crate::history::add_words;
 use crate::inspect::inspect;
+use crate::meter::Work;
 use crate::run::{Run, Step, WorkLog, Writing, locked};
 use crate::tools::READING;
 use crate::trouble::{Outcome, Trouble, fail};
-use agent_room_agents::{self as agents, Cancel, Image, Reply, Request, Tool, ToolCall, Turn, Watch, is_file_tool};
+use agent_room_agents::{self as agents, Cancel, Carry, Image, Reply, Request, Tool, ToolCall, Turn, Watch, is_file_tool};
 use agent_room_core::catalog::PROVIDERS;
 use agent_room_core::context::js_end;
+use agent_room_core::ledger::{Compaction, Money, Purpose};
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::work::Phase;
@@ -52,6 +55,11 @@ pub struct Prompt {
     pub closed_tools: Vec<Tool>,
     pub folder: Option<String>,
     pub read_only: bool,
+    /// Words that only this request needs. They go last, so that everything before them stays as it was sent before and
+    /// can come from the provider's cache.
+    pub closing: String,
+    /// Lets the agent go on in its own conversation.
+    pub carry: Option<Carry>,
 }
 
 /// Who may answer, and where the answer shows.
@@ -66,6 +74,10 @@ pub struct Route {
     pub phase: Option<Phase>,
     /// Leaves the room's live view alone. Used for work beside the main run.
     pub quiet: bool,
+    /// What the request is for, in the records.
+    pub purpose: Purpose,
+    /// The IDs its requests get in the records, also of the ones that fail.
+    pub records: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 /// Where the things an agent does by itself are written down.
@@ -130,12 +142,13 @@ fn mark_cut_off(reply: Reply) -> Outcome<Reply> {
 impl Run {
     /// The project's paths for the instructions. Contents are read from disk when an agent asks.
     fn overview(&self, root: &str) -> Outcome<Arc<Page>> {
+        // Tasks work in copies of the project at the same time, and each keeps its own list.
         let mut map = locked(&self.map);
-        if let Some((_, page)) = map.as_ref().filter(|(known, _)| known == root) {
+        if let Some(page) = map.get(root) {
             return Ok(page.clone());
         }
         let read = Arc::new(page(root, &PageOptions { recursive: true, ..Default::default() }, false, &self.cancel)?);
-        *map = Some((root.to_owned(), read.clone()));
+        map.insert(root.to_owned(), read.clone());
         Ok(read)
     }
 
@@ -188,13 +201,19 @@ impl Run {
             let mut prompt = build(config);
             stopped()?;
             if let Some(folder) = &prompt.folder {
-                let own_reads = config.mode == ConnectionMode::Cli && config.id == ProviderId::Gemini && !prompt.tools.is_empty() && prompt.tools.iter().all(|t| is_file_tool(&t.name));
-                prompt.system += &format!("\n\n{}", project_context(&*self.overview(folder)?, !prompt.tools.is_empty(), own_reads));
+                // The instructions stay the same when the tools close for the last answer.
+                let tools = if prompt.tools.is_empty() { &prompt.closed_tools } else { &prompt.tools };
+                let own_reads = config.mode == ConnectionMode::Cli && config.id == ProviderId::Gemini && !tools.is_empty() && tools.iter().all(|t| is_file_tool(&t.name));
+                prompt.system += &format!("\n\n{}", project_context(&*self.overview(folder)?, !tools.is_empty(), own_reads));
+            }
+            if !prompt.closing.is_empty() {
+                add_words(&mut prompt.messages, &prompt.closing, false);
             }
             if !reason.is_empty() && !route.quiet {
                 self.emit(Event::StoodIn { from: primary.clone(), to: config.id.clone(), reason: reason.clone() });
             }
-            let result = self.ask(config, prompt, settings, route, seen, cancel);
+            let stands_in = (config.id != *primary).then(|| primary.clone());
+            let result = self.ask(config, stands_in, prompt, settings, route, seen, cancel);
             stopped()?;
             match result {
                 Ok((reply, cost_usd)) => {
@@ -218,7 +237,8 @@ impl Run {
         fail("No available providers. Connect an agent in Settings.")
     }
 
-    fn ask(&self, config: &ProviderConfig, prompt: Prompt, settings: &AppSettings, route: &Route, seen: &Seen, cancel: &Cancel) -> Outcome<(Reply, f64)> {
+    #[allow(clippy::too_many_arguments, reason = "a request depends on this many things")]
+    fn ask(&self, config: &ProviderConfig, stands_in_for: Option<ProviderId>, prompt: Prompt, settings: &AppSettings, route: &Route, seen: &Seen, cancel: &Cancel) -> Outcome<(Reply, f64)> {
         let engine = &self.engine;
         let rate = engine.brain.price(config);
         let mut request = Request {
@@ -231,21 +251,50 @@ impl Run {
             // Direct changes by a command-line agent would skip the review of file changes.
             read_only: config.mode == ConnectionMode::Cli || prompt.read_only,
             cancel: cancel.clone(),
+            carry: prompt.carry,
             watch: self.watch(config, route, seen, cancel),
             ..Request::to(config, (engine.keys)(&config.id))
         };
+        // The limits as they are now, so that a change counts right away.
+        let limits = engine.store.settings();
+        if let Some(refused) = engine.meter.refuse(&config.id, &limits) {
+            return Err(refused.into());
+        }
         // Held until the reply is counted.
         let held = engine.costs.reserve(&self.room_id, config, &request, rate, settings)?;
         request.max_output_tokens = held.max_output_tokens;
         if !route.quiet {
             self.emit(Event::Progress { agent: config.id.clone(), text: String::new(), at: now_ms(), message_id: route.message_id.clone(), phase: route.phase });
         }
-        let reply = engine.brain.complete(&request)?;
-        let model = if reply.raw_model.is_empty() { &config.model } else { &reply.raw_model };
-        // Counted also when it was stopped just now, because it was used.
-        let used = engine.costs.record(&self.room_id, config, model, reply.input_tokens, reply.output_tokens, reply.cost_usd, rate)?;
-        self.emit(Event::Costs { costs: Arc::new(used.summary), task_usd: used.task_usd });
-        Ok((reply, used.cost_usd))
+        let (message, task) = seen.log.map(|log| { let m = locked(&log.message); (Some(m.id.clone()), m.workstream.as_ref().and_then(|w| w.task_id.clone())) }).unwrap_or_default();
+        let work = Work { room: self.room_id.clone(), task, message: route.message_id.clone().or(message), purpose: route.purpose };
+        let workstream = engine.store.room(&self.room_id).ok().flatten().is_some_and(|room| room.is_workstream());
+        let sent = engine.meter.begin(work, workstream, config, stands_in_for, &request);
+        if let Some(records) = &route.records {
+            locked(records).push(sent.id().to_owned());
+        }
+        let result = engine.brain.complete(&request);
+        // Counted also when it failed or was stopped just now, because it was used. A stopped run shows nothing more, but
+        // what it used is still told.
+        let counted = engine.meter.end(sent, config, &result, rate, &limits);
+        let entry = &counted.entry;
+        // A plan's own worth is not money spent, so it never counts towards a budget.
+        let paid = entry.usd.filter(|_| matches!(entry.money, Money::Charged | Money::Billed)).unwrap_or(0.0);
+        engine.emit(&self.room_id, Event::Used(entry.clone()));
+        counted.shortened.into_iter().for_each(|made| self.shortened(made));
+        counted.alerts.into_iter().for_each(|alert| engine.emit(&self.room_id, Event::UsageAlert(alert)));
+        if result.is_ok() || !entry.usage.is_missing() {
+            let used = engine.costs.record(&self.room_id, &config.id, &entry.usage, paid)?;
+            engine.emit(&self.room_id, Event::Costs { costs: Arc::new(used.summary), task_usd: used.task_usd });
+        }
+        Ok((result?, paid))
+    }
+
+    /// Writes down that a conversation was made shorter.
+    pub(crate) fn shortened(&self, made: Compaction) {
+        let made = Compaction { id: uuid::Uuid::new_v4().to_string(), at: now_ms(), room: self.room_id.clone(), ..made };
+        let made = self.engine.meter.ledger.add_compaction(made);
+        self.engine.emit(&self.room_id, Event::Shortened(made));
     }
 
     /// A short exchange in which the agent may only read the project: for the judge, consultants, planners and reviewers.
@@ -260,6 +309,7 @@ impl Run {
         let rounds = if folder.is_some() || extra.is_some() { (*settings.max_tool_steps as usize).min(6).max(least) } else { 1 };
         let (mut cost, mut input, mut output) = (0.0, 0, 0);
         let mut active = primary.clone();
+        let once = self.once();
         for round in 1.. {
             let last = round >= rounds;
             let mut answer = self.call(&active, settings, route, seen, &|config| {
@@ -269,8 +319,9 @@ impl Run {
                 prompt.tools = if last { vec![] } else { tools.clone() };
                 prompt.closed_tools = tools.clone();
                 prompt.messages.extend(turns.iter().cloned());
+                prompt.carry = once.carry(config).filter(|_| rounds > 1);
                 if last && !turns.is_empty() {
-                    prompt.system += "\nFinish now using the available evidence.";
+                    prompt.closing = "Finish now using the available evidence.".into();
                 }
                 prompt
             })?;

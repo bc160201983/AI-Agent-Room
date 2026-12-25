@@ -13,6 +13,7 @@ use agent_room_agents::Turn;
 use agent_room_core::catalog::short_label;
 use agent_room_core::changes::change_label;
 use agent_room_core::context::{js_len, js_start};
+use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::rules::*;
@@ -190,7 +191,7 @@ impl Run {
             let settings = agent_room_core::workstream::with_choice(settings, &reviewer);
             self.status(format!("{} · {} reviews", task_name(task), short_label(&reviewer.provider_id)));
             let step = log.start(&reviewer.provider_id, WorkKind::Review, &format!("{} · {}", task_name(task), task.title));
-            let route = Route { single: true, ..Default::default() };
+            let route = Route { single: true, purpose: Purpose::Review, ..Default::default() };
             let answer = self.inspect(Some(folder), &reviewer.provider_id, &settings, &route, &Seen { log: Some(log), ..Default::default() }, &|_| Prompt {
                 system: "You review the work of another agent. You did not do this work, so judge it on its own: read the changed files and what depends on them. Look for mistakes, missing parts of the task, broken behavior and missing tests. Do not ask for more than the task needs. The first line of your answer must be exactly VERDICT: APPROVED or VERDICT: CHANGES_REQUESTED. Then give the reasons, and for each problem the file and what to change.".into(),
                 messages: vec![Turn::user(question.clone())],
@@ -304,7 +305,7 @@ impl Run {
         let message: Live = Arc::new(message.into());
         let log = self.track(&message, Some(&task.id), None);
         self.status(format!("{} · {} plans", task_name(task), short_label(&planner.provider_id)));
-        let route = Route { message_id: Some(id), single: true, ..Default::default() };
+        let route = Route { message_id: Some(id), single: true, purpose: Purpose::Plan, ..Default::default() };
         let question = format!("Overall goal:\n{goal}\n\nThe task ({}): {}\n{}\n\nInstructions:\n{instructions}", task_name(task), task.title, task.details);
         let answer = self.inspect(plan.folder.as_deref(), &planner.provider_id, &settings, &route, &Seen { log: Some(&log), plans: true, ..Default::default() }, &|_| Prompt {
             system: "You plan one task that another agent will carry out. Read the related code first. Then write a short plan: the files to change and how, what could break, and exactly how to check that it works. Do not change anything.".into(),

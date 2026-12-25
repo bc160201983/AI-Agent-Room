@@ -15,6 +15,7 @@ use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::{Tool, ToolCall, Turn, is_file_tool};
 use agent_room_core::changes::change_label;
 use agent_room_core::context::{js_start, memory_for_prompt};
+use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::work::Phase;
@@ -125,15 +126,18 @@ impl Run {
                 "Do not run commands or edit the workspace directly. Finish with a concise answer."].join("\n")
         };
         let images = images_for(&self.engine.store, room.messages.iter().take_while(|m| m.id != message_id))?;
-        let route = Route { single: true, message_id: Some(message_id), phase: Some(Phase::Answer), ..Default::default() };
+        let route = Route { single: true, message_id: Some(message_id), phase: Some(Phase::Answer), purpose: Purpose::Council, ..Default::default() };
         let seen = Seen { log: Some(log), plans: true, ..Default::default() };
         let mut turns = vec![Turn::user(request)];
         let mut known = HashSet::new();
         let mut used = 0;
+        let once = self.once();
         for step in 1..=most {
             let last = step == most;
-            let answer = self.call(agent, settings, &route, &seen, &|_| Prompt {
-                system: if last { format!("{system}\nAnswer now using the evidence available. Do not request more tools.") } else { system.clone() },
+            let answer = self.call(agent, settings, &route, &seen, &|config| Prompt {
+                carry: once.carry(config).filter(|_| most > 1),
+                system: system.clone(),
+                closing: if last { "Answer now using the evidence available. Do not request more tools.".into() } else { String::new() },
                 messages: turns.clone(),
                 images: images.clone(),
                 tools: if last { vec![] } else { tools.clone() },
@@ -296,7 +300,7 @@ impl Run {
         };
         let log = self.track(message, None, None);
         let images = images_for(&self.engine.store, room.messages.iter().take_while(|m| m.id != snapshot.id))?;
-        let route = Route { message_id: Some(snapshot.id.clone()), phase: Some(Phase::Judge), ..Default::default() };
+        let route = Route { message_id: Some(snapshot.id.clone()), phase: Some(Phase::Judge), purpose: Purpose::Judge, ..Default::default() };
         let answer = self.inspect(room.workspace_path.as_deref(), &judge, settings, &route, &Seen { log: Some(&log), ..Default::default() }, &|_| Prompt {
             system: system.into(), messages: vec![Turn::user(content.clone())], images: images.clone(), ..Default::default()
         }, None)?;

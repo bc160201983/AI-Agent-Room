@@ -4,9 +4,11 @@
 use agent_room_agents::accounts::{Account, AgentModel, Limit, ModelList, SignIn, Usage};
 use agent_room_agents::sessions::Source;
 use agent_room_agents::updates::{Updater, World};
-use agent_room_agents::{AgentError, CliStatus, Event, PlanUpdate, Reply, Request, Role, TestResult, ToolCall};
+use agent_room_agents::{AgentError, CliStatus, Event, PlanUpdate, Reply, Request, Role, Spent, TestResult, ToolCall};
+use agent_room_core::ledger::PlanWindow;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
+use agent_room_core::usage::{Report, Source as UsageSource};
 use agent_room_engine::{Brain, TellUpdates};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -37,7 +39,41 @@ fn write(request: &Request, text: &str, calls: Vec<ToolCall>) -> Result<Reply, A
             return Err(AgentError::stopped());
         }
     }
-    Ok(Reply { text: text.into(), tool_calls: calls, input_tokens: 5200, output_tokens: 240, raw_model: request.model.clone(), ..Default::default() })
+    let spent = spend(request, text);
+    let named = spent.report.as_ref().and_then(Report::model).unwrap_or(&request.model).to_owned();
+    let (input, output) = (spent.usage.input.known().unwrap_or(0), spent.usage.output.known().unwrap_or(0));
+    Ok(Reply { text: text.into(), tool_calls: calls, input_tokens: input, output_tokens: output, raw_model: named, spent, ..Default::default() })
+}
+
+/// What a request used, reported in the words of the real program. The cache serves what stayed the same since the
+/// last request to the same agent.
+fn spend(request: &Request, text: &str) -> Spent {
+    static BEFORE: Mutex<Vec<(ProviderId, String)>> = Mutex::new(Vec::new());
+    static PLAN: AtomicUsize = AtomicUsize::new(74);
+    let tools = if request.tools.is_empty() { &request.closed_tools } else { &request.tools };
+    let mut whole = tools.iter().map(|t| t.parameters.to_string()).collect::<String>() + &request.system_prompt;
+    request.messages.iter().for_each(|m| whole += &m.content);
+    let (input, output) = (whole.len() as u64 / 4 + 9000, text.len() as u64 / 4 + 180);
+    let cached = {
+        let mut before = BEFORE.lock().unwrap();
+        let same = before.iter().rev().find(|(id, _)| *id == request.provider).map_or(0, |(_, old)| old.bytes().zip(whole.bytes()).take_while(|(a, b)| a == b).count() as u64 / 4 + 9000);
+        before.push((request.provider.clone(), whole));
+        same.min(input)
+    };
+    let new = input - cached;
+    let (source, raw) = match request.provider {
+        ProviderId::Claude => {
+            let usd = (cached as f64 * 0.2 + new as f64 * 8.0 + output as f64 * 20.0) / 1e6;
+            (UsageSource::ClaudeCli, json!({ "total_cost_usd": usd, "usage": { "cache_creation": { "ephemeral_1h_input_tokens": new, "ephemeral_5m_input_tokens": 0 } }, "modelUsage": { "claude-opus-5-5": { "inputTokens": 0, "cacheReadInputTokens": cached, "cacheCreationInputTokens": new, "outputTokens": output } } }))
+        }
+        ProviderId::ChatGpt => (UsageSource::Codex, json!({ "input_tokens": input, "cached_input_tokens": cached, "output_tokens": output, "reasoning_output_tokens": 128 })),
+        _ => (UsageSource::GeminiCli, json!({ "input_tokens": input, "cached": cached, "output_tokens": output - 100, "total_tokens": input + output })),
+    };
+    let report = Report::new(source, raw);
+    let used = PLAN.fetch_add(2, Ordering::Relaxed).min(99) as u32;
+    let window = |name: &str, percent, hours: u64| PlanWindow { name: name.into(), percent, resets_at: Some(now_ms() as u64 / 1000 + hours * 3600) };
+    let plan = if request.provider == ProviderId::Claude { vec![window("five_hour", used, 3), window("seven_day", 41, 90)] } else { vec![] };
+    Spent { usage: report.as_ref().map(Report::usage).unwrap_or_default(), report, plan, ..Default::default() }
 }
 
 fn think(request: &Request, seconds: u64) -> Result<(), AgentError> {

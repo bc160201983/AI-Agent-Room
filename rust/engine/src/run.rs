@@ -14,6 +14,7 @@ use agent_room_core::context::js_start;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::work::{make_plan, merge_plan, merge_step};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -31,8 +32,8 @@ pub struct Run {
     pub room_id: String,
     pub cancel: Cancel,
     pub(crate) closed: Arc<Mutex<bool>>,
-    /// The project's paths, read once for a run.
-    pub(crate) map: Arc<Mutex<Option<(String, Arc<Page>)>>>,
+    /// The paths of each project folder, read once for a run.
+    pub(crate) map: Arc<Mutex<HashMap<String, Arc<Page>>>>,
 }
 
 impl Run {

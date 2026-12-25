@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_READ: u64 = 180 * 1024;
 
@@ -166,12 +166,14 @@ struct Walk {
     found: std::vec::IntoIter<Entry>,
     /// A folder could not be read.
     partial: bool,
+    /// Only files that changed after this.
+    since: Option<SystemTime>,
 }
 
 impl Walk {
     fn new(root: &str, options: &PageOptions) -> Outcome<Self> {
         let first = project_path(root, &options.folder)?;
-        Ok(Walk { root: absolute(root), recursive: options.recursive, filter: options.filter.to_lowercase(), folders: [first].into(), found: vec![].into_iter(), partial: false })
+        Ok(Walk { root: absolute(root), recursive: options.recursive, filter: options.filter.to_lowercase(), folders: [first].into(), found: vec![].into_iter(), partial: false, since: None })
     }
 
     /// Pictures are listed only when they are asked for by their ending, because a project can have thousands.
@@ -203,6 +205,12 @@ impl Walk {
                 }
             } else if !kind.is_file() || (is_binary(&path) && !self.wants_picture(&path)) {
                 continue;
+            } else if let Some(since) = self.since {
+                // A copied file keeps its old time of change, but it is new here.
+                let new = item.metadata().is_ok_and(|about| [about.modified(), about.created()].into_iter().flatten().any(|at| at > since));
+                if !new {
+                    continue;
+                }
             }
             found.push((Reverse(kind.is_dir()), name.to_lowercase(), name, path));
         }
@@ -347,6 +355,24 @@ pub fn page(root: &str, options: &PageOptions, with_text: bool, cancel: &Cancel)
     }
     page.partial = walk.partial || unread;
     Ok(page)
+}
+
+/// The files that changed after a time in milliseconds. None when there are more than `most`, or when it takes too long to
+/// find out.
+pub fn changed(root: &str, since: f64, most: usize, cancel: &Cancel) -> Option<Vec<String>> {
+    let mut walk = Walk::new(root, &PageOptions { recursive: true, ..Default::default() }).ok()?;
+    walk.since = Some(UNIX_EPOCH + Duration::from_millis(since.max(0.0) as u64));
+    let started = Instant::now();
+    let mut files = Vec::new();
+    for item in &mut walk {
+        if cancel.is_set() || files.len() > most || started.elapsed() > Duration::from_secs(3) {
+            return None;
+        }
+        if !item.folder {
+            files.push(item.name);
+        }
+    }
+    (files.len() <= most && !walk.partial).then_some(files)
 }
 
 /// Text from bytes. When more follows, a character that was cut in half at the end is left out.
@@ -631,6 +657,20 @@ mod tests {
 
     fn go() -> Cancel {
         Cancel::new()
+    }
+
+    #[test]
+    fn tells_which_files_changed() {
+        let (dir, root) = project(&[("src/a.ts", "x"), ("b.ts", "x"), ("node_modules/x.js", "x"), (".env", "KEY=1")]);
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as f64;
+        assert_eq!(changed(&root, now() - 60_000.0, 5, &go()).unwrap(), ["b.ts", "src/a.ts"]);
+        std::thread::sleep(Duration::from_millis(30));
+        let then = now();
+        assert!(changed(&root, then, 5, &go()).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(30));
+        fs::write(dir.path().join("src/a.ts"), "y").unwrap();
+        assert_eq!(changed(&root, then, 5, &go()).unwrap(), ["src/a.ts"]);
+        assert!(changed(&root, 0.0, 1, &go()).is_none());
     }
 
     #[test]

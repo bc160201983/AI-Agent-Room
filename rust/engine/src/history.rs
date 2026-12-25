@@ -3,9 +3,12 @@
 
 use agent_room_agents::{Fields, Role, ToolCall, Turn};
 use agent_room_core::catalog::short_label;
+use agent_room_core::changes::{change_label, current_path};
 use agent_room_core::context::{active_messages, js_len, js_start};
+use agent_room_core::ledger::{Compaction, Way};
 use agent_room_core::model::*;
-use std::collections::HashMap;
+use agent_room_core::usage::Count;
+use std::collections::{HashMap, HashSet};
 
 /// One line of text, at most this long.
 pub fn brief(text: &str, most: usize) -> String {
@@ -124,9 +127,58 @@ pub struct Talk {
     past: Option<Shortened>,
 }
 
+/// Adds words at the end of a conversation.
+pub fn add_words(turns: &mut Vec<Turn>, text: &str, note: bool) {
+    match turns.last_mut() {
+        Some(last) if last.role == Role::User => last.content = format!("{}\n\n{text}", last.content),
+        _ => turns.push(Turn { note, ..Turn::user(text) }),
+    }
+}
+
+/// What changed in the room since an agent was last told, without what it did itself. `mine` are its own changes, and
+/// `waiting` the ones of them that waited for the user then. Empty when there is nothing new.
+pub fn news(told: &MemoryState, room: &Room, mine: &HashSet<String>, waiting: &HashSet<String>) -> String {
+    let now = &room.memory;
+    let new = |now: &[String], told: &[String]| now.iter().filter(|item| !told.contains(item)).cloned().collect::<Vec<_>>();
+    let mut parts = Vec::new();
+    if now.goal != told.goal && !now.goal.is_empty() {
+        parts.push(format!("The goal is now: {}", now.goal));
+    }
+    let mut list = |title: &str, items: Vec<String>| if !items.is_empty() { parts.push(format!("{title}\n{}", bullets(&items))) };
+    list("New pinned invariants (never violate them):", new(&now.invariants, &told.invariants));
+    list("No longer an invariant:", new(&told.invariants, &now.invariants));
+    list("New dead-ends (do not repeat them):", new(&now.dead_ends, &told.dead_ends));
+    list("New decisions:", new(&now.decisions, &told.decisions));
+    list("New blockers:", new(&now.blockers, &told.blockers));
+    list("No longer blocking:", new(&told.blockers, &now.blockers));
+    let own: HashSet<String> = room.diff_proposals.iter().filter(|p| mine.contains(&p.id)).map(|p| current_path(p).to_owned()).collect();
+    list("Files that others changed:", new(&now.files_changed, &told.files_changed).into_iter().filter(|f| !own.contains(f)).collect());
+    let answered = room.diff_proposals.iter().filter(|p| waiting.contains(&p.id));
+    list("The user answered your changes:", answered.filter_map(|p| match p.status {
+        ProposalStatus::Applied => Some(format!("{}: applied, so it is on disk now", change_label(p))),
+        ProposalStatus::Rejected => Some(format!("{}: rejected, so it is not on disk", change_label(p))),
+        _ => None,
+    }).collect());
+    if now.notes != told.notes && !now.notes.is_empty() {
+        parts.push(format!("The notes now say: {}", js_start(&now.notes, 1200)));
+    }
+    if parts.is_empty() { String::new() } else { format!("[Since your last step, this changed in the room:]\n{}", parts.join("\n")) }
+}
+
 /// What the room shows when a run's conversation was shortened.
 pub fn shortened_note(steps: usize) -> String {
     format!("Shortened {steps} earlier {} to make room", if steps > 1 { "steps" } else { "step" })
+}
+
+/// The record of a run's conversation that was just shortened. `before` is its size until then.
+pub fn talk_shortened(agent: &ProviderId, task: Option<String>, before: usize, talk: &Talk, limit: usize, steps: usize) -> Compaction {
+    let tokens = |size: usize| Count::About(size.div_ceil(4) as u64);
+    let notes = talk.past.as_ref().map_or(0, |p| p.lines.iter().filter(|l| l.note).count());
+    let mut kept = vec!["the instructions".to_owned(), "the latest steps".into(), "one line for each older step".into()];
+    if notes > 0 {
+        kept.push(format!("{notes} of your messages word for word"));
+    }
+    Compaction { task, agent: Some(agent.clone()), way: Way::Steps, automatic: true, before: tokens(before), after: tokens(talk.size()), limit: Some(limit as f64 / 4.0), parts: steps, kept, ..Default::default() }
 }
 
 impl Talk {
@@ -138,12 +190,9 @@ impl Talk {
         size_of(&self.turns)
     }
 
-    /// Adds words from the user or the app between the agent's steps.
+    /// Adds words from the user or the app between the agent's steps. They always stay whole.
     pub fn say(&mut self, text: &str) {
-        match self.turns.last_mut() {
-            Some(last) if last.role == Role::User => last.content = format!("{}\n\n{text}", last.content),
-            _ => self.turns.push(Turn { note: true, ..Turn::user(text) }),
-        }
+        add_words(&mut self.turns, text, true);
     }
 
     /// When a conversation outgrows what a model takes, its older steps become one line each and the work carries on.

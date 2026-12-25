@@ -1,6 +1,8 @@
 //! A workstream's goal, tasks and figures. Mirrors `src/components/TasksPanel.tsx`.
 
 use crate::changes::empty;
+use crate::figures::{Sums, short};
+use crate::figures::worth;
 use crate::format::{money, short_date};
 use crate::glyphs as glyph;
 use crate::icons::{icon, mark, state_icon};
@@ -9,6 +11,7 @@ use crate::theme::*;
 use crate::topbar::state_color;
 use crate::window::{RoomWindow, heading, mono, pressable, tip};
 use agent_room_core::catalog::short_label;
+use agent_room_core::ledger::Totals;
 use agent_room_core::model::*;
 use agent_room_core::work::duration;
 use agent_room_core::workstream::*;
@@ -96,7 +99,7 @@ impl RoomWindow {
         let groups = order.map(|state| (matching(tasks, &state, &query, running), state));
         let none = groups.iter().all(|(found, _)| found.is_empty());
         let content = match self.view {
-            View::Insights => insights(room, running),
+            View::Insights => insights(room, running, &self.usage.sums),
             _ if tasks.is_empty() => empty("No tasks yet.".into()),
             _ if none => empty("No tasks match.".into()),
             View::List => {
@@ -319,17 +322,27 @@ fn quality(stream: &Workstream) -> Option<Div> {
     Some(div().child(heading("Quality")).child(row("Done with evidence", format!("{proven} of {}", done.len()))).child(row("Approved by another agent", approved.to_string())).child(row("Automatic retries", tries.to_string())).child(row("Regressions stopped", worse.to_string())))
 }
 
-fn insights(room: &Room, running: bool) -> Div {
+fn insights(room: &Room, running: bool, sums: &Sums) -> Div {
     // The figures also show while the orchestrator is switched off.
     let shown;
     let room = if room.workstream.is_none() && room.put_away.is_some() {
-        shown = Room { workstream: room.put_away.clone(), messages: room.messages.clone(), diff_proposals: room.diff_proposals.clone(), ..Default::default() };
+        shown = Room { id: room.id.clone(), workstream: room.put_away.clone(), messages: room.messages.clone(), diff_proposals: room.diff_proposals.clone(), ..Default::default() };
         &shown
     } else {
         room
     };
     let Some(stats) = workstream_stats(room, running) else { return div() };
-    let most = stats.by_task.iter().map(|t| *t.cost_usd).fold(0.0, f64::max);
+    // What each task used, as the app wrote it down. Tasks from before that have only their cost.
+    let mut by_task: Vec<(&WorkstreamTask, Option<&Totals>)> = room.tasks().iter().map(|t| (t, sums.tasks.get(&t.id))).filter(|(t, used)| used.is_some() || *t.cost_usd > 0.0).collect();
+    let tokens = |used: Option<&Totals>| used.map_or(0, |u| u.input.tokens + u.output.tokens);
+    by_task.sort_by_key(|(_, used)| std::cmp::Reverse(tokens(*used)));
+    let most = by_task.iter().map(|(_, used)| tokens(*used)).max().unwrap_or(0).max(1);
+    // A request without a known price must not look as if it was free.
+    let on_plans = sums.rooms.get(&room.id).and_then(|used| {
+        let known = worth(used).map(|worth| format!("Plan work here would have cost {worth} at API prices."));
+        let unknown = (used.unpriced() > 0).then(|| format!("{} {} no known price.", used.unpriced(), if used.unpriced() == 1 { "request has" } else { "requests have" }));
+        (known.is_some() || unknown.is_some()).then(|| [known, unknown, Some("Costs has the details.".into())].into_iter().flatten().collect::<Vec<_>>().join(" "))
+    });
     let counts = [(TaskStatus::Done, stats.done), (TaskStatus::Doing, stats.doing), (TaskStatus::Blocked, stats.blocked), (TaskStatus::Todo, stats.todo)];
     let tile = |title: &'static str, value: String, of: String| {
         div()
@@ -348,7 +361,7 @@ fn insights(room: &Room, running: bool) -> Div {
                 .grid()
                 .grid_cols(2)
                 .child(tile("Tasks done", stats.done.to_string(), format!("of {}", stats.total)))
-                .child(tile("Estimated cost", money(stats.cost_usd()), String::new()))
+                .child(tile("Paid APIs", money(stats.cost_usd()), String::new()))
                 .child(tile("Time working", duration(stats.work_ms()), String::new()))
                 .child(tile("Files changed", stats.files.to_string(), String::new())),
         )
@@ -367,11 +380,13 @@ fn insights(room: &Room, running: bool) -> Div {
                     )),
             )
         })
-        .when(most > 0.0, |this| {
-            this.child(div().child(heading("Estimated cost by task")).child(div().flex().flex_col().gap(px(11.)).children(stats.by_task.iter().map(|task| {
-                let share = (*task.cost_usd / most).max(0.01) as f32;
+        .when_some(on_plans, |this, text| this.child(div().text_size(px(13.)).line_height(px(19.5)).text_color(c(MUTED)).child(text)))
+        .when(!by_task.is_empty(), |this| {
+            this.child(div().child(heading("Tokens by task")).child(div().flex().flex_col().gap(px(11.)).children(by_task.into_iter().map(|(task, used)| {
+                let share = (tokens(used) as f64 / most as f64).max(0.01) as f32;
+                let figures = [used.map(|used| short(used.input.tokens + used.output.tokens)), Some(money(*task.cost_usd)).filter(|_| *task.cost_usd > 0.0)].into_iter().flatten().collect::<Vec<_>>().join(", ");
                 div()
-                    .child(div().flex().gap(px(12.)).mb(px(5.)).child(div().flex_1().min_w_0().truncate().child(task.title.clone())).child(div().flex_none().child(money(*task.cost_usd))))
+                    .child(div().flex().gap(px(12.)).mb(px(5.)).child(div().flex_1().min_w_0().truncate().child(task.title.clone())).child(div().flex_none().child(figures)))
                     .child(div().h(px(4.)).rounded(px(2.)).bg(c(HOVER)).child(div().h_full().w(relative(share)).rounded(px(2.)).bg(c(MUTED))))
             }))))
         })
@@ -390,7 +405,7 @@ fn insights(room: &Room, running: bool) -> Div {
                 .child(div().flex_none().child(duration(role.work_ms)))
                 .child(div().flex_none().child(money(role.cost_usd)))
         })))
-        .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(c(MUTED)).child("Costs are estimates and leave out the side chat. Time includes waiting for your approval."))
+        .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(c(MUTED)).child("Costs are for paid APIs and leave out the side chat. Time includes waiting for your approval."))
 }
 
 #[cfg(test)]

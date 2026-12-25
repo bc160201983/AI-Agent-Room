@@ -141,7 +141,8 @@ fn long_messages_get_through_whole() {
     let (stage, request) = stage("claude", json!([{ "err": "w".repeat(300_000) }, { "all": 1 }, { "out": done(&answer) }]));
     let request = Request { messages: vec![Turn::user(long.clone())], ..request };
     assert_eq!(Agents::new().complete(&request).unwrap().text, answer);
-    assert!(stage.seen()["input"].as_str().unwrap().contains(&long));
+    let sent: Value = serde_json::from_str(stage.seen()["input"].as_str().unwrap()).unwrap();
+    assert_eq!(sent["message"]["content"][1]["text"], format!("[USER]\n{long}"));
     // A program that ends without reading is no reason to hang.
     let (_stage, unread) = self::stage("claude", json!([{ "out": done("Yes") }]));
     assert_eq!(Agents::new().complete(&Request { messages: request.messages, ..unread }).unwrap().text, "Yes");

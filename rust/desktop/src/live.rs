@@ -240,7 +240,8 @@ impl Live {
                 let end = if ran.killed { "Stopped".into() } else { format!("Exit {}", ran.exit()) };
                 self.logs.entry(room.to_owned()).or_default().add(&format!("\n[{end} · {} ms]\n", ran.duration_ms));
             }
-            Event::Compacted(_) | Event::Costs { .. } => {}
+            Event::UsageAlert(alert) => told.say = Some(alert.title),
+            Event::Compacted(_) | Event::Costs { .. } | Event::Used(_) | Event::Shortened(_) => {}
             other => return Some(other),
         }
         None
@@ -287,8 +288,11 @@ impl RoomWindow {
         let mut files = false;
         for (room, event) in events {
             let told = told.entry(room.clone()).or_default();
-            if let Event::Costs { costs, .. } = &event {
-                self.costs = Arc::unwrap_or_clone(costs.clone()).into();
+            match &event {
+                Event::Costs { costs, .. } => self.costs = Arc::unwrap_or_clone(costs.clone()).into(),
+                Event::Used(entry) => self.used(entry),
+                Event::Shortened(made) => self.made_shorter(made),
+                _ => {}
             }
             // Someone may have asked again right after stopping. Only the last answer ends the waiting.
             if matches!(event, Event::SideEnded { .. }) && self.engine.as_ref().is_some_and(|engine| engine.is_answering_side(&room)) {

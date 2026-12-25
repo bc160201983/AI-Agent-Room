@@ -102,8 +102,9 @@ impl Stage {
         panic!("waited too long for {what}");
     }
 
+    /// Nothing more is shown. What a stopped request used is still counted.
     fn quiet(&self) -> bool {
-        self.events.lock().unwrap().try_iter().count() == 0
+        self.events.lock().unwrap().try_iter().all(|e| matches!(e, Event::Used(_) | Event::Costs { .. }))
     }
 }
 
@@ -399,7 +400,8 @@ fn a_long_run_is_summarized_beside_the_work() {
     let room = stage.room();
     let markers: Vec<usize> = room.messages.iter().enumerate().filter(|(_, m)| m.compaction_marker.is_some()).map(|(n, _)| n).collect();
     assert!(!markers.is_empty() && writing.load(Ordering::SeqCst) >= markers.len(), "{markers:?}");
-    assert_eq!((room.memory.rolling_brief.as_str(), room.messages.last().unwrap().content.as_str()), ("A brief of it.", "Done."));
+    assert!(room.memory.rolling_brief.starts_with("A brief of it.\n## Objective\nFix the cart\nThe summary says nothing about: ") && room.memory.rolling_brief.ends_with("\nWhat the user asked for, in order:\n- Go"), "{}", room.memory.rolling_brief);
+    assert_eq!(room.messages.last().unwrap().content, "Done.");
     assert!(markers.iter().all(|n| room.messages[n + 1].role != MessageRole::User), "a summary never cuts into the newest messages");
     assert_eq!(room.messages.iter().filter(|m| m.content.starts_with("A long report")).count(), 38);
 }

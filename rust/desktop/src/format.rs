@@ -20,6 +20,23 @@ pub fn money(value: f64) -> String {
     if value >= 1.0 { format!("${value:.2}") } else { format!("${value:.3}") }
 }
 
+/// An amount of any size. Something small is never shown as nothing.
+pub fn usd(value: f64) -> String {
+    match value {
+        0.0 => "$0".into(),
+        v if v < 0.001 => "under $0.001".into(),
+        v if v < 1.0 => format!("${v:.3}"),
+        v if v < 1000.0 => format!("${v:.2}"),
+        v => format!("${}", grouped(v)),
+    }
+}
+
+/// An estimated amount.
+pub fn about_usd(value: f64) -> String {
+    let amount = usd(value);
+    if amount.starts_with('$') { format!("about {amount}") } else { amount }
+}
+
 fn local(ms: f64) -> Option<DateTime<Local>> {
     Local.timestamp_millis_opt(ms as i64).single()
 }

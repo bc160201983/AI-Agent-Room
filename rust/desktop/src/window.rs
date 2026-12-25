@@ -20,6 +20,7 @@ use crate::setup::Setup;
 use crate::tasks::View;
 use crate::theme::*;
 use crate::tray::{self, Tray};
+use crate::usage::Usage;
 use crate::{ClosePicture, FindInChat, NewRoom, NewStream, NextRoom, OpenPalette, OpenRoom, OpenSettings, OpenShortcuts, PreviousRoom, QuoteSelection, SaveFile, ToggleInspector, ToggleSidebar};
 use agent_room_core::model::{AppSettings, CostSummary, PlanSource, ProviderId, Room};
 use agent_room_agents::CliStatus;
@@ -80,6 +81,8 @@ pub struct RoomWindow {
     /// The settings without agents that can't work now. Missing while the app looks for them.
     pub team: Option<Rc<AppSettings>>,
     pub costs: Rc<CostSummary>,
+    /// What was used, for the Costs panel and beside messages and tasks.
+    pub usage: Usage,
     /// Why no room can be shown.
     problem: Option<String>,
     pub notice: Option<String>,
@@ -176,6 +179,7 @@ impl RoomWindow {
             settings: Rc::default(),
             team: None,
             costs: Rc::default(),
+            usage: Usage::default(),
             problem: None,
             notice: None,
             damaged: false,
@@ -286,6 +290,7 @@ impl RoomWindow {
         self.damaged = opened.damaged;
         self.show(0, window, cx);
         self.look_for_agents(window, cx);
+        self.read_usage(window, cx);
         self.follow_news(opened.heard, window, cx);
     }
 

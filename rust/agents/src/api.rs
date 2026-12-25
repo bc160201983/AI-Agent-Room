@@ -1,13 +1,14 @@
 //! Talks to the agents that answer through a web API. Mirrors `electron/providers/apiAdapters.ts`.
 
 use crate::cli::new_id;
-use crate::http::{self, Call, LOOKUP, Way};
+use crate::http::{self, Call, LOOKUP, Partial, Way};
 use crate::pictures::{GONE, opened};
 use crate::types::*;
 use agent_room_core::catalog::{ModelRate, claude_api_model, claude_version, gemini_api_model, model_output_limit, without_effort};
 use agent_room_core::context::js_len;
 use agent_room_core::json;
 use agent_room_core::model::ProviderId;
+use agent_room_core::usage::{Count, Report, Source, Usage};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -84,8 +85,37 @@ fn filled(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
 }
 
-fn count(value: &Value) -> Option<u64> {
-    value.as_f64().map(|n| n.max(0.0) as u64)
+fn source(provider: &ProviderId) -> Source {
+    match provider {
+        ProviderId::Claude => Source::ClaudeApi,
+        ProviderId::Gemini => Source::Gemini,
+        ProviderId::Ollama => Source::Ollama,
+        _ => Source::OpenAi,
+    }
+}
+
+/// What a request used by the provider's report.
+fn spent(request: &Request, raw: &Value) -> Spent {
+    let report = Report::new(source(&request.provider), raw.clone());
+    Spent { usage: report.as_ref().map(Report::usage).unwrap_or_default(), report, ..Default::default() }
+}
+
+/// What a request used that never got to its end. Only the final report has the whole output.
+fn spent_so_far(request: &Request, partial: Partial) -> Spent {
+    let mut spent = spent(request, &partial.usage);
+    let output = Count::About((partial.written as u64).div_ceil(4).max(spent.usage.output.known().unwrap_or(0)));
+    spent.usage = Usage { output, ..spent.usage }.or_about(estimated_input(request), 0);
+    spent
+}
+
+/// Fills in the reply's totals, estimated from its size when the provider reported nothing.
+fn with_usage(reply: Reply, request: &Request, raw: &Value) -> Reply {
+    let mut spent = spent(request, raw);
+    if spent.usage.input.is_missing() || spent.usage.output.is_missing() {
+        spent.usage = spent.usage.or_about(estimated_input(request), estimate_tokens(&reply.text).max(1));
+    }
+    let total = |count: Count| count.known().unwrap_or(0);
+    Reply { input_tokens: total(spent.usage.input), output_tokens: total(spent.usage.output), spent, ..reply }
 }
 
 fn functions(tools: &[Tool]) -> Value {
@@ -105,6 +135,27 @@ crate::events::patterns! {
     TOO_LARGE = r"(?i)max_?(completion_|output_)?tokens|maxOutputTokens|maximum context length|maximum .*(output|completion) tokens";
     GEMINI_VERSION = r"(?i)gemini-([0-9]+)";
     GEMINI_EXTRA_HIGH = r"(?i)gemini-(4-(neon|hydrogen)|helium)";
+}
+
+/// Asks Claude to keep what it reads for the next step, which sends all of it again. Three marks: after the tools and
+/// instructions, where the step before this one ended, and at the end. Claude looks back only 20 blocks from a mark, and
+/// one step can add more than that.
+fn cache_claude(body: &mut Value, messages: &mut [Value]) {
+    let mark = json!({ "type": "ephemeral" });
+    if filled(&body["system"]).is_some() {
+        body["system"] = json!([{ "type": "text", "text": body["system"], "cache_control": mark }]);
+    }
+    let before = messages.iter().rposition(|m| m["role"] == "assistant").and_then(|last| messages[..last].last_mut()).filter(|m| m["role"] == "user");
+    if let Some(message) = before {
+        if message["content"].is_string() {
+            message["content"] = json!([{ "type": "text", "text": message["content"] }]);
+        }
+        // Claude rejects a mark on an empty text.
+        if let Some(block) = message["content"].as_array_mut().and_then(|blocks| blocks.last_mut()).filter(|block| block["text"] != "") {
+            block["cache_control"] = mark.clone();
+        }
+    }
+    body["cache_control"] = mark;
 }
 
 fn is_thinking(block: &Value) -> bool {
@@ -145,7 +196,13 @@ impl Api {
     }
 
     fn post(&self, request: &Request, label: &str, url: String, headers: Vec<(&'static str, String)>, body: Value) -> Result<Value, AgentError> {
-        self.send(Call { url, headers, body: Some(body) }, &Way { label, watch: &request.watch, cancel: &request.cancel, limit: request.time_limit, patient: request.provider == ProviderId::Ollama })
+        let partial = Mutex::default();
+        let way = Way { label, watch: &request.watch, cancel: &request.cancel, limit: request.time_limit, patient: request.provider == ProviderId::Ollama, partial: &partial };
+        let answer = self.send(Call { url, headers, body: Some(body) }, &way);
+        answer.map_err(|error| {
+            let partial = partial.into_inner().unwrap_or_else(PoisonError::into_inner);
+            if partial.taken { error.after(spent_so_far(request, partial)) } else { error }
+        })
     }
 
     pub fn complete(&self, request: &Request) -> Result<Reply, AgentError> {
@@ -163,9 +220,8 @@ impl Api {
         let key = key(request).ok_or_else(|| AgentError::new("Anthropic API key is missing. Add it in Settings or switch Claude to Local CLI."))?;
         let model = claude_api_model(&request.model);
         let live = request.watch.progress;
-        // Earlier tool calls still need their definitions after the model can no longer use them.
-        let closed = request.tools.is_empty() && request.messages.iter().any(|m| !m.tool_calls.is_empty());
-        let tools = if closed { &request.closed_tools } else { &request.tools };
+        // Earlier tool calls also need their definitions after the model can no longer use them.
+        let (tools, open) = request.offered();
         let mut body = json!({ "model": model, "stream": live, "system": request.system_prompt });
         if !tools.is_empty() {
             let define = |tool: &Tool| {
@@ -177,7 +233,7 @@ impl Api {
                 tool
             };
             body["tools"] = tools.iter().map(define).collect();
-            if closed {
+            if !open {
                 body["tool_choice"] = json!({ "type": "none" });
             }
         }
@@ -264,6 +320,9 @@ impl Api {
             }
         }
         let prefix = before(&messages);
+        if body["tools"].is_array() {
+            cache_claude(&mut body, &mut messages);
+        }
         body["messages"] = messages.into();
         merge(&mut body, extra);
 
@@ -272,7 +331,7 @@ impl Api {
         let stopped = text_of(&data["stop_reason"]);
         if stopped == "refusal" {
             let category = filled(&data["stop_details"]["category"]).map(|c| format!(" ({c})")).unwrap_or_default();
-            return Err(AgentError::new(format!("Claude declined this request{category}. Rephrase it or choose another model.")));
+            return Err(AgentError::new(format!("Claude declined this request{category}. Rephrase it or choose another model.")).after(spent(request, &data["usage"])));
         }
         let truncated = matches!(stopped, "max_tokens" | "model_context_window_exceeded");
         let mut content = match data["content"].take() {
@@ -302,16 +361,15 @@ impl Api {
         // A thinking block that was cut off has no signature and can't be sent back.
         let mut thinking = content.iter().filter(|b| is_thinking(b)).peekable();
         let replays = thinking.peek().is_some() && thinking.all(|b| filled(&b["signature"]).or(filled(&b["data"])).is_some());
-        Ok(Reply {
-            input_tokens: count(&data["usage"]["input_tokens"]).unwrap_or_else(|| estimated_input(request)),
-            output_tokens: count(&data["usage"]["output_tokens"]).unwrap_or_else(|| estimate_tokens(&text).max(1)),
+        let reply = Reply {
             text,
             tool_calls: calls,
             raw_model: filled(&data["model"]).unwrap_or(&model).to_owned(),
-            cost_usd: None,
             truncated,
             replay: replays.then_some(Replay { prefix, content }),
-        })
+            ..Default::default()
+        };
+        Ok(with_usage(reply, request, &data["usage"]))
     }
 
     fn openai(&self, request: &Request, label: &str, usual: &str) -> Result<Reply, AgentError> {
@@ -367,8 +425,16 @@ impl Api {
         if let Some(effort) = request.effort().filter(|_| !without_effort(&request.provider, &request.model)) {
             body["reasoning_effort"] = json!(if effort == "max" { "xhigh" } else { effort });
         }
-        if !request.tools.is_empty() {
-            body["tools"] = functions(&request.tools);
+        let (tools, open) = request.offered();
+        if !tools.is_empty() {
+            body["tools"] = functions(tools);
+            if !open {
+                body["tool_choice"] = "none".into();
+            }
+            // OpenRouter passes this on to Claude. Other models find what they read before on their own.
+            if request.provider == ProviderId::OpenRouter && request.model.trim().to_lowercase().starts_with("anthropic/") {
+                body["cache_control"] = json!({ "type": "ephemeral" });
+            }
         }
         let mut headers = vec![("authorization", format!("Bearer {}", key.trim()))];
         if request.provider == ProviderId::OpenRouter {
@@ -400,19 +466,9 @@ impl Api {
                 error: error.map(str::to_owned),
             });
         }
-        let usage = &data["usage"];
-        Ok(Reply {
-            input_tokens: count(&usage["prompt_tokens"]).unwrap_or_else(|| estimated_input(request)),
-            output_tokens: count(&usage["completion_tokens"]).unwrap_or_else(|| estimate_tokens(&text).max(1)),
-            text,
-            tool_calls: calls,
-            raw_model: filled(&data["model"]).unwrap_or(&request.model).to_owned(),
-            // With your own provider key, OpenRouter reports that provider's charge separately.
-            cost_usd: usage["cost"].as_f64().filter(|_| request.provider == ProviderId::OpenRouter)
-                .map(|cost| cost + usage["cost_details"]["upstream_inference_cost"].as_f64().unwrap_or(0.0)),
-            truncated,
-            replay: None,
-        })
+        let reply = with_usage(Reply { text, tool_calls: calls, raw_model: filled(&data["model"]).unwrap_or(&request.model).to_owned(), truncated, ..Default::default() }, request, &data["usage"]);
+        let cost_usd = reply.spent.report.as_ref().filter(|_| request.provider == ProviderId::OpenRouter).and_then(Report::stated_usd);
+        Ok(Reply { cost_usd, ..reply })
     }
 
     fn gemini(&self, request: &Request) -> Result<Reply, AgentError> {
@@ -482,9 +538,13 @@ impl Api {
         if let Some(effort) = request.effort() {
             body["generationConfig"] = json!({ "thinkingConfig": gemini_thinking(&model, current, effort) });
         }
-        if !request.tools.is_empty() {
+        let (tools, open) = request.offered();
+        if !tools.is_empty() {
             let define = |t: &Tool| json!({ "name": t.name, "description": t.description, "parameters": t.parameters });
-            body["tools"] = json!([{ "functionDeclarations": request.tools.iter().map(define).collect::<Vec<_>>() }]);
+            body["tools"] = json!([{ "functionDeclarations": tools.iter().map(define).collect::<Vec<_>>() }]);
+            if !open {
+                body["toolConfig"] = json!({ "functionCallingConfig": { "mode": "NONE" } });
+            }
         }
         let method = if request.watch.progress { "streamGenerateContent?alt=sse" } else { "generateContent" };
         let url = format!("{GOOGLE}/models/{}:{method}", url_part(&model));
@@ -519,19 +579,10 @@ impl Api {
         let reason = text_of(&candidate["finishReason"]);
         if text.is_empty() && calls.is_empty() && !matches!(reason, "" | "STOP" | "MAX_TOKENS") {
             let message = format!("Gemini stopped without an answer ({}). Try again.", reason.to_lowercase().replace('_', " "));
-            return Err(AgentError { retryable: reason.contains("CALL") || reason.contains("SIGNATURE"), ..AgentError::new(message) });
+            return Err(AgentError { retryable: reason.contains("CALL") || reason.contains("SIGNATURE"), ..AgentError::new(message) }.after(spent(request, &data["usageMetadata"])));
         }
-        let usage = &data["usageMetadata"];
-        Ok(Reply {
-            input_tokens: count(&usage["promptTokenCount"]).unwrap_or_else(|| estimated_input(request)),
-            output_tokens: count(&usage["candidatesTokenCount"]).unwrap_or_else(|| estimate_tokens(&text).max(1)) + count(&usage["thoughtsTokenCount"]).unwrap_or(0),
-            text,
-            tool_calls: calls,
-            truncated: reason == "MAX_TOKENS",
-            raw_model: model,
-            cost_usd: None,
-            replay: None,
-        })
+        let reply = Reply { text, tool_calls: calls, truncated: reason == "MAX_TOKENS", raw_model: model, ..Default::default() };
+        Ok(with_usage(reply, request, &data["usageMetadata"]))
     }
 
     fn ollama(&self, request: &Request) -> Result<Reply, AgentError> {
@@ -562,20 +613,20 @@ impl Api {
         let calls = data["message"]["tool_calls"].as_array().into_iter().flatten().filter_map(|call| {
             Some(ToolCall { id: new_id(), name: filled(&call["function"]["name"])?.to_owned(), arguments: call["function"]["arguments"].as_object().cloned().unwrap_or_default(), ..Default::default() })
         });
-        Ok(Reply {
+        let reply = Reply {
             tool_calls: calls.collect(),
-            input_tokens: count(&data["prompt_eval_count"]).unwrap_or_else(|| estimated_input(request)),
-            output_tokens: count(&data["eval_count"]).unwrap_or_else(|| estimate_tokens(&text).max(1)),
             text,
             truncated: data["done_reason"] == "length",
             raw_model: filled(&data["model"]).unwrap_or(&request.model).to_owned(),
-            cost_usd: None,
-            replay: None,
-        })
+            ..Default::default()
+        };
+        // Its report lies between the words of the reply, which don't belong in it.
+        let raw = ["prompt_eval_count", "prompt_eval_cached_count", "eval_count"].into_iter().filter(|name| data[*name].is_number()).map(|name| (name.to_owned(), data[name].clone())).collect();
+        Ok(with_usage(reply, request, &Value::Object(raw)))
     }
 
     fn read(&self, label: &str, url: String, headers: Vec<(&'static str, String)>, limit: Duration) -> Result<Value, AgentError> {
-        self.send(Call { url, headers, body: None }, &Way { label, watch: &Watch::default(), cancel: &Default::default(), limit: Some(limit), patient: false })
+        self.send(Call { url, headers, body: None }, &Way { label, watch: &Watch::default(), cancel: &Default::default(), limit: Some(limit), patient: false, partial: &Default::default() })
     }
 
     /// The models this agent offers. Empty when they can't be read.
@@ -617,7 +668,12 @@ impl Api {
                 let (input, output) = (price(&m["pricing"]["prompt"])?, price(&m["pricing"]["completion"])?);
                 // Routers report -1 because the price depends on the model they choose.
                 (input >= 0.0 && output >= 0.0).then_some(())?;
-                Some((filled(&m["id"])?.to_lowercase(), ModelRate { input, output, long: None }))
+                Some((filled(&m["id"])?.to_lowercase(), {
+                    // Without a price of its own, input from a cache costs the same as any other.
+                    let cached = price(&m["pricing"]["input_cache_read"]).filter(|p| *p >= 0.0).unwrap_or(input);
+                    let write = price(&m["pricing"]["input_cache_write"]).filter(|p| *p > 0.0 && input > 0.0).map_or(1.0, |p| p / input);
+                    ModelRate { write, write_hour: write, ..ModelRate::new(input, output).cached(cached) }
+                }))
             };
             let rates = list.unwrap_or_default()["data"].as_array().into_iter().flatten().filter_map(rate).collect();
             *prices = Some(Prices { from: url, until, rates });

@@ -84,7 +84,7 @@ impl RoomWindow {
             Panel::Memory => div().flex().flex_col().gap(px(22.)).child(self.project_memory(room, cx)).child(self.memory_panel(room, cx)),
             Panel::Changes => self.render_changes_panel(room, cx),
             Panel::Terminal => self.terminal_panel(room, cx),
-            Panel::Costs => self.costs_panel(cx),
+            Panel::Costs => self.costs_panel(room, window, cx),
         };
         let foot = (panel == Panel::Side).then(|| self.side_box(room, cx));
         let board = panel == Panel::Tasks && self.view == View::Board;

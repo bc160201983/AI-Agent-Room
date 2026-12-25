@@ -262,6 +262,57 @@ fn play(scenario: &Value) -> Value {
     })
 }
 
+/// The Electron app adds the last step's words to the instructions, and rewrites them whenever the shared memory
+/// changes. Each time the provider's cache is lost, and the whole conversation counts as new. This app leaves the
+/// instructions alone: the last words and the news go at the end of the conversation. This puts the last words of its
+/// requests where they are here, and gives every step of a run the instructions of its first one.
+fn steady(mut value: Value) -> Value {
+    const FINISH: &str = "Finish with your written answer using the evidence already available.";
+    const LOCATE: &str = "Use list_files to locate paths, search_in_files to search all folders, read_project for multiple files and read_file for line ranges. Use returned offsets to continue.";
+    static LAST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n(This is the last step for this message|You kept asking for what you had already read|Finish now using the available evidence|Answer now using the evidence available|The run stops here)[^\n]*").unwrap());
+    for asked in value["asked"].as_object_mut().unwrap().values_mut().map(|v| v.as_array_mut().unwrap()) {
+        let mut run: Option<(Vec<Value>, String)> = None;
+        for request in asked {
+            let mut system = request["system"].as_str().unwrap().to_owned();
+            if request["tools"].as_array().unwrap().is_empty() && !request["closed"].as_array().unwrap().is_empty() {
+                system = system.replace(FINISH, LOCATE);
+                if let Some(words) = LAST.find(&system).map(|found| found.as_str().trim_start().to_owned()) {
+                    system = LAST.replace(&system, "").into_owned();
+                    let messages = request["messages"].as_array_mut().unwrap();
+                    match messages.last_mut().filter(|m| m["role"] == "user") {
+                        Some(last) => last["content"] = format!("{}\n\n{words}", last["content"].as_str().unwrap()).into(),
+                        None => messages.push(json!({ "role": "user", "content": words, "calls": [], "tool": null })),
+                    }
+                }
+            }
+            // An agent's own work in steps. Other instructions are the same in every step already.
+            if system.contains("=== SHARED ROOM MEMORY") {
+                // A step of the same run goes on from everything that was sent before.
+                let messages = request["messages"].as_array().unwrap().clone();
+                if let Some((_, words)) = run.as_ref().filter(|(before, _)| messages.len() > before.len() && messages.starts_with(before)) {
+                    system.clone_from(words);
+                }
+                run = Some((messages, system.clone()));
+            }
+            request["system"] = system.into();
+        }
+    }
+    value
+}
+
+/// This app asks for more in a summary, fills in the headings it left out and adds what it keeps itself. Without those
+/// parts the summary must be the one the Electron app has.
+fn plain_summary(value: Value) -> Value {
+    static ADDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\n## (Objective|Constraints|Done|Failed experiments|Pending)\n[^\n]*)*(\nThe summary says nothing about: [^\n]*)?\n\n=== KEPT BY THE APP [^\n]*(\n(What the user asked for|Rules the user gave|Commands that failed|Steps of the last plan|Not finished)[^\n]*|\n- [^\n]*)*").unwrap());
+    match value {
+        Value::String(text) if text.starts_with("Distill this engineering conversation") => "Distill".into(),
+        Value::String(text) => ADDED.replace_all(&text, "").into_owned().into(),
+        Value::Array(items) => items.into_iter().map(plain_summary).collect(),
+        Value::Object(fields) => fields.into_iter().map(|(k, v)| (k, plain_summary(v))).collect::<Map<_, _>>().into(),
+        other => other,
+    }
+}
+
 /// The judge gets the answers in a random order. And this app tells the orchestrator of a locked project what can be done
 /// there, where the Electron app says that changes are written straight away, so that one line isn't compared.
 fn comparable(mut value: Value) -> Value {
@@ -306,6 +357,27 @@ fn differences(at: &str, ours: &Value, theirs: &Value, found: &mut Vec<String>) 
     }
 }
 
+/// How much of what a room sent its agents again was the same from the start, and how much it sent again in all. A
+/// provider's cache can only serve the first. The request before it from the same agent is what there is to repeat.
+fn repeated(asked: &Value, tools_stay: bool) -> (usize, usize) {
+    let (mut same, mut all) = (0, 0);
+    for requests in asked.as_object().unwrap().values() {
+        let mut before: Vec<String> = vec![];
+        for request in requests.as_array().unwrap() {
+            let tools = if tools_stay && request["tools"].as_array().unwrap().is_empty() { &request["closed"] } else { &request["tools"] };
+            let mut now = vec![tools.to_string().repeat(20), request["system"].to_string()];
+            now.extend(request["messages"].as_array().unwrap().iter().map(Value::to_string));
+            // Only when it goes on from the last request. A new question has little to repeat.
+            if before.len() > 2 && now.len() > before.len() && now[2] == before[2] {
+                all += before.iter().map(String::len).sum::<usize>();
+                same += before.iter().zip(&now).take_while(|(a, b)| a == b).map(|(a, _)| a.len()).sum::<usize>();
+            }
+            before = now;
+        }
+    }
+    (same, all)
+}
+
 #[test]
 fn asks_and_saves_the_same_as_the_current_engine() {
     let all: Vec<Value> = serde_json::from_str(include_str!("parity.json")).unwrap();
@@ -313,6 +385,7 @@ fn asks_and_saves_the_same_as_the_current_engine() {
     let chosen: Vec<_> = all.iter().filter(|p| only.as_ref().is_none_or(|o| p["scenario"]["name"].as_str().unwrap().contains(o.as_str()))).collect();
     assert!(!chosen.is_empty());
     let mut wrong = Vec::new();
+    let (mut mine, mut theirs) = ((0, 0), (0, 0));
     // A few at a time.
     for some in chosen.chunks(6) {
         thread::scope(|scope| {
@@ -322,8 +395,11 @@ fn asks_and_saves_the_same_as_the_current_engine() {
                 match game.join() {
                     Err(_) => wrong.push(format!("## {name}: ended unexpectedly")),
                     Ok(ours) => {
+                        for (sum, (same, all)) in [(&mut mine, repeated(&ours["asked"], true)), (&mut theirs, repeated(&p["result"]["asked"], false))] {
+                            *sum = (sum.0 + same, sum.1 + all);
+                        }
                         let mut found = Vec::new();
-                        differences("", &comparable(ours), &comparable(p["result"].clone()), &mut found);
+                        differences("", &comparable(plain_summary(ours)), &comparable(steady(plain_summary(p["result"].clone()))), &mut found);
                         if !found.is_empty() {
                             let more = found.len().saturating_sub(6);
                             found.truncate(6);
@@ -334,5 +410,8 @@ fn asks_and_saves_the_same_as_the_current_engine() {
             }
         });
     }
+    let share = |(same, all): (usize, usize)| if all == 0 { 100 } else { same * 100 / all };
+    println!("A cache could serve {}% of what was sent again. In the Electron app it was {}%.", share(mine), share(theirs));
+    assert!(only.is_some() || (share(mine) >= 95 && share(mine) > share(theirs)), "{mine:?} and {theirs:?}");
     assert!(wrong.is_empty(), "{} of {} rooms differ\n{}", wrong.len(), chosen.len(), wrong.join("\n"));
 }

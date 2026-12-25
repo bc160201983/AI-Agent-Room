@@ -9,6 +9,7 @@ use crate::run::{Run, WorkLog};
 use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::Turn;
 use agent_room_core::context::js_end;
+use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ impl Run {
         let step = log.start(&reviewer, WorkKind::Review, &proposal.file_path);
         let goal = self.room()?.memory.goal.clone();
         let question = [goal.as_str(), &proposal.explanation, &proposal.unified_diff].join("\n\n");
-        let route = Route { exclude: Some(proposal.proposed_by.clone()), ..Default::default() };
+        let route = Route { exclude: Some(proposal.proposed_by.clone()), purpose: Purpose::Review, ..Default::default() };
         let asked = self.inspect(place.folder.as_deref(), &reviewer, settings, &route, &Seen { log: Some(log), ..Default::default() }, &|_| Prompt {
             system: "Review this diff for correctness and missing tests. First line must be exactly VERDICT: APPROVED or VERDICT: CHANGES_REQUESTED. Then explain briefly.".into(),
             messages: vec![Turn::user(question.clone())],

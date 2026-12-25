@@ -14,7 +14,7 @@ use agent_room_agents::updates::{State, Told};
 use agent_room_core::model::{AppNotification, NotificationKind};
 use agent_room_core::rooms::now_ms;
 use agent_room_engine::{Engine, Event};
-use agent_room_engine::notify::{Alerts, about_update};
+use agent_room_engine::notify::{Alerts, about_update, about_usage};
 use agent_room_engine::pcs::{PcEvent, Pcs};
 use agent_room_engine::phones::{Phones, tailscale_address, this_pc};
 use gpui_kit::prelude::FluentBuilder;
@@ -246,7 +246,13 @@ impl RoomWindow {
         if self.dialog.is_some() {
             return;
         }
-        if let Some(room) = &item.room_id {
+        if about_usage(item) {
+            self.prefs = None;
+            if self.remote.is_some() {
+                self.show(self.open, window, cx);
+            }
+            self.set_panel(Some(crate::inspector::Panel::Costs), cx);
+        } else if let Some(room) = &item.room_id {
             match self.place(room) {
                 Some(at) => {
                     self.prefs = None;
@@ -273,6 +279,7 @@ impl RoomWindow {
                 let (glyph, color) = match item.kind {
                     NotificationKind::Approval => (glyph::CIRCLE_ALERT, ASK),
                     NotificationKind::Failed => (glyph::CIRCLE_X, BAD),
+                    NotificationKind::Update if about_usage(item) => (glyph::GAUGE, ASK),
                     NotificationKind::Update => (glyph::CIRCLE_ARROW_UP, MUTED),
                     _ => (glyph::CIRCLE_CHECK, LIVE),
                 };

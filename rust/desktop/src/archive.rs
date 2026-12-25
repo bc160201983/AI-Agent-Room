@@ -169,7 +169,7 @@ impl RoomWindow {
 
     fn purge(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.look_in_archive(window, cx, move |engine| {
-            engine.store.rooms.purge(&id)?;
+            engine.purge(&id)?;
             look(&engine.store)
         });
         self.tell(format!("Deleted {name} permanently."), cx);
