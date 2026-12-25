@@ -11,6 +11,8 @@ Each section below is also the notes for that version's GitHub release.
 
 - **The app in Rust keeps running when you close its window** (Windows): agents go on and your phone stays connected. An icon near the clock opens the window again or quits the app. You can turn this off in **Settings → General → Background**.
 
+- **A workstream can start read only** in the Rust app: agents read the project and write what they would change, but can't change files or run commands. Switch on **Read only** in the form, and allow changes later at the top of the workstream.
+
 ### Fixes
 
 - The phone app notices a connection that went dead without closing, and loads the open room again when it is back. Commands and finished work from the time it was offline now give an alert.

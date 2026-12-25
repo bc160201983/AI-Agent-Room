@@ -172,7 +172,8 @@ fn play(scenario: &Value) -> Value {
         Some(stream) => {
             let read = |key: &str| stream.get(key).cloned().unwrap_or(Value::Null);
             store.create_workstream(&WorkstreamSetup {
-                name: "Shop".into(), workspace_path: Some(root.clone()), template: serde_json::from_value(read("template")).unwrap(), goal: read("goal").as_str().unwrap().into(),
+                name: "Shop".into(), read_only,
+                workspace_path: Some(root.clone()), template: serde_json::from_value(read("template")).unwrap(), goal: read("goal").as_str().unwrap().into(),
                 orchestrator: serde_json::from_value(read("orchestrator")).unwrap(), agents: serde_json::from_value(read("agents")).unwrap(), parallel: read("parallel").as_u64().unwrap() as u32,
                 check: read("check").as_str().unwrap_or_default().into(), branch: serde_json::from_value(read("branch")).unwrap(), autonomy: serde_json::from_value(read("autonomy")).unwrap(), rules: None, task_mode: None }).unwrap()
         }
@@ -261,10 +262,14 @@ fn play(scenario: &Value) -> Value {
     })
 }
 
-/// The judge gets the answers in a random order.
-fn unordered(mut value: Value) -> Value {
+/// The judge gets the answers in a random order. And this app tells the orchestrator of a locked project what can be done
+/// there, where the Electron app says that changes are written straight away, so that one line isn't compared.
+fn comparable(mut value: Value) -> Value {
     static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new("Proposal [A-Z]").unwrap());
+    static LOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\[READ-ONLY: nothing can be changed\]\n)[^\n]*").unwrap());
     for request in value["asked"].as_object_mut().unwrap().values_mut().flat_map(|v| v.as_array_mut().unwrap()) {
+        let system = LOCKED.replace(request["system"].as_str().unwrap(), "$1").into_owned();
+        request["system"] = system.into();
         if request["system"].as_str().unwrap().starts_with("Blind Council Judge") {
             for message in request["messages"].as_array_mut().unwrap() {
                 let text = LETTER.replace_all(message["content"].as_str().unwrap(), "Proposal").into_owned();
@@ -318,7 +323,7 @@ fn asks_and_saves_the_same_as_the_current_engine() {
                     Err(_) => wrong.push(format!("## {name}: ended unexpectedly")),
                     Ok(ours) => {
                         let mut found = Vec::new();
-                        differences("", &unordered(ours), &unordered(p["result"].clone()), &mut found);
+                        differences("", &comparable(ours), &comparable(p["result"].clone()), &mut found);
                         if !found.is_empty() {
                             let more = found.len().saturating_sub(6);
                             found.truncate(6);

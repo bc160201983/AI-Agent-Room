@@ -711,6 +711,43 @@ fn a_room_can_work_on_a_branch_of_its_own() {
 }
 
 #[test]
+fn a_locked_project_is_only_read_until_it_is_unlocked() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Look into it"), run(1, json!({}))]),
+        ("orchestrator", 3) => asks(vec![add("Change it"), run(2, json!({}))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        (who, _) if who.starts_with("review") => says(OK),
+        (_, 1) => asks(vec![call("read_file", json!({ "path": "a.txt" })), write("a.txt", "bad\n"), call("run_command", json!({ "command": show("a.txt") }))]),
+        (_, 2) => says("It says good."),
+        _ if request.messages.len() == 1 => asks(vec![write("a.txt", "good, better\n")]),
+        _ => says("Changed."),
+    });
+    std::fs::write(s.project("speed.txt"), "5\n").unwrap();
+    let s = s
+        .repo()
+        .patch(StreamPatch { check: Some(show("a.txt")), branch: Some(WorkstreamBranch { mode: BranchMode::Local, name: Some("agents/shop".into()), ..Default::default() }), ..Default::default() })
+        .rules(|r| r.benchmark = Some(Benchmark { command: show("speed.txt"), every_task: true, ..Default::default() }))
+        .team(&[CLAUDE]);
+    let lock = |s: &Stage, on: bool| drop(s.engine.change_room(&s.id, |room| Ok(room.read_only_workspace = on)).unwrap());
+    lock(&s, true);
+    // Nobody is there to review changes, but there can't be any.
+    s.go("Go");
+    let steps = |s: &Stage| s.room().messages.iter().flat_map(|m| m.steps().to_vec()).collect::<Vec<_>>();
+    assert_eq!((s.task(1).status, s.proof(1), s.read("a.txt").as_str()), (TaskStatus::Done, vec!["read".to_owned()], "good\n"));
+    assert!(!steps(&s).iter().any(|step| step.kind == WorkKind::Command && step.state == StepState::Done), "{:?}", steps(&s));
+    assert!(git(&s.project(""), &["branch", "--list", "agents/*"]).is_empty());
+    let told = &s.told("orchestrator")[0];
+    assert!(told.contains("The project is read only") && !told.contains("written straight away") && !told.contains("The benchmark"), "{told}");
+    // What was chosen for later counts from the moment changes are allowed.
+    let s = s.team(&[CLAUDE, GEMINI]);
+    lock(&s, false);
+    s.go("Now change it");
+    assert_eq!(s.task(2).status, TaskStatus::Done, "{:?}", s.task(2));
+    assert_eq!(git(&s.project(""), &["show", "agents/shop:a.txt"]), "good, better\n");
+    assert!(steps(&s).iter().any(|step| step.kind == WorkKind::Command && step.state == StepState::Done));
+}
+
+#[test]
 fn goes_on_with_a_task_the_app_was_closed_in_the_middle_of() {
     let s = stage(|request, part, round| match (part, round) {
         ("orchestrator", 1) => {

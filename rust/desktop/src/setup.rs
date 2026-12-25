@@ -31,6 +31,9 @@ enum Purpose {
     Change(String),
 }
 
+/// Said beside choices that do nothing while the project is read only.
+const LATER: &str = "What you choose here applies once you allow changes.";
+
 /// Everything chosen so far.
 pub struct Setup {
     purpose: Purpose,
@@ -39,6 +42,8 @@ pub struct Setup {
     name: Entity<InputState>,
     goal: Entity<TextareaState>,
     folder: Option<String>,
+    /// Agents only look at the project. A workstream that exists is locked at the top of the window instead.
+    read_only: bool,
     orchestrator: AgentChoice,
     agent: AgentChoice,
     /// The agent uses the orchestrator's model.
@@ -95,6 +100,10 @@ impl Setup {
             "This folder isn’t a Git repository, so the work goes straight into it. Branches, and agents working at once, need Git.".into()
         } else if !git.commits {
             "This repository has no commits yet. Commit once to use branches, or agents working at once.".into()
+        } else if self.read_only && self.branch != BranchMode::Current {
+            format!("The branch isn’t made while the project is read only. {LATER}")
+        } else if self.read_only {
+            format!("Nothing is changed while the project is read only. After that, the work goes onto {here} directly.")
         } else {
             match self.branch {
                 BranchMode::Local => format!("Makes the branch from {here} and works there. {} stays as it is until you merge it.", git.branch.as_deref().unwrap_or("Your branch")),
@@ -197,6 +206,7 @@ impl RoomWindow {
             name,
             goal,
             folder: room.workspace_path.clone(),
+            read_only: room.read_only_workspace && !matches!(purpose, Purpose::New),
             same: agent == orchestrator,
             orchestrator,
             agent,
@@ -309,6 +319,7 @@ impl RoomWindow {
         let choices = WorkstreamSetup {
             name,
             workspace_path: setup.folder.clone(),
+            read_only: setup.read_only,
             template: setup.template.clone(),
             goal: goal.clone(),
             orchestrator: setup.orchestrator.clone(),
@@ -441,7 +452,7 @@ impl RoomWindow {
     }
 
     fn details(&self, setup: &Setup, changing: bool, cx: &Context<Self>) -> Div {
-        let committed = setup.committed();
+        let (committed, locked) = (setup.committed(), setup.read_only);
         let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(19.));
         let goal = field("Goal").child(div().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(&setup.goal).appearance(false).bordered(false).aria_label("Goal").text_size(px(14.)).line_height(px(21.))));
         let folder = field("Where it runs")
@@ -459,15 +470,37 @@ impl RoomWindow {
                         });
                     })),
             )
-            .child(hint("Changes are written straight to this folder. You can revert each one from Changes."));
-        let check = field("Check before work goes in").child(well(Input::new(&setup.check).aria_label("Check command"))).child(hint(format!(
-            "{} It runs without asking, like a command you type.",
-            if committed { "Runs in each task’s copy, after the latest work is brought in. The work goes in only if it passes." } else { "Runs in the folder after each task. Without Git, work that fails is already in the folder." }
-        )));
+            .child(
+                pressable("setup-read-only", "Read only")
+                    .role(Role::Switch)
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_h(px(36.))
+                    .mt(px(6.))
+                    .px(px(2.))
+                    .child(icon(if locked { glyph::LOCK_KEYHOLE } else { glyph::LOCK_KEYHOLE_OPEN }, 16.0, if locked { ASK } else { MUTED }))
+                    .child(div().flex_1().child("Read only"))
+                    .child(switch(locked, false))
+                    .on_click(cx.listener(|this, _, _, cx| this.pick(cx, |setup| setup.read_only = !setup.read_only))),
+            )
+            .child(hint(if locked {
+                "Agents read and search the project, and write what they would change in their replies. They can’t change files or run commands. You can allow it later at the top of the workstream."
+            } else {
+                "Changes are written straight to this folder. You can revert each one from Changes."
+            }));
+        let check = field("Check before work goes in").child(well(Input::new(&setup.check).aria_label("Check command"))).child(hint(if locked {
+            format!("The check doesn’t run while the project is read only. {LATER}")
+        } else {
+            format!(
+                "{} It runs without asking, like a command you type.",
+                if committed { "Runs in each task’s copy, after the latest work is brought in. The work goes in only if it passes." } else { "Runs in the folder after each task. Without Git, work that fails is already in the folder." }
+            )
+        }));
         let level = setup.autonomy.clone();
         let trigger = select("setup-autonomy").child(icon(autonomy_glyph(&level), 16.0, MUTED)).child(div().flex_1().child(autonomy_title(&level))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
         let about = AUTONOMY_LEVELS.iter().find(|l| l.id == level).map_or("", |l| l.desc);
-        let autonomy = field("Autonomy").child(self.menu(Menu::Setup("autonomy"), Anchor::TopLeft, trigger, move |_, _, cx| autonomy_rows(&level, |this, level, _, cx| this.pick(cx, |setup| setup.autonomy = level), cx), cx).trigger_style(StyleRefinement::default().w_full())).child(hint(about));
+        let autonomy = field("Autonomy").child(self.menu(Menu::Setup("autonomy"), Anchor::TopLeft, trigger, move |_, _, cx| autonomy_rows(&level, |this, level, _, cx| this.pick(cx, |setup| setup.autonomy = level), cx), cx).trigger_style(StyleRefinement::default().w_full())).child(hint(if locked { format!("No commands run while the project is read only. {LATER}") } else { about.into() }));
         let same = setup.same;
         let left = column()
             .when(!changing, |this| this.child(field("Name").child(well(Input::new(&setup.name).aria_label("Workstream name")))))
@@ -567,7 +600,9 @@ impl RoomWindow {
         } else {
             trigger.opacity(0.45).cursor_default().into_any_element()
         };
-        field("Agents at once").child(choice).child(hint(if together { "Each one works in its own copy of the project, on its own Git branch. One agent can also take several tasks at once." } else { "Agents work one at a time here. Working at once needs a Git repository with a commit, on a branch." }))
+        field("Agents at once").child(choice).child(hint(if setup.read_only {
+            format!("Agents work one at a time while the project is read only.{}", if together { format!(" {LATER}") } else { String::new() })
+        } else if together { "Each one works in its own copy of the project, on its own Git branch. One agent can also take several tasks at once.".into() } else { "Agents work one at a time here. Working at once needs a Git repository with a commit, on a branch.".into() }))
     }
 
     fn model_field(&self, label: &'static str, about: &'static str, value: &AgentChoice, place: fn(&mut Setup) -> &mut AgentChoice, cx: &Context<Self>) -> Div {

@@ -305,7 +305,9 @@ fn instructions(room: &Room, stream: &Workstream, plan: &Plan) -> String {
     } else {
         "Agents work one at a time.".into()
     };
-    let landing = if let Some(target) = &plan.target {
+    let landing = if room.read_only_workspace {
+        format!("The project is read only: agents can read and search it, but nobody can change files or run commands. Plan only tasks that can be done that way, such as finding out, comparing and checking by reading. Where something should change, have the agent write the exact change in its report. If the goal itself needs changes, prepare them like that, then end the run with {NEEDS_USER} and say that the user has to allow changes first.")
+    } else if let Some(target) = &plan.target {
         let check = if plan.check.is_empty() { String::new() } else { format!(", then the check `{}` runs there", plan.check) };
         format!("Each task works in its own copy on a Git branch. When it finishes, the latest work is brought into the copy{check}. Only work that passes goes into {target}{}. The task report says whether it went in. If it did not, run the task again and say what to correct.", if plan.push { " and GitHub" } else { "" })
     } else if !plan.check.is_empty() {
@@ -334,7 +336,7 @@ fn instructions(room: &Room, stream: &Workstream, plan: &Plan) -> String {
         "=== SHARED MEMORY ===".into(), memory_for_prompt(&room.memory),
         "=== WORKSPACE ===".into(),
         format!("{}{}", room.workspace_path.as_deref().unwrap_or("No folder attached."), if room.read_only_workspace { " [READ-ONLY: nothing can be changed]" } else { "" }),
-        format!("{landing} {together} {commands}"),
+        format!("{landing} {together}{}", if room.read_only_workspace { String::new() } else { format!(" {commands}") }),
         "=== RULES ===".into(),
         "1. Look at the project first. Then plan with add_tasks. Each task must be small enough to finish and check on its own.".into(),
         "2. Give out tasks with run_task, in an order that keeps the project working.".into(),
@@ -1117,13 +1119,14 @@ impl Run {
             target: target.filter(|_| copies),
             check: check_of(room, stream),
             push: copies && shares,
-            rules: stream.rules.clone(),
+            // Nothing runs in a project that is read only, not even the user's benchmark.
+            rules: stream.rules.clone().map(|r| StreamRules { benchmark: r.benchmark.filter(|_| root.is_some()), ..r }),
             mode: stream.task_mode.clone(),
             started: now_ms(),
             baseline: None,
             review: false,
         };
-        if plan.rules.as_ref().is_some_and(|r| r.review) && plan.agents.iter().any(|a| self.reviewers(&a.provider_id, &plan, settings).is_ok_and(|r| r.is_empty())) {
+        if root.is_some() && plan.rules.as_ref().is_some_and(|r| r.review) && plan.agents.iter().any(|a| self.reviewers(&a.provider_id, &plan, settings).is_ok_and(|r| r.is_empty())) {
             return fail("Independent review is on, but nobody except the agent that does the work is connected. Connect another agent, or switch the review off in the orchestrator settings.");
         }
         if let Some(root) = root {
@@ -1533,7 +1536,8 @@ impl Run {
             if plan.check.is_empty() {
                 let accepted = self.accept(task, message, by, plan, settings, folder, false, &log)?;
                 proof.extend(accepted.proof);
-                let detail = accepted.held.clone().unwrap_or_else(|| accepted.review.as_ref().map_or("Its work is in the folder.".into(), |r| format!("{} approved it.", short_label(&r.reviewer_provider))));
+                let work = if self.room()?.read_only_workspace { "Nothing was changed, because the project is read only." } else { "Its work is in the folder." };
+                let detail = accepted.held.clone().unwrap_or_else(|| accepted.review.as_ref().map_or(work.into(), |r| format!("{} approved it.", short_label(&r.reviewer_provider))));
                 return Ok(TaskGate { review: accepted.review, held: accepted.held.is_some().then_some(true), ..done(GateCheck::None, GateOutcome::In, detail)? });
             }
             let ran = self.run_check(folder, by, plan, &log)?;

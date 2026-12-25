@@ -16,6 +16,8 @@ use uuid::Uuid;
 pub struct WorkstreamSetup {
     pub name: String,
     pub workspace_path: Option<String>,
+    /// Agents may look at the project but not change it, until the user unlocks it.
+    pub read_only: bool,
     pub template: WorkstreamTemplate,
     pub goal: String,
     pub orchestrator: AgentChoice,
@@ -128,6 +130,7 @@ impl Store {
             name => name.to_owned(),
         };
         room.workspace_path.clone_from(&setup.workspace_path);
+        room.read_only_workspace = setup.read_only;
         room.lead_provider = setup.orchestrator.provider_id.clone();
         room.memory.goal = js_start(&stream.goal, 2000).into();
         room.workstream = Some(stream);
@@ -152,6 +155,7 @@ impl Store {
                 room.name = setup.name.trim().into();
             }
             room.workspace_path.clone_from(&setup.workspace_path);
+            room.read_only_workspace = setup.read_only;
             room.lead_provider = setup.orchestrator.provider_id.clone();
             room.memory.goal = js_start(&stream.goal, 2000).into();
             room.workstream = Some(stream);
@@ -328,6 +332,20 @@ mod tests {
         assert_eq!((room.memory.goal.as_str(), &stream.agent.provider_id, stream.check.as_deref(), &stream.autonomy, stream.parallel), ("New goal", &ProviderId::ChatGpt, None, &Autonomy::Low, Some(2.0.into())));
         assert!(store.patch_stream(&room.id, StreamPatch { agents: Some(vec![]), ..Default::default() }).is_err());
         assert!(store.fork(&room.id, "x").is_err());
+    }
+
+    #[test]
+    fn a_workstream_can_start_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Access::ReadWrite);
+        assert!(!store.create_workstream(&setup()).unwrap().read_only_workspace);
+        assert!(store.create_workstream(&WorkstreamSetup { read_only: true, ..setup() }).unwrap().read_only_workspace);
+        // The form shows a room's lock, so what was chosen there counts.
+        for (before, chosen) in [(false, true), (true, false), (true, true)] {
+            let room = store.create_room("Cart", Some("C:\\p".into()), before).unwrap();
+            let room = store.to_workstream(&room.id, &WorkstreamSetup { read_only: chosen, ..setup() }).unwrap();
+            assert_eq!(room.read_only_workspace, chosen);
+        }
     }
 
     #[test]
