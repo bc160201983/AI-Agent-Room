@@ -33,9 +33,9 @@ pattern!(ENV_FILE, r"(?i)^\.env(\.|$)|\.env(\.(local|dev(elopment)?|prod(uction)
 pattern!(ENV_SAMPLE, r"(?i)^\.env\.(example|sample|template)$|^(.+\.)?(example|sample|template)\.env$");
 pattern!(
     PRIVATE,
-    r"(?ix)^(\.git|\.aws|\.ssh|\.gnupg|\.kube|\.azure|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.docker|id_(rsa|dsa|ecdsa|ed25519)
+    r"(?ix)^(\.git|\.aws|\.ssh|\.gnupg|\.kube|\.azure|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.docker|\.envrc|\.pgpass|\.htpasswd|key\.properties|id_(rsa|dsa|ecdsa|ed25519)(_sk)?
         |(credentials|secrets?|service[-_]?account)(\.(json|ya?ml|ini|txt|toml|xml|conf))?)$
-    |\.(pem|p12|pfx|key|keystore|jks|kdbx)$"
+    |\.(pem|p8|p12|pfx|ppk|key|keystore|jks|kdbx|tfvars|tfstate)$"
 );
 pattern!(BULKY, r"(?i)\.(log|trace|csv|tsv|jsonl|ndjson|dump|out)$");
 
@@ -48,6 +48,18 @@ pub fn is_private(name: &str) -> bool {
     // Windows opens "secrets.json." and "secrets.json " as secrets.json.
     let name = name.trim_end_matches(['.', ' ']);
     if ENV_FILE.is_match(name) { !ENV_SAMPLE.is_match(name) } else { PRIVATE.is_match(name) }
+}
+
+/// Whether a command names one of those files, such as Get-Content .env. The folder .git is no secret here.
+pub fn names_private(command: &str) -> bool {
+    let names = command.split(|c: char| c.is_whitespace() || "\"'`=,:;|&<>(){}/\\".contains(c)).map(|name| name.trim_end_matches('*'));
+    names.filter(|name| (name.contains('.') || name.starts_with("id_")) && !name.eq_ignore_ascii_case(".git")).any(is_private)
+}
+
+/// Whether other programs start what stands in this file by themselves: hooks of the agents' own programs and of Git, and
+/// the programs that an agent connects to.
+pub fn starts_programs(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| [".claude", ".codex", ".gemini", ".agents", ".husky", ".githooks", ".mcp.json"].iter().any(|name| part.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(name)))
 }
 
 /// The path without "." and "..". The disk isn't asked.
@@ -671,6 +683,24 @@ mod tests {
         fs::write(dir.path().join("src/a.ts"), "y").unwrap();
         assert_eq!(changed(&root, then, 5, &go()).unwrap(), ["src/a.ts"]);
         assert!(changed(&root, 0.0, 1, &go()).is_none());
+    }
+
+    #[test]
+    fn knows_private_and_starting_files_by_name() {
+        for name in [".env", "prod.env", "key.properties", ".envrc", "main.tfvars", "AuthKey_1.p8", "id_ed25519_sk", "secrets.json", "a.ppk"] {
+            assert!(is_private(name), "{name}");
+        }
+        for name in [".env.example", "keys.rs", "config.env.ts", "secret_garden.md", "gradle.properties"] {
+            assert!(!is_private(name), "{name}");
+        }
+        for command in ["Get-Content .env", "type server\\prod.env", "cat ./.env*", "node -r x --env-file=.env a.js", "cat a.txt,.npmrc", "cat \"id_rsa\""] {
+            assert!(names_private(command), "{command}");
+        }
+        for command in ["git status", "rg credentials src", "npm run secrets", "cat .env.example", "find . -not -path ./.git/x", "git clone https://github.com/a/b.git"] {
+            assert!(!names_private(command), "{command}");
+        }
+        assert!([".claude/settings.json", "app/.husky/pre-commit", ".MCP.json", r".codex\config.toml"].into_iter().all(starts_programs));
+        assert!(!["claude/a.rs", "src/mcp.json", "husky.md"].into_iter().any(starts_programs));
     }
 
     #[test]

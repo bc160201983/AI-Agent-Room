@@ -5,9 +5,10 @@ use crate::cancel::Cancel;
 use crate::http::WEB;
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{self, Write as _};
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -22,6 +23,8 @@ const MAX_HEAD: usize = 16 * 1024;
 const PATIENCE: Duration = Duration::from_secs(30);
 /// Connections open at the same time. A few devices need a few each.
 const MOST: usize = 128;
+/// And from one address, so that one device can't take the places of all the others.
+const EACH: usize = 40;
 /// Answers shorter than this aren't worth packing.
 const SMALL: usize = 1024;
 /// Pieces that wait for a slow device. One that falls further behind is cut off, and connects again.
@@ -95,6 +98,7 @@ impl Drop for Server {
 
 async fn accept(listener: TcpListener, answer: Answer, stop: Cancel) {
     let mut open = JoinSet::new();
+    let callers: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::default();
     let stopped = stop.cancelled();
     tokio::pin!(stopped);
     loop {
@@ -102,8 +106,14 @@ async fn accept(listener: TcpListener, answer: Answer, stop: Cancel) {
             () = &mut stopped => break,
             Some(_) = open.join_next(), if !open.is_empty() => {}
             found = listener.accept(), if open.len() < MOST => match found {
-                Ok((socket, _)) => {
-                    open.spawn(serve(socket, answer.clone()));
+                Ok((socket, from)) => {
+                    if let Some(place) = Place::take(&callers, from.ip()) {
+                        let answer = answer.clone();
+                        open.spawn(async move {
+                            serve(socket, answer).await;
+                            drop(place);
+                        });
+                    }
                 }
                 // Out of handles for a moment, or the caller left already.
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -114,6 +124,33 @@ async fn accept(listener: TcpListener, answer: Answer, stop: Cancel) {
     // What was said last still leaves, such as that a device was removed.
     let _ = timeout(Duration::from_millis(300), async { while open.join_next().await.is_some() {} }).await;
     open.shutdown().await;
+}
+
+/// One connection of an address, counted until it closes.
+struct Place(Arc<Mutex<HashMap<IpAddr, usize>>>, IpAddr);
+
+impl Place {
+    fn take(callers: &Arc<Mutex<HashMap<IpAddr, usize>>>, from: IpAddr) -> Option<Self> {
+        let mut all = callers.lock().unwrap_or_else(PoisonError::into_inner);
+        let open = all.entry(from).or_default();
+        if *open >= EACH {
+            return None;
+        }
+        *open += 1;
+        Some(Place(callers.clone(), from))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(open) = all.get_mut(&self.1) {
+            *open -= 1;
+            if *open == 0 {
+                all.remove(&self.1);
+            }
+        }
+    }
 }
 
 /// Why a request can't be read, with the status to answer.
@@ -322,7 +359,7 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpStream as Plain;
-    use std::sync::Mutex;
+
 
     fn say(address: SocketAddr, pieces: &[&[u8]]) -> String {
         let mut socket = Plain::connect(address).unwrap();
@@ -368,6 +405,19 @@ mod tests {
         drop(server);
         assert!(Plain::connect(address).is_err());
         assert!(Server::start(address, Arc::new(|_| Reply::Json(200, Value::Null))).is_ok());
+    }
+
+    #[test]
+    fn one_address_cannot_take_every_place() {
+        let address = free();
+        let _server = Server::start(address, Arc::new(|_| Reply::Json(200, json!({})))).unwrap();
+        let mut silent: Vec<Plain> = (0..EACH).map(|_| Plain::connect(address).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(say(address, &[b"GET /api HTTP/1.1\r\n\r\n"]), "");
+        // One that closes makes room again.
+        drop(silent.pop());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(say(address, &[b"GET /api HTTP/1.1\r\n\r\n"]).starts_with("HTTP/1.1 200"));
     }
 
     #[test]

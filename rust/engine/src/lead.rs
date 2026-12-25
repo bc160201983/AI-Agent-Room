@@ -7,6 +7,7 @@ use crate::costs::round6;
 use crate::edits::{self, About, Versions, create_change, is_change_tool, prepare};
 use crate::engine::command_label;
 use crate::events::Event;
+use crate::files::{names_private, starts_programs};
 use crate::history::{HelpNeeded, Talk, add_words, bullets, clean_history, context_limit, escalation_packet, news, room_history, shortened_note, talk_shortened};
 use crate::inspect::{ReadRanges, inspect};
 use crate::reviews::{put_change, shared};
@@ -30,6 +31,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
+
+/// Said on a change to a file that the agents' programs or Git start by themselves.
+const STARTS: &str = "This file can start programs by itself, so it waits for your approval.";
 
 /// An agent that keeps asking for what it already read is warned once. After this many more such requests it answers
 /// with what it has, so a workstream's orchestrator can move on. One agent spent 23 steps this way.
@@ -765,12 +769,20 @@ impl Run {
         let before = self.room()?;
         let mut proposal = change;
         let mut write = Write::Never;
+        // Another program would start what stands in such a file without asking anyone.
+        let starts = proposal.new_content.is_some() && [&proposal.file_path, current_path(&proposal)].into_iter().any(|path| starts_programs(path));
+        let waits = starts && before.workstream.as_ref().is_none_or(|stream| stream.autonomy != Autonomy::Full);
+        if waits && place.copy {
+            return fail("This file can start programs by itself, so only the user may change it here. Leave it as it is, and say in your answer what should go in it.");
+        }
         if proposal.status == ProposalStatus::Pending && let Some(stream) = &before.workstream {
             if if place.copy { before.read_only_workspace } else { before.workspace_path != place.folder } {
                 return fail("The project folder changed.");
             }
             if proposal.new_content.is_none() && matches!(stream.autonomy, Autonomy::Low | Autonomy::Other(_)) && !place.copy {
                 proposal.review_note = Some("Deleting a file waits for your approval at Low autonomy.".into());
+            } else if waits {
+                proposal.review_note = Some(STARTS.into());
             } else {
                 write = Write::Must;
             }
@@ -778,7 +790,10 @@ impl Run {
             let reviewer = backup(settings, author, &[AgentRole::Reviewer, AgentRole::Debugger, AgentRole::Architect]);
             let approved;
             (proposal, approved) = self.review(place, proposal, reviewer, settings, log)?;
-            write = if approved { Write::May } else { Write::Never };
+            write = if approved && !waits { Write::May } else { Write::Never };
+            if approved && waits {
+                proposal.review_note = Some(STARTS.into());
+            }
         }
         // The file and the room change together, so a stop never leaves a file changed that the room doesn't know about.
         let (room, settled) = self.try_change(|room| self.put_settled(room, place, proposal, write))?;
@@ -857,7 +872,7 @@ impl Run {
         // The setting as it is now, so turning it down takes effect during a run.
         let latest = self.room()?;
         let automatic = decided(latest.command_rules.as_ref(), command).unwrap_or_else(|| match &latest.workstream {
-            Some(stream) => runs_without_asking(Some(&stream.autonomy), command),
+            Some(stream) => runs_without_asking(Some(&stream.autonomy), command) && (stream.autonomy == Autonomy::Full || !names_private(command)),
             None => latest.auto_commands == Some(true),
         });
         let mut approved = automatic;

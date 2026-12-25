@@ -46,9 +46,9 @@ pattern!(
 /// Programs that delete, overwrite, publish, install for the whole computer, or hide what they really do.
 #[rustfmt::skip]
 const RISKY_PROGRAMS: &[&str] = &[
-    "rm", "rmdir", "rd", "del", "erase", "unlink", "shred", "trash", "truncate", "remove-item", "ri", "clear-content", "rimraf",
+    "foreach-object", "foreach", "rm", "rmdir", "rd", "del", "erase", "unlink", "shred", "trash", "truncate", "remove-item", "ri", "clear-content", "rimraf",
     "mv", "move", "move-item", "ren", "rename", "cp", "copy", "copy-item", "xcopy", "robocopy", "tee", "dd", "ln", "mklink", "set-content", "out-file",
-    "format", "diskpart", "mkfs", "fdisk", "mount", "umount", "shutdown", "reboot", "logoff", "reg", "regedit", "sc", "net", "netsh", "schtasks", "wmic", "bcdedit",
+    "format", "format-volume", "initialize-disk", "resize-partition", "diskpart", "mkfs", "fdisk", "mount", "umount", "shutdown", "reboot", "logoff", "reg", "regedit", "sc", "net", "netsh", "schtasks", "wmic", "bcdedit",
     "taskkill", "kill", "pkill", "killall", "stop-process", "chmod", "chown", "icacls", "takeown", "attrib", "sudo", "su", "doas", "runas", "setx", "crontab", "at", "systemctl", "service", "launchctl",
     "curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm", "ssh", "scp", "sftp", "rsync", "ftp", "nc", "ncat", "telnet", "certutil", "bitsadmin",
     "winget", "choco", "scoop", "brew", "apt", "apt-get", "yum", "dnf", "pacman", "snap", "msiexec",
@@ -70,7 +70,6 @@ const SAFE_GIT: &[&str] = &["status", "diff", "log", "show", "add", "blame", "gr
 pattern!(RISKY_SCRIPT, r"(^|[:_-])(publish|unpublish|push|upload|config|deploy|release|ship|migrate|migration|seed|reset|drop|clean|purge|flush|wipe|rollback|destroy|delete|remove|login|logout|adduser|owner|token|deprecate|link|version)($|[:_-])");
 pattern!(SCRIPT_ENDING, r"(?i)\.(exe|cmd|bat|ps1|sh)$");
 pattern!(NOT_NAME, r"[^0-9A-Za-z_-]+");
-pattern!(OPTION_VALUE, r"^-{1,2}[0-9A-Za-z_-]+=");
 pattern!(PARENT_FOLDER, r"(^|[\\/])\.\.([\\/]|$)");
 // Besides C: there are PowerShell's own drives, such as HKCU: for the registry and Env: for secrets.
 pattern!(DRIVE, r"(?i)^([a-z]|hk[a-z]+|env|cert|wsman|alias|function|variable|temp|file):");
@@ -86,12 +85,17 @@ pattern!(RUNNER_OPTION, r"^(-c|--call|--shell-mode)");
 pattern!(RUNNER_DELETES, r"(?i)(^|[-/@])(del|rm|rimraf|trash|delete|remove)([-@]|$)");
 pattern!(HARMLESS_SCRIPT, r"^(npm|pnpm|yarn|bun) run (start|format)$");
 pattern!(LANGUAGE, r"^(python|ruby|perl|php|node)[0-9.]*$|^py$");
-pattern!(GIT_OPTION, r"^(-c|-C|--exec-path|--git-dir|--work-tree|--output|--ext-diff)");
-pattern!(INSTALLER, r"^(pip[0-9.]*|gem|cargo|go)$");
+pattern!(GIT_OPTION, r"^(-c|-C|-O|--open-files-in-pager|--exec-path|--git-dir|--work-tree|--output|--ext-diff)");
+pattern!(INSTALLER, r"^(pip[0-9.]*|pipx|gem|cargo|go)$");
 pattern!(PIP, r"^pip");
 pattern!(INSTALL, r"^(un)?install$");
-pattern!(FIND_ACTION, r"^(-delete|-exec|-execdir|-ok|-fprint.*|-x|-X)$");
-pattern!(FOR_EVERYONE, r"^(-g|--global|--system|--location(=global)?)$");
+pattern!(FIND_ACTION, r"^(-delete|-exec|-execdir|-ok|-okdir|-fprint.*|-fls|-x|-X)$");
+// Short options can stand together, and the program can follow without a space: fd x -Xrm.
+pattern!(FD_ACTION, r"^(-[0-9A-Za-z]*[xX].*|--exec.*)$");
+// Searching tools that hand each file to a program of your choice.
+pattern!(SEARCH_STARTS, r"^--(pre|hostname-bin|pager)(=|$)");
+pattern!(FOR_EVERYONE, r"^(-g|--global(=.*)?|--system|--location(=global)?)$");
+pattern!(NPM_GLOBAL, r"^-[A-Za-z]*g[A-Za-z]*$");
 pattern!(RUNS_TYPESCRIPT, r"^(tsx|ts-node|vite-node|jiti)$");
 pattern!(PATH_LIKE, r"[\\/.]");
 
@@ -153,15 +157,17 @@ fn launched<'a>(program: &str, rest: &'a [String]) -> &'a [String] {
     }
 }
 
-/// Paths that leave the project folder, or could once a variable is filled in.
+/// Paths that leave the project folder, or could once a variable is filled in. A path can follow an option in the same
+/// word: --out=C:\x, -Path:C:\x or -CC:/x. PowerShell also takes several with commas between them.
 fn reaches_outside(token: &str) -> bool {
-    let value = OPTION_VALUE.replace(token, "");
-    PARENT_FOLDER.is_match(&value)
-        || DRIVE.is_match(&value)
-        || value.starts_with('~')
-        || value.contains("::")
-        || value.starts_with('\\')
-        || (value.starts_with('/') && value != "/dev/null")
+    let leaves = |path: &str| PARENT_FOLDER.is_match(path) || DRIVE.is_match(path) || path.starts_with(['~', '\\']) || (path.starts_with('/') && path != "/dev/null");
+    token.contains("::")
+        || token.split([',', '=']).any(|part| {
+            let named = part.strip_prefix('-').and_then(|option| option.split_once(':')).map_or("", |(_, path)| path);
+            // The path after a one-letter option.
+            let joined = part.strip_prefix('-').and_then(|option| option.get(1..)).filter(|_| !part.starts_with("--")).unwrap_or_default();
+            [part, named, joined].into_iter().any(leaves)
+        })
 }
 
 fn is_routine(command: &str) -> bool {
@@ -225,10 +231,19 @@ fn risky_part(part: &str) -> bool {
     if installer && rest.iter().any(|t| INSTALL.is_match(t)) {
         return true;
     }
-    if program == "find" || program == "fd" {
+    if program == "fd" || program == "fdfind" {
+        return rest.iter().any(|t| FD_ACTION.is_match(t));
+    }
+    if program == "find" {
         return rest.iter().any(|t| FIND_ACTION.is_match(t));
     }
-    if ["npm", "pnpm", "yarn", "bun"].contains(&program.as_str()) && rest.iter().any(|t| t == "global") {
+    if SEARCH_PROGRAMS.contains(&program.as_str()) && rest.iter().any(|t| SEARCH_STARTS.is_match(t)) {
+        return true;
+    }
+    if program == "uv" && rest.iter().any(|t| t == "tool") {
+        return true;
+    }
+    if ["npm", "pnpm", "yarn", "bun"].contains(&program.as_str()) && rest.iter().any(|t| t == "global" || NPM_GLOBAL.is_match(t)) {
         return true;
     }
     rest.iter().any(|t| FOR_EVERYONE.is_match(t) || RISKY_TEST_OPTION.is_match(t) || (RISKY_SCRIPT.is_match(t) && !PATH_LIKE.is_match(t)))
@@ -239,15 +254,51 @@ fn risky_part(part: &str) -> bool {
 fn starts_with_rule(command: &str, rule: &str) -> bool {
     let (command, rule) = (command.trim().to_lowercase(), rule.trim().to_lowercase());
     let Some(rest) = command.strip_prefix(&rule).filter(|_| !rule.is_empty()) else { return false };
-    rest.is_empty() || (rest.starts_with(char::is_whitespace) && !rest.contains(['&', '|', ';', '<', '>', '`', '\n', '\r', '^']) && !rest.contains("$(") && !rest.contains('%'))
+    // PowerShell runs what stands in brackets first.
+    rest.is_empty() || (rest.starts_with(char::is_whitespace) && !rest.contains(['&', '|', ';', '<', '>', '`', '\n', '\r', '^', '%', '(', ')', '{', '}']))
+}
+
+/// The words of a command without the quotes, escapes, endings and extra spaces that change nothing about what it runs.
+fn plain_words(command: &str) -> Vec<String> {
+    pattern!(QUOTING, r#"["'`^\\\x{2018}-\x{201f}]"#);
+    pattern!(PROGRAM_ENDING, r"\.(exe|cmd|bat)$");
+    let text = QUOTING.replace_all(&command.to_lowercase(), "").into_owned();
+    text.split_whitespace().map(|word| PROGRAM_ENDING.replace(word, "").into_owned()).collect()
+}
+
+/// Whether a command that the user wants to see stands anywhere in this one. Options may come between its words, as in
+/// git -C . push.
+fn has_rule(command: &str, rule: &str) -> bool {
+    let (words, rule) = (plain_words(command), plain_words(rule));
+    if rule.is_empty() {
+        return false;
+    }
+    let follows = |from: usize| {
+        let (mut at, mut option) = (from, false);
+        for wanted in &rule[1..] {
+            loop {
+                at += 1;
+                let Some(word) = words.get(at) else { return false };
+                if word.starts_with(wanted.as_str()) {
+                    break;
+                }
+                // An option, or its value.
+                if !word.starts_with('-') && !option {
+                    return false;
+                }
+                option = word.starts_with('-');
+            }
+        }
+        true
+    };
+    words.join(" ").contains(&rule.join(" ")) || (0..words.len()).any(|at| words[at].ends_with(rule[0].as_str()) && follows(at))
 }
 
 /// The user's own decisions come first: a command they want to see is always asked about, and one they allowed runs.
 pub fn decided(rules: Option<&CommandRules>, command: &str) -> Option<bool> {
     let rules = rules?;
     // Asking is the safe side, so there the command may stand anywhere in the line.
-    let asks = |rule: &String| { let rule = rule.trim().to_lowercase(); !rule.is_empty() && command.to_lowercase().contains(&rule) };
-    if rules.ask.iter().any(asks) {
+    if rules.ask.iter().any(|rule| has_rule(command, rule)) {
         return Some(false);
     }
     rules.run.iter().any(|rule| starts_with_rule(command, rule)).then_some(true)
@@ -263,5 +314,42 @@ pub fn runs_without_asking(level: Option<&Autonomy>, command: &str) -> bool {
         Some(Autonomy::High) => is_routine(text) || !looks_risky(text),
         // A level from a newer version asks, like the lowest one.
         Some(Autonomy::Low | Autonomy::Other(_)) | None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(level: Autonomy, command: &str) -> bool {
+        runs_without_asking(Some(&level), command)
+    }
+
+    #[test]
+    fn sees_a_path_outside_the_project_wherever_it_stands() {
+        for command in [
+            r"Get-Content -Path:C:\Users\a\.ssh\id_rsa", r"Get-Content a.txt,C:\Users\a\key", r"New-Item -Path:C:\Users\a\x.cmd -Value 1", "tar -xf a.tar -CC:/Users/a", "make -C../x",
+            r"dotnet build -p:OutputPath=C:\Users\a\out", r"dotnet build -o:C:\out", "gcc -I/usr/include a.c", "cat --file=../x", "cat a,../b",
+        ] {
+            assert!(!at(Autonomy::High, command), "{command}");
+        }
+        assert!(!at(Autonomy::Medium, r"dotnet build -p:OutputPath=C:\Users\a\out") && !at(Autonomy::Medium, r"dotnet build -o:..\out"));
+        for command in ["dotnet build -p:Configuration=Release -o:out", "New-Item src/x", "node a.js --out=a,b", r#"rg "\bword" src"#, "tar -xf a.tar -Cout", "head -n10 a.txt"] {
+            assert!(at(Autonomy::High, command), "{command}");
+        }
+        assert!(at(Autonomy::Medium, "dotnet build -p:Configuration=Release"));
+    }
+
+    #[test]
+    fn sees_other_ways_to_delete_start_or_install() {
+        for command in [
+            "Get-ChildItem -Recurse -File | ForEach-Object Delete", "Get-Process | foreach Kill", "Format-Volume -DriveLetter D", "git grep -Orm TODO", "git grep --open-files-in-pager=rm x", "rg --pre=rm x", "rg --pre rm x",
+            "fd x -Xrm", "fd x -Hx rm", "fd x --exec rm", "npm i -gf x", "npm install --global=true x", "uv tool install x", "pipx install x",
+        ] {
+            assert!(!at(Autonomy::High, command), "{command}");
+        }
+        for command in ["fd -e rs", "git grep TODO", "rg --pretty x", "npm run test -- --grep x", "Get-ChildItem | Format-Table", "find src -name a.rs", "npm install left-pad"] {
+            assert!(at(Autonomy::High, command), "{command}");
+        }
     }
 }

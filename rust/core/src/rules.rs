@@ -162,7 +162,14 @@ mod tests {
         let rules = CommandRules { run: vec!["npm run bench".into(), "git push origin dev".into()], ask: vec!["git push".into(), " ".into()], ..Default::default() };
         let decide = |command: &str| decided(Some(&rules), command);
         assert_eq!(decide("npm run bench -- --quick"), Some(true));
-        for command in ["npm run benchmark", "npm run bench && del x", "npm run bench > a.txt", "npm run bench; rm x", "npm run bench $(x)", "npm run bench %x%", "npm run bench\nrm x"] {
+        for command in ["npm run benchmark", "npm run bench && del x", "npm run bench > a.txt", "npm run bench; rm x", "npm run bench $(x)", "npm run bench %x%", "npm run bench\nrm x", "npm run bench (rm x)", "npm run bench { rm x }"] {
+            assert_eq!(decide(command), None, "{command}");
+        }
+        // The same command written another way is still one the user wants to see.
+        for command in ["git  push", "git \"push\" origin", "GIT.exe push", "git -C . push", "git --no-pager -c a=b push x", "x && gi`t pu^sh", "/usr/bin/git push"] {
+            assert_eq!(decide(command), Some(false), "{command}");
+        }
+        for command in ["git commit -m push", "git log --grep push", "git pull"] {
             assert_eq!(decide(command), None, "{command}");
         }
         // Asking wins, wherever the command stands.
