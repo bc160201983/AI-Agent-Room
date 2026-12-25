@@ -174,7 +174,7 @@ impl RoomWindow {
                 }))
         });
         div()
-            .w(px(crate::fit::BAR))
+            .w(px(self.fits.side))
             .h_full()
             .flex_none()
             .flex()

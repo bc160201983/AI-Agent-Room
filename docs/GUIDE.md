@@ -158,9 +158,13 @@ When a new version is out, the bell shows **AI Agent Room … is available**. Ch
 
 The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions shortly after it starts and every 6 hours. Turn this off under **Manage agents → Account → Check every 6 hours**. A green dot on **Manage agents**, a mark on the agent in the sidebar and an alert show when an update is ready. Nothing is installed or updated until you choose **Update…** and confirm the exact command shown. The command matches how the CLI was installed: npm, Bun, Homebrew, or the CLI's own `update` command for Claude Code's native install, Codex and Antigravity. If an agent is using the CLI, the update waits for it to finish, and new work waits for the update. The output stays visible, and a failure explains likely causes such as a file still in use.
 
-## Small windows
+## Sidebar and panel widths
 
-The native Rust app fits windows down to 600 by 440. When a room would get too narrow, the sidebar goes first, and then the panel takes the room's place until you close it. The button at the top left, or **Ctrl+B**, opens the sidebar over the room. Choose a room, click beside it or press **Escape** to close it again. A long message scrolls inside its box.
+In the native Rust app, drag the edge of the sidebar or of the panel on the right to make it wider or narrower. Double-click the edge for its usual width. The board has a width of its own. The app remembers all of them. The conversation always keeps enough space to read, so a wide panel gets narrower when the window does.
+
+### Small windows
+
+The app fits windows down to 600 by 440. When a room would get too narrow, the sidebar goes first, and then the panel takes the room's place until you close it. The button at the top left, or **Ctrl+B**, opens the sidebar over the room. Choose a room, click beside it or press **Escape** to close it again. A long message scrolls inside its box.
 
 ## GitHub
 

@@ -14,6 +14,7 @@ Each section below is also the notes for that version's GitHub release.
 
 - **Your GitHub projects in the app**, on the PC (Rust app) and the phone. A page for each project has its issues, pull requests and releases. Read, search, answer, label and close issues, look through a pull request and merge it, and publish releases with notes and files. An agent can sort the open issues, or write a reply or release notes for you to check first. **Give it to agents** turns an issue into a workstream on its own branch, and the room's **GitHub** panel makes the pull request that closes it. Nothing is posted, merged or published until you choose it. It uses GitHub's own program, `gh`, so the app never sees your password.
 - **Connect any room to GitHub** in the Rust app: choose **Connect to GitHub** beside the folder at the top of a room, or under **Workspace** in the sidebar. Before, GitHub only showed up in rooms whose folder was a copy of a project.
+- **Drag the sidebar and the panel wider or narrower** in the Rust app. Double-click the edge for the usual width. The app remembers what you chose.
 - **The Rust app fits small windows**, down to 600 by 440. The sidebar and the panel make way for the room, forms and settings go into one column, and nothing overlaps or runs out of the window.
 - **The app in Rust keeps running when you close its window** (Windows): agents go on and your phone stays connected. An icon near the clock opens the window again or quits the app. You can turn this off in **Settings → General → Background**.
 

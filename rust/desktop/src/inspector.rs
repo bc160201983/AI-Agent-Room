@@ -36,7 +36,7 @@ fn item() -> Div {
 }
 
 impl RoomWindow {
-    pub fn render_panel(&mut self, panel: Panel, room: &Room, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub fn render_panel(&mut self, panel: Panel, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.follow_fields(room, window, cx);
         let pending = room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending).count();
         let stream = room.board().is_some();
@@ -97,7 +97,7 @@ impl RoomWindow {
             .flex()
             .flex_col()
             .h_full()
-            .map(|this| if self.fits.alone { this.flex_1().min_w_0() } else { this.flex_none().w(px(width)).border_l_1().border_color(c(LINE)) })
+            .map(|this| if self.fits.alone { this.flex_1().min_w_0() } else { this.flex_none().w(px(self.fits.panel)).border_l_1().border_color(c(LINE)) })
             .child(bar)
             .child(div().flex_1().min_h_0().map(|this| match panel {
                 // The terminal's output scrolls by itself.

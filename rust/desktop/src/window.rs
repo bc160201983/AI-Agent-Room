@@ -6,7 +6,7 @@ use crate::composer::{Draft, Writing};
 use crate::console::Fields;
 use crate::editor::OpenFile;
 use crate::find::Find;
-use crate::fit::Fits;
+use crate::fit::{Edge, Fits, Widths};
 use crate::github::{Follow, GitHub, Sure};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, logo};
@@ -105,6 +105,9 @@ pub struct RoomWindow {
     /// The side bar is open over the room, in a window too narrow for both.
     pub drawer: bool,
     pub fits: Fits,
+    pub widths: Widths,
+    /// The edge that is being dragged.
+    pub moving: Option<Edge>,
     pub panel: Option<Panel>,
     /// Where the side chat is scrolled to, and what it showed last.
     pub side_list: ScrollHandle,
@@ -206,6 +209,8 @@ impl RoomWindow {
             sidebar: true,
             drawer: false,
             fits: Fits::default(),
+            widths: Widths::default(),
+            moving: None,
             panel: None,
             side_list: ScrollHandle::new(),
             side_seen: None,
@@ -308,6 +313,7 @@ impl RoomWindow {
         // Work from before ended when the app closed, so its waiting messages wait until the user goes on.
         self.live = Live { paused: opened.queues.keys().cloned().collect(), queues: opened.queues, ..Default::default() };
         (self.engine, self.claim, self.rooms) = (Some(opened.engine), Some(opened.claim), opened.rooms);
+        self.read_widths();
         (self.settings, self.costs, self.notice) = (opened.settings.into(), opened.costs.into(), opened.notice);
         self.damaged = opened.damaged;
         self.show(0, window, cx);
@@ -846,6 +852,10 @@ impl Render for RoomWindow {
             return shell.child(self.startup(cx));
         }
         let shell = shell
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Edge>, _, cx| {
+                let edge = *event.drag(cx);
+                this.drag_edge(edge, event.event.position.x, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_bar(cx)))
             .on_action(cx.listener(|this, _: &NewRoom, window, cx| if this.free() { this.new_room(window, cx) }))
             .on_action(cx.listener(|this, room: &OpenRoom, window, cx| if this.free() && let Some(at) = this.order().get(room.0) { this.show(*at, window, cx) }))
@@ -862,18 +872,21 @@ impl Render for RoomWindow {
             .on_action(cx.listener(|this, _: &ClosePicture, window, cx| this.escape(window, cx)));
         let room = self.room();
         let away = !self.room_shows();
-        let panel = self.fit(window);
+        self.fit(window);
         let main = if self.fits.alone { None } else { Some(if self.github.open.is_some() { self.render_github(window, cx) } else if away { self.render_remote(window, cx) } else { self.render_room(&room, window, cx) }) };
         shell
             .when(self.fits.bar, |this| this.child(self.render_sidebar(&room, cx)))
             .children(main)
-            .when_some(self.panel.filter(|_| !away), |this, open| this.child(self.render_panel(open, &room, panel, window, cx)))
+            .when_some(self.panel.filter(|_| !away), |this, open| this.child(self.render_panel(open, &room, window, cx)))
+            .when(self.fits.bar, |this| this.child(self.edge(Edge::Bar, cx)))
+            .when(self.fits.panel > 0.0 && !self.fits.alone, |this| this.child(self.edge(Edge::Panel, cx)))
             .when(self.drawer, |this| {
                 this.child(div().id("drawer-cover").absolute().inset_0().occlude().bg(rgba(0x08080a99)).on_click(cx.listener(|this, _, window, cx| {
                     this.hide_bar(cx);
                     this.focus_prompt(window, cx);
                 })))
                 .child(div().absolute().top_0().left_0().bottom_0().occlude().shadow_lg().child(self.render_sidebar(&room, cx)))
+                .child(self.edge(Edge::Bar, cx))
             })
             .when(self.setup.is_some(), |this| this.child(self.render_setup(window, cx)))
             .when(self.prefs.is_some(), |this| this.child(self.render_settings(window, cx)))
