@@ -164,6 +164,35 @@ fn agy_is_asked_once_more_in_the_same_conversation() {
 }
 
 #[test]
+fn a_long_message_reaches_agy_in_parts() {
+    let result = |response: &str, status: &str| json!({ "out": format!("{}\n", json!({ "event": "result", "result": { "status": status, "response": response, "usage": { "input_tokens": 5, "output_tokens": 1 } } })) });
+    let step = |text: &str| json!({ "out": format!("{}\n", json!({ "event": "step_update", "step_update": { "step_index": 0, "step_type": "agent_response", "text_delta": text } })) });
+    // Letters of several bytes, so a cut could fall inside one.
+    let long: String = (0..9_000).map(|n| format!("Zeile {n} mit Größe und Maß für später\n")).collect();
+    let (stage, mut request) = stage("agy", json!([{ "line": 1 }, step("OK"), result("OK", "SUCCESS"), { "line": 1 }, result("", "SUCCESS"), { "line": 1 }, step("All of it"), result("All of it", "SUCCESS"), { "all": 1 }]));
+    let (watch, told) = recorder(ProviderId::Gemini, "progress work");
+    (request.watch, request.messages) = (watch, vec![Turn::user(long.clone())]);
+    let reply = Agents::new().complete(&request).unwrap();
+    assert_eq!(reply.text, "All of it");
+    // The confirmations are not shown as an answer.
+    let told = format!("{:?}", told.lock().unwrap());
+    assert!(told.contains("All of it") && !told.contains("OK"), "{told}");
+    let seen = stage.seen()["input"].as_str().unwrap().to_owned();
+    let parts: Vec<String> = seen.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["message"]["content"].as_str().unwrap().to_owned()).collect();
+    assert!(parts.len() == 3 && parts.iter().all(|part| part.len() < 155_000), "{:?}", parts.iter().map(String::len).collect::<Vec<_>>());
+    assert!(parts[0].starts_with("[This message is long, so it comes in 3 parts. This is part 1.") && parts[2].starts_with("[This is part 3 of 3, the last one."));
+    // Every line arrives once and in order.
+    let lines = |text: &str| text.lines().filter(|line| line.contains("Zeile ")).map(|line| line.trim_start_matches("[USER]").trim().to_owned()).collect::<Vec<_>>();
+    assert_eq!(parts.iter().flat_map(|part| lines(part)).collect::<Vec<_>>(), lines(&long));
+
+    // A problem with a part ends it, and the rest isn't sent.
+    let (stage, failing) = self::stage("agy", json!([{ "line": 1 }, result("", "ERROR"), { "all": 1 }]));
+    let error = Agents::new().complete(&Request { messages: request.messages, ..failing }).unwrap_err();
+    assert_eq!(error.message, "Gemini could not complete the response.");
+    assert_eq!(stage.seen()["input"].as_str().unwrap().lines().count(), 1);
+}
+
+#[test]
 fn programs_that_cannot_start_say_so() {
     let (_stage, request) = stage("claude", json!([]));
     let run = |request: Request| Agents::new().complete(&request).unwrap_err();

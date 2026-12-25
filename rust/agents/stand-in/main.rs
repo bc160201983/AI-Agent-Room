@@ -28,8 +28,17 @@ fn talk(program: &str, args: &[String], folder: &Path) {
     }
     let mut input = String::new();
     if program == "agy" {
-        std::io::stdin().lock().read_line(&mut input).unwrap();
-        input = serde_json::from_str::<Value>(&input).unwrap()["message"]["content"].as_str().unwrap().into();
+        // A longer message would not arrive whole. The parts of one are confirmed until the last is there.
+        for line in std::io::stdin().lock().lines() {
+            let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let part = line["message"]["content"].as_str().unwrap();
+            assert!(part.len() < 160_000, "{}", part.len());
+            input += part;
+            if !part.contains("Reply only with OK until") {
+                break;
+            }
+            say(json!({ "event": "result", "result": { "status": "SUCCESS", "response": "OK", "usage": { "input_tokens": 1, "cache_read_tokens": 0, "output_tokens": 1, "total_tokens": 2 } } }));
+        }
     } else {
         std::io::stdin().lock().read_to_string(&mut input).unwrap();
     }

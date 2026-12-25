@@ -201,6 +201,8 @@ pub struct CliEvents {
     agy_finished: Vec<String>,
     blocked_read: bool,
     following_up: bool,
+    /// How many parts of a long message Antigravity doesn't have yet. It only confirms the ones before the last.
+    parts_left: usize,
 }
 
 impl CliEvents {
@@ -234,6 +236,7 @@ impl CliEvents {
             agy_finished: Vec::new(),
             blocked_read: false,
             following_up: false,
+            parts_left: 0,
         }
     }
 
@@ -267,6 +270,30 @@ impl CliEvents {
         self.blocked_read
     }
 
+    /// This many more parts of the message follow.
+    pub(crate) fn in_parts(&mut self, more: usize) {
+        self.parts_left = more;
+    }
+
+    /// True when Antigravity has confirmed a part and waits for the next one. The confirmation is no answer.
+    pub(crate) fn next_part(&mut self) -> bool {
+        if !self.completed || self.parts_left == 0 || !self.error.is_empty() || self.cancel.is_set() {
+            return false;
+        }
+        self.interrupt_pending();
+        self.parts_left -= 1;
+        self.next_turn();
+        true
+    }
+
+    fn next_turn(&mut self) {
+        self.completed = false;
+        self.error.clear();
+        self.text.clear();
+        self.asked.clear();
+        self.agy_step = None;
+    }
+
     /// Antigravity gives one result per prompt, with cumulative usage. Keep the original conversation, finished actions
     /// and counters for one final turn. True when that turn is needed.
     pub fn begin_answer_follow_up(&mut self) -> bool {
@@ -279,11 +306,7 @@ impl CliEvents {
         }
         self.interrupt_pending();
         self.following_up = true;
-        self.completed = false;
-        self.error.clear();
-        self.text.clear();
-        self.asked.clear();
-        self.agy_step = None;
+        self.next_turn();
         let target = if self.blocked_read { "available evidence after a blocked read" } else { "available project evidence" };
         self.start("agy-summary", WorkKind::Review, target);
         true
@@ -328,6 +351,9 @@ impl CliEvents {
     }
 
     fn preview(&mut self) {
+        if self.parts_left > 0 {
+            return;
+        }
         self.watch.tell(Event::Writing);
         let visible = self.text.split(TOOL_START).next().unwrap_or("").trim_end();
         if !visible.is_empty() && self.watch.progress {
@@ -696,7 +722,7 @@ impl CliEvents {
         let status = field(&data["status"]).to_uppercase();
         if truthy(&data["error"]) || (truthy(&data["status"]) && status != "SUCCESS") {
             self.fail(first(&[&data["error"], &data["error"]["message"]]), "Gemini could not complete the response.");
-        } else if self.text.trim().is_empty() && (self.asked.is_empty() || self.following_up) {
+        } else if self.parts_left == 0 && self.text.trim().is_empty() && (self.asked.is_empty() || self.following_up) {
             let denied = data["denied_actions"].as_array().is_some_and(|items| items.iter().any(|item| DENIED_READ.is_match(field(&item["action"]))));
             self.blocked_read |= status == "SUCCESS" && denied;
             self.error = match (self.blocked_read, self.following_up) {

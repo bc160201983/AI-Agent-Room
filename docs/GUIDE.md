@@ -134,6 +134,8 @@ A reply can be up to about 32,000 tokens, plus room for reasoning, where the mod
 
 When Gemini uses Antigravity (`agy`), a read-only project review uses the CLI’s built-in file readers in one session. File activity appears separately from the answer. If a blocked read leaves the answer empty or a native review asks to start another room tool, the app asks Gemini once to finish from the evidence it already has. The follow-up uses the same [Antigravity session](https://antigravity.google/docs/cli/headless/#stream-prompts-from-stdin) and may use additional account quota. File permissions stay unchanged. If the response is still empty, check **Activity** for failed reads, then use **Retry Gemini** after the run ends. To supply new evidence, attach it to a new message. After the retry, choose **Synthesize with Judge** for a new comparison. Older Council turns containing raw event logs are repaired when the room loads.
 
+In the Rust app, a message to Antigravity of more than about 150,000 characters goes in parts, in the same conversation. Gemini only confirms the parts before the last one, and the room doesn’t show that.
+
 ## Managing agents
 
 **Settings → Manage agents** lists every agent. Choose one to see four tabs. Everything shown comes from the agent itself. When an agent can't report something, the tab says so instead of showing a guess.

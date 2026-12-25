@@ -173,6 +173,22 @@ fn a_limit_or_a_stop_leaves_the_conversation_as_it_was() {
 }
 
 #[test]
+fn agy_goes_on_after_a_message_in_parts() {
+    let mut work = Work::new(ProviderId::Gemini, "agy");
+    work.carry().most = 1_000_000;
+    work.request.messages = vec![Turn::user(format!("First word\n{}", "What a file says.\n".repeat(20_000)))];
+    work.step("Second word");
+    let first = work.program.last();
+    assert!(first.text.contains("This is part 2.") && first.text.contains("This is part 3 of 3"), "{}", first.text.len());
+    assert_eq!(first.text.matches("What a file says.").count(), 20_000);
+    let size = 3000 + first.text.len() as u64 / 4 + 6;
+    let reply = work.step("");
+    let second = work.program.last();
+    assert!(second.again && second.id == first.id && !second.text.contains("What a file says.") && !second.text.contains("part 1"));
+    assert_eq!(counts(&reply), [size + second.text.len() as u64 / 4, size, 6]);
+}
+
+#[test]
 fn steps_before_a_stop_are_counted_once() {
     // Once in a new conversation, and once in one that went on.
     for earlier in [0, 1] {

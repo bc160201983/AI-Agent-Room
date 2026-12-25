@@ -251,8 +251,10 @@ fn explain_tools(tools: &[Tool]) -> String {
 }
 
 /// In a real run, Claude Code 2.1.356 offered the Task tools and left out TodoWrite, which older versions use instead.
-const CLAUDE_READS: &str = "Read,Grep,Glob";
-const CLAUDE_READS_AND_PLANS: &str = "Read,Grep,Glob,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet";
+/// With ToolSearch, Claude Code tells the agent only the names of the tools of connected apps. Without it, a new conversation
+/// began with all of their descriptions, which were 190,000 tokens in one real room.
+const CLAUDE_READS: &str = "Read,Grep,Glob,ToolSearch";
+const CLAUDE_READS_AND_PLANS: &str = "Read,Grep,Glob,ToolSearch,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet";
 
 /// The conversation of its own that an agent's program works in.
 #[derive(Clone, Copy)]
@@ -372,6 +374,44 @@ fn arguments(request: &Request, said: &Request, program: &Path, session: Session
 
 fn agy_prompt(content: &str) -> Vec<u8> {
     format!("{}\n", json!({ "event": "user", "message": { "content": content } })).into_bytes()
+}
+
+/// The most bytes in one message to Antigravity. On 25 December 2026 messages of 160,000 characters arrived whole. One of
+/// 315,000 counted far fewer tokens than it had, and the program (version 1.6) has a limit for the tokens of a prompt.
+const AGY_MESSAGE: usize = 150_000;
+
+/// A long message goes in parts, one after the other in the same conversation, so nothing is left out.
+fn agy_prompts(content: &str) -> Vec<Vec<u8>> {
+    let parts = split(content, AGY_MESSAGE);
+    let count = parts.len();
+    if count == 1 {
+        return vec![agy_prompt(content)];
+    }
+    parts.iter().enumerate().map(|(at, part)| {
+        let number = at + 1;
+        agy_prompt(&if number < count {
+            format!("[This message is long, so it comes in {count} parts. This is part {number}. Don't work on it yet and use no tools. Reply only with OK until you have the last part.]\n\n{part}\n\n[Part {number} of {count} ends here. Reply only with OK. The next part follows.]")
+        } else {
+            format!("[This is part {number} of {count}, the last one. The message is complete now, so work on all of it.]\n\n{part}")
+        })
+    }).collect()
+}
+
+/// Parts of about the same length, which end at the end of a line where there is one.
+fn split(text: &str, most: usize) -> Vec<&str> {
+    let count = text.len().div_ceil(most).max(1);
+    let mut parts = Vec::with_capacity(count);
+    let mut rest = 0;
+    for number in 1..count {
+        let end = text.floor_char_boundary(text.len() / count * number);
+        let near = text.floor_char_boundary(end.saturating_sub(most / 50)).max(rest);
+        let last = &text[near..end];
+        let cut = last.rfind("\n\n").map(|at| at + 2).or(last.rfind('\n').map(|at| at + 1)).map_or(end, |at| near + at);
+        parts.push(&text[rest..cut]);
+        rest = cut;
+    }
+    parts.push(&text[rest..]);
+    parts
 }
 
 const FINISH_NOW: &str = "Finish the original task now using only the evidence already available in this conversation. \
@@ -511,6 +551,7 @@ fn run_once(request: &Request, times: &Times, meta: &ProviderMeta, program: &Pat
     let native_review = agy && request.read_only && request.cwd.as_deref().is_some_and(|c| !c.is_empty())
         && !request.tools.is_empty() && request.tools.iter().all(|tool| is_file_tool(&tool.name));
     let prompt = prompt(request, !native_review, next);
+    let mut more = Vec::new().into_iter();
     let input = if agy {
         let guidance = if native_review {
             "Use your built-in read-only search and file readers within the open project. Inspect relevant sources once. Skip private files, generated output and external paths. Give your final written answer in this turn. Do not request a room tool or return tool-call markup."
@@ -519,7 +560,8 @@ fn run_once(request: &Request, times: &Times, meta: &ProviderMeta, program: &Pat
         } else {
             "Answer directly using the available evidence."
         };
-        agy_prompt(&format!("{prompt}\n\n[{guidance} Attached text is already in the message. Do not run shell commands or request access to other folders. Skip unavailable files and finish with the evidence you have.]"))
+        more = agy_prompts(&format!("{prompt}\n\n[{guidance} Attached text is already in the message. Do not run shell commands or request access to other folders. Skip unavailable files and finish with the evidence you have.]")).into_iter();
+        more.next().unwrap_or_default()
     } else if request.provider == ProviderId::Claude {
         claude_prompt(&parts(request, next))
     } else {
@@ -530,6 +572,7 @@ fn run_once(request: &Request, times: &Times, meta: &ProviderMeta, program: &Pat
     if let Some(known) = known {
         events.carry_on(known.total.clone(), known.tasks.clone());
     }
+    events.in_parts(more.len());
     // An older version may answer in plain text all the same.
     let mut plain = (!agy && !request.watch.work).then(Plain::default);
     // Only Antigravity takes more than one prompt on the same input. The others start when it closes.
@@ -550,7 +593,9 @@ fn run_once(request: &Request, times: &Times, meta: &ProviderMeta, program: &Pat
                 plain.write(piece, &request.watch);
             }
             let mut then = Input::Keep;
-            if open && events.turn_complete() {
+            if open && events.next_part() {
+                then = more.next().map_or(Input::Keep, Input::More);
+            } else if open && events.turn_complete() {
                 open = false;
                 then = if events.begin_answer_follow_up() { Input::Last(agy_prompt(FINISH_NOW)) } else { Input::Close };
             }

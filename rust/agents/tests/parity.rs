@@ -94,13 +94,16 @@ fn expected(row: &Value) -> Value {
     json!({ "reply": reply })
 }
 
-/// The recorded command line, with events asked for where the TypeScript app asks for plain text.
+/// The recorded command line, with events asked for where the TypeScript app asks for plain text, and with ToolSearch.
 fn with_events(args: &Value, ask: &Value) -> Value {
     let mut args: Vec<String> = read(args);
     let quiet = !ask["watch"].as_str().unwrap_or("").contains("work");
     match ask["providerId"].as_str().unwrap() {
         "claude" => {
             args.splice(1..1, ["--input-format".to_owned(), "stream-json".into()]);
+            if let Some(at) = args.iter().position(|a| a == "--tools") {
+                args[at + 1] = args[at + 1].replace("Read,Grep,Glob", "Read,Grep,Glob,ToolSearch");
+            }
             if quiet {
                 assert_eq!(args[3..6], ["--output-format", "text", "--no-session-persistence"]);
                 args[4] = "stream-json".into();
