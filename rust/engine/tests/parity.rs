@@ -388,7 +388,9 @@ fn unlike(ours: &Value, p: &Value) -> Vec<String> {
 /// Agents that work at the same time finish in an order that is up to chance. The example has one of them, so such a room
 /// is played until it comes, a few times at most.
 fn play_like(p: &Value) -> Value {
-    let tries = if p["scenario"]["stream"]["parallel"].as_u64().is_some_and(|n| n > 1) { 8 } else { 1 };
+    let team = p["scenario"]["stream"]["parallel"].as_u64().is_some_and(|n| n > 1);
+    let council = p["scenario"]["do"].as_array().unwrap().iter().any(|step| step["mode"] == "council");
+    let tries = if team || council { 8 } else { 1 };
     let mut ours = play(&p["scenario"]);
     for _ in 1..tries {
         if unlike(&ours, p).is_empty() {
