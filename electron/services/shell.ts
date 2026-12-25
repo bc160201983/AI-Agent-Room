@@ -36,6 +36,9 @@ function powershell7() {
 const setup = 'try { [Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
   "if ((Get-ExecutionPolicy) -eq 'Restricted') { Set-ExecutionPolicy RemoteSigned -Scope Process -Force } } catch { }\n";
 
+// PowerShell says 1 for every command that failed. This passes on the number that the program itself gave.
+const ending = '\nif (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }';
+
 // Windows PowerShell can't read && and ||. The Command Prompt can, so it runs lines that hold nothing only PowerShell knows.
 export function forCommandPrompt(command: string) {
   const bare = command.replace(/"[^"]*"/g, '""');
@@ -48,7 +51,7 @@ export function shellFor(command: string): Shell {
   const newer = powershell7();
   // The whole line is passed as it is. See runCommand, which doesn't quote it again.
   if (!newer && forCommandPrompt(command)) return { program: cmd, args: text => ['/d', '/s', '/c', '"chcp 65001>nul & ' + text + '"'] };
-  return { program: newer ?? powershell5, args: text => ['-NoProfile', '-NonInteractive', '-Command', setup + text] };
+  return { program: newer ?? powershell5, args: text => ['-NoProfile', '-NonInteractive', '-Command', setup + text + ending] };
 }
 
 export const isCommandPrompt = (shell: Shell) => shell.program === cmd;

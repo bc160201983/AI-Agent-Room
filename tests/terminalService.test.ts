@@ -18,6 +18,12 @@ describe('Commands', () => {
     expect((await run('node -e "process.exit(2)" && node -e "console.log(1)"')).stdout.trim()).toBe('');
   }, 30_000);
 
+  it('end with the number that the program gave', async () => {
+    const ends = async (command: string) => (await run(command)).exitCode;
+    expect(await Promise.all([ends('node -e "process.exit(3)"'), ends('node -e "process.exit(0)"'), ends('node -e "process.exit(4)" # why')])).toEqual([3, 0, 4]);
+    if (windows) expect(await Promise.all([ends('Get-Item nothing-here'), ends('Write-Output ok'), ends('node -e "process.exit(5)"; Write-Output ok')])).toEqual([1, 0, 0]);
+  }, 30_000);
+
   it('keep text in other languages', async () => {
     const text = 'é ✓ اردو';
     expect((await run(windows ? `Write-Output '${text}'` : `echo '${text}'`)).stdout.trim()).toBe(text);

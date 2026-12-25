@@ -28,6 +28,7 @@ Each section below is also the notes for that version's GitHub release.
 - The phone app notices a connection that went dead without closing, and loads the open room again when it is back. Commands and finished work from the time it was offline now give an alert.
 - **A stopped task keeps its work.** When a task in its own copy is stopped, fails or runs out of steps, what the agent made is kept on the task's branch, and its next run goes on from there. It used to be thrown away.
 - Tasks in their own copies also work when the open folder is a part of a larger repository, when packages in a workspace use each other, when the project has a rule for commit messages, and when the agent commits by itself.
+- A command that fails shows the error number the program gave. On Windows, it was often shown as 1.
 - Commands for agents: `&&` works in Windows PowerShell, text in other languages arrives as it was written, a server left running in the background no longer holds up the task, and long builds get 15 minutes instead of 5.
 - When an agent writes a request the app can't read, the agent is told, so it can ask again. Before, the request was lost without a word.
 - **Escape** closes Settings and other windows instead of stopping the agents behind them, and what you type no longer goes to the room behind the window.

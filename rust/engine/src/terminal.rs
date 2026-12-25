@@ -96,6 +96,9 @@ const SETUP: &str = concat!(
     "if ((Get-ExecutionPolicy) -eq 'Restricted') { Set-ExecutionPolicy RemoteSigned -Scope Process -Force } } catch { }\n",
 );
 
+/// PowerShell says 1 for every command that failed. This passes on the number that the program itself gave.
+const ENDING: &str = "\nif (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }";
+
 /// Windows PowerShell can't read && and ||. The Command Prompt can, so it runs lines that hold nothing only PowerShell knows.
 fn for_command_prompt(command: &str) -> bool {
     pattern!(QUOTED, r#""[^"]*""#);
@@ -114,7 +117,7 @@ fn shell(command: &str) -> (PathBuf, Vec<String>) {
         return (system_program("cmd.exe"), with(&["/d", "/s", "/c"], format!("\"chcp 65001>nul & {command}\"")));
     }
     let program = newer.map_or_else(|| system_program(r"WindowsPowerShell\v1.0\powershell.exe"), Path::to_path_buf);
-    (program, with(&["-NoProfile", "-NonInteractive", "-Command"], format!("{SETUP}{command}")))
+    (program, with(&["-NoProfile", "-NonInteractive", "-Command"], format!("{SETUP}{command}{ENDING}")))
 }
 
 /// Agents are told which shell runs their commands, because PowerShell and sh differ.
@@ -500,6 +503,12 @@ mod tests {
         assert_eq!((both.output.split_whitespace().collect::<Vec<_>>(), both.exit_code), (vec!["one", "two"], Some(0)));
         let failed = run("exit 3 && echo two");
         assert_eq!((failed.output.trim(), failed.exit_code), ("", Some(3)));
+        // The number is the program's own, also where PowerShell would only say 1.
+        let ends = |command: &str| run(command).exit_code;
+        assert_eq!((ends(if cfg!(windows) { "cmd /c exit 3" } else { "sh -c 'exit 3'" }), ends("echo ok"), ends("exit 4")), (Some(3), Some(0), Some(4)));
+        if cfg!(windows) {
+            assert_eq!((ends("Get-Item nothing-here"), ends("cmd /c exit 5; Write-Output ok"), ends("cmd /c exit 6 # why")), (Some(1), Some(0), Some(6)));
+        }
         let text = "é ✓ اردو";
         assert_eq!(run(&if cfg!(windows) { format!("Write-Output '{text}'") } else { format!("echo '{text}'") }).output.trim(), text);
 
