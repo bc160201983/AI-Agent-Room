@@ -943,7 +943,7 @@ impl Run {
 
     #[allow(clippy::too_many_arguments, reason = "one question has this many parts")]
     pub(crate) fn consult(&self, room: &Room, from: &ProviderId, to: &ProviderId, question: &str, context: &str, reason: &str, settings: &AppSettings, log: &WorkLog) -> Outcome<ConsultationEvent> {
-        self.status(format!("{} is asking {} for help ({reason})...", short_label(from), short_label(to)));
+        self.status(format!("{} asks {} for help · {reason}", short_label(from), short_label(to)));
         let list = |title: &str, items: &[String]| if items.is_empty() { String::new() } else { format!("{title}\n{}", bullets(items)) };
         let parts = [
             format!("Teammate {} asked for your help.", short_label(from)),
@@ -1000,7 +1000,7 @@ impl Run {
             return self.add_consultation(message, consult);
         }
         self.emit(Event::Escalated { from: lead.clone(), to: None, reason: reason.into() });
-        self.status(format!("War Room Rescue: querying {} in parallel...", teammates.iter().map(|t| short_label(&t.id)).collect::<Vec<_>>().join(" + ")));
+        self.status(format!("War Room · asking {} at the same time", teammates.iter().map(|t| short_label(&t.id)).collect::<Vec<_>>().join(" + ")));
         {
             let mut m = locked(message);
             m.is_auto_escalation = Some(because);

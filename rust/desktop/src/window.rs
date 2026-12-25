@@ -28,6 +28,7 @@ use agent_room_core::model::{AppSettings, CostSummary, PlanSource, ProviderId, R
 use agent_room_agents::CliStatus;
 use agent_room_agents::release::{AppUpdate, AppUpdates};
 use agent_room_agents::updates::{CliUpdate, Updater};
+use agent_room_core::project::ProjectNote;
 use agent_room_core::store::Claim;
 use agent_room_core::work::LiveWork;
 use agent_room_engine::attachments::Unsent;
@@ -43,6 +44,7 @@ use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -158,6 +160,8 @@ pub struct RoomWindow {
     /// The command being asked about, and since when. A click meant for something else must not approve it.
     pub asked: Option<(String, Instant)>,
     pub drafts: HashMap<String, Draft>,
+    /// What is remembered for a project, by its folder.
+    pub notes: RefCell<Option<(String, Rc<Vec<ProjectNote>>)>>,
     pub writing: Writing,
     /// Parts that were opened or closed by hand, by a name that is unique to each.
     flipped: HashSet<String>,
@@ -256,6 +260,7 @@ impl RoomWindow {
             ticking: false,
             asked: None,
             drafts: HashMap::new(),
+            notes: RefCell::default(),
             writing: Writing::new(window, cx),
             flipped: HashSet::new(),
             focused: HashMap::new(),
@@ -713,6 +718,7 @@ impl RoomWindow {
         (self.menu, self.picture) = (None, None);
         self.dialog = Some(dialog);
         self.layers.dialog.focus(window, cx);
+        settle(window);
         cx.notify();
     }
 
@@ -732,7 +738,7 @@ impl RoomWindow {
         let dialog = self.dialog.as_ref()?;
         let card = match dialog {
             Dialog::Palette(palette) => self.render_palette(palette, window, cx),
-            Dialog::Shortcuts => self.render_shortcuts(cx),
+            Dialog::Shortcuts => self.render_shortcuts(window, cx),
             Dialog::Guide => self.render_guide(window, cx),
             Dialog::Archive(archive) => self.render_archive(archive, window, cx),
             Dialog::File(file) => self.render_file(file, window, cx),
@@ -944,6 +950,17 @@ pub fn question(title: impl Into<SharedString>, words: String) -> Div {
         .shadow_lg()
         .child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title.into()))
         .child(div().mt(px(8.)).text_size(px(14.)).line_height(px(21.)).text_color(c(MUTED)).child(words))
+}
+
+/// Looks again at what is under the pointer once something opened over it. Otherwise the tooltip of the button that
+/// opened it shows on top until the mouse moves.
+pub fn settle(window: &Window) {
+    window.on_next_frame(|window, _| {
+        window.on_next_frame(|window, cx| {
+            let (position, modifiers) = (window.mouse_position(), window.modifiers());
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+        });
+    });
 }
 
 /// Something that can be clicked, or reached with Tab and pressed.

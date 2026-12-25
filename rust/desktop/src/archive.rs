@@ -1,6 +1,6 @@
 //! Rooms that were put away, and copies of rooms. Mirrors the archive dialog in `src/App.tsx`.
 
-use crate::format::date_time;
+use crate::format::{date_time, plural};
 use crate::glyphs as glyph;
 use crate::icons::icon;
 use crate::menu::{button, plain, small};
@@ -37,7 +37,7 @@ pub struct Archive {
 }
 
 fn rooms(count: usize) -> String {
-    if count == 1 { "1 room".into() } else { format!("{count} rooms") }
+    plural(count, "room", "rooms")
 }
 
 fn delete_words(name: &str, stream: bool, busy: bool) -> String {

@@ -81,6 +81,7 @@ impl RoomWindow {
         }
         let line = named(row().id(("room", at)), &room.name.clone().into())
             .group("room")
+            .relative()
             .role(Role::Button)
             .aria_label(room.name.clone())
             .tab_index(0).focus_visible(ring)
@@ -94,7 +95,7 @@ impl RoomWindow {
             .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(px(12.5)).text_color(c(MUTED)).child(format!("{done}/{}", tasks.len()))))
             .when(current, |this| {
                 let label = if room.is_workstream() { "Rename workstream" } else { "Rename room" };
-                this.child(small_button("rename", glyph::PENCIL, 13.0, label).my(px(-3.)).opacity(0.0).group_hover("room", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(|this, _, window, cx| {
+                this.child(small_button("rename", glyph::PENCIL, 13.0, label).absolute().right(px(4.)).bg(c(HOVER)).opacity(0.0).group_hover("room", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.rename(window, cx);
                 })))

@@ -326,7 +326,7 @@ impl RoomWindow {
                         .child(div().flex().flex_1().min_w_0().items_baseline().gap(px(9.)).text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(name).child(words(MUTED, kind).font_weight(FontWeight::NORMAL)))
                         .child(button("edit-connection", "Edit connection", false).child("Edit connection").on_click(cx.listener(|this, _, window, cx| this.open_page(Page::Agents, window, cx)))),
                 )
-                .child(div().flex().gap(px(22.)).mt(px(7.)).mb(px(4.)).border_b_1().border_color(c(LINE)).children(tabs))
+                .child(div().flex().flex_wrap().gap_x(px(22.)).mt(px(7.)).mb(px(4.)).border_b_1().border_color(c(LINE)).children(tabs))
                 .children(body),
         )
     }
@@ -409,9 +409,10 @@ impl RoomWindow {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(16.))
-                            .child(title("Installation and updates").flex_1())
+                            .child(title("Installation and updates").flex_1().min_w(px(170.)))
                             .child(pressable("cli-checks", "Check every 6 hours").role(Role::Switch).flex().items_center().gap(px(10.)).text_size(px(13.5)).text_color(c(SOFT)).child(switch(on, false)).child("Check every 6 hours").on_click(cx.listener(|this, _, _, cx| this.pref(cx, |prefs| prefs.draft.cli_update_checks = !prefs.draft.cli_update_checks))))
                             .child(button("check-updates", "Check for updates", false).when(checking, |this| this.child(spinner(14.0, self.beat))).child("Check for updates").when(!checking, |this| this.on_click(cx.listener(|this, _, window, cx| this.check_updates(window, cx))))),
                     )

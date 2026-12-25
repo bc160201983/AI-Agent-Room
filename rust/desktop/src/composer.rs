@@ -121,7 +121,10 @@ impl Writing {
             let folder = this.rooms.get(this.open).and_then(|r| r.workspace_path.clone());
             if let (InputEvent::PressEnter { .. }, false, Some(folder)) = (event, text.is_empty(), folder) {
                 state.update(cx, |state, cx| state.set_value("", window, cx));
-                this.work(window, cx, move |engine| Ok(engine.store.remember(&folder, &text, None)?), |this, new, _, cx| this.tell(if new { "Remembered for every room in this project" } else { "This is already remembered" }.into(), cx));
+                this.work(window, cx, move |engine| Ok(engine.store.remember(&folder, &text, None)?), |this, new, _, cx| {
+                    this.notes.take();
+                    this.tell(if new { "Remembered for every room in this project" } else { "This is already remembered" }.into(), cx);
+                });
             }
         })
         .detach();
@@ -969,7 +972,8 @@ impl RoomWindow {
             .child(div().id("queue").max_h(px(122.)).overflow_y_scroll().children(rows))
     }
 
-    fn attachments(&mut self, files: &[Attachment], cx: &Context<Self>) -> Div {
+    fn attachments(&mut self, room: &str, cx: &Context<Self>) -> Div {
+        let files = self.drafts.get(room).map_or(&[][..], |draft| &draft.files);
         let cards: Vec<_> = files
             .iter()
             .map(|file| {
@@ -1005,7 +1009,7 @@ impl RoomWindow {
                         div()
                             .min_w_0()
                             .child(div().truncate().text_size(px(13.)).child(short))
-                            .child(div().flex().gap(px(4.)).text_size(px(11.5)).text_color(c(MUTED)).child(crate::pictures::file_size(file.size)).when(cut, |this| this.child(div().text_color(c(ASK)).child("· Excerpt")))),
+                            .child(div().flex().gap(px(4.)).text_size(px(11.5)).text_color(c(MUTED)).child(crate::format::file_size(file.size)).when(cut, |this| this.child(div().text_color(c(ASK)).child("· Excerpt")))),
                     )
                     .child(small_button(SharedString::from(format!("remove-{}", file.name)), glyph::X, 14.0, format!("Remove {}", file.name)).on_click(cx.listener(move |this, _, _, cx| {
                         this.files().retain(|f| f.name != name);
@@ -1088,10 +1092,11 @@ impl RoomWindow {
         let height = crate::fit::height(f32::from(window.viewport_size().height), empty);
         self.writing.keep_in_view(height.lines, cx);
         let text = self.prompt_text(cx);
-        let files = self.drafts.get(&id).map(|d| d.files.clone()).unwrap_or_default();
+        // The files can be large, so they are looked at where they are.
+        let files = self.drafts.get(&id).map_or(0, |draft| draft.files.len());
         let stream = room.workstream.as_ref();
         let council = stream.is_none() && room.mode == CollaborationMode::Council;
-        let hint: SharedString = if !files.is_empty() {
+        let hint: SharedString = if files > 0 {
             "Ask about the attached files…".into()
         } else if busy {
             "Add a message to send when the agents finish…".into()
@@ -1116,10 +1121,10 @@ impl RoomWindow {
         let queue = self.live.queues.get(&id).filter(|q| !q.is_empty()).cloned();
         let view = cx.weak_entity();
         let field = Textarea::new(&self.writing.prompt).appearance(false).bordered(false).aria_label("Message").text_size(px(15.)).line_height(px(23.)).p_0().on_paste(move |item, window, cx| view.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false));
-        let too_many = files.len() > MAX_FILES;
-        let can_send = (!text.trim().is_empty() || !files.is_empty()) && self.writing.reading == 0 && !too_many;
-        let show_files = !files.is_empty() || self.writing.reading > 0;
-        let attached = show_files.then(|| self.attachments(&files, cx));
+        let too_many = files > MAX_FILES;
+        let can_send = (!text.trim().is_empty() || files > 0) && self.writing.reading == 0 && !too_many;
+        let show_files = files > 0 || self.writing.reading > 0;
+        let attached = show_files.then(|| self.attachments(&id, cx));
         let tools = self.tools(room, &text, busy, can_send, narrow, cx);
         let route = self.route(room, &text, busy, cx);
         let box_ = div()
@@ -1148,7 +1153,7 @@ impl RoomWindow {
             }))
             .on_click(cx.listener(|this, _, window, cx| this.focus_prompt(window, cx)))
             .children(attached)
-            .when(too_many, |this| this.child(div().mb(px(8.)).text_size(px(12.)).text_color(c(ASK)).child(format!("Attach up to {MAX_FILES} files per message. Remove {} to send.", files.len() - MAX_FILES))))
+            .when(too_many, |this| this.child(div().mb(px(8.)).text_size(px(12.)).text_color(c(ASK)).child(format!("Attach up to {MAX_FILES} files per message. Remove {} to send.", files - MAX_FILES))))
             .child(div().min_h(px(if empty { 56. } else { 25. })).mx(px(-6.)).child(field))
             .child(tools)
             .when(!suggestions.is_empty(), |this| this.child(deferred(self.suggestion_list(suggestions, height.offers, cx)).with_priority(1)));

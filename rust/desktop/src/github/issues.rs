@@ -127,7 +127,7 @@ impl RoomWindow {
     pub(super) fn written(&mut self, id: String, by: &str, at: f64, text: &str, cx: &mut Context<Self>) -> AnyElement {
         let body = if text.trim().is_empty() { aside("Nothing more was written.").into_any_element() } else {
             let text = self.answer_text(&id, text);
-            answer(SharedString::from(id), typed_lines(&text).into(), 14.5, cx).into_any_element()
+            div().max_w(px(COLUMN)).child(answer(SharedString::from(id), typed_lines(&text).into(), 14.5, cx)).into_any_element()
         };
         div()
             .flex()
@@ -265,7 +265,7 @@ impl RoomWindow {
                         .mt(px(10.))
                         .when(helped, |this| this.child(div().ml(px(-8.)).child(write(trigger))))
                         .child(div().flex_1())
-                        .child(aside("Posts as you on GitHub").min_w_0().truncate())
+                        .child(aside(if self.fits.main < 700.0 { "Posts as you" } else { "Posts as you on GitHub" }).min_w_0().truncate())
                         .child(if sending {
                             post.child(spinner(16.0, self.beat))
                         } else if ready {

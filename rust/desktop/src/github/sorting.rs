@@ -52,7 +52,7 @@ impl RoomWindow {
             return look(label).child(spinner(13.0, self.beat)).child(label).on_click(show).into_any_element();
         }
         if let Some(sort) = &page.sort {
-            return look("Look at the suggestions").border_color(c(LIVE)).children(sort.by.as_ref().map(|by| mark(by, 14.0))).child(plural(sort.rows.len() as u64, "suggestion", "suggestions")).on_click(show).into_any_element();
+            return look("Look at the suggestions").border_color(c(LIVE)).children(sort.by.as_ref().map(|by| mark(by, 14.0))).child(plural(sort.rows.len(), "suggestion", "suggestions")).on_click(show).into_any_element();
         }
         let trigger = look("Sort with an agent").tooltip(tip("An agent reads the open issues and suggests labels, duplicates and replies. Nothing changes on GitHub until you agree.")).child(match page.writers.first() {
             Some(by) if page.writers.len() == 1 => mark(by, 14.0),
@@ -126,7 +126,7 @@ impl RoomWindow {
                     .child(button("apply", label.clone(), true).min_h(px(30.)).when(ticked == 0, |this| this.opacity(0.45)).child(label.clone()).on_click(cx.listener(move |this, _, window, cx| if ticked > 0 {
                         // The words in the open reply count, not the ones from before it was changed.
                         this.keep_wording(window, cx);
-                        this.be_sure(format!("Apply {}?", plural(ticked as u64, "suggestion", "suggestions")), result(&rows), "Apply", &repo, Act::Apply, "", window, cx);
+                        this.be_sure(format!("Apply {}?", plural(ticked, "suggestion", "suggestions")), result(&rows), "Apply", &repo, Act::Apply, "", window, cx);
                     })))
             });
         let count = |kind: Kind| sort.rows.iter().filter(|row| of_kind(row, kind)).count();
@@ -185,6 +185,7 @@ impl RoomWindow {
             )
             .child(div().flex().w(px(122.)).flex_none().overflow_hidden().children(label))
             .child(div().flex_1().min_w(px(110.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(why))
+            .when(narrow && reply.is_none(), |this| this.child(div().size(px(26.)).flex_none()))
             .when(reply.is_some(), |this| {
                 let words = if open { "Hide the reply" } else { "Reply ready" };
                 let button = if narrow { small_button(("see-reply", number as usize), glyph::MESSAGE_SQUARE, 14.0, words) } else { quiet(("see-reply", number as usize), words).child(icon(glyph::MESSAGE_SQUARE, 13.0, MUTED)) };

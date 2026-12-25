@@ -70,9 +70,25 @@ fn size(change: &DiffProposal, cx: &App) -> Div {
         .when(removed > 0, |this| this.child(div().text_color(c(BAD)).child(format!("−{removed}"))))
 }
 
+/// The line with the most letters. This runs for every picture on the screen, so only lines that could be it are counted.
+fn longest(lines: &[SharedString]) -> Option<usize> {
+    let mut best = None;
+    let mut most = 0;
+    for (at, line) in lines.iter().enumerate() {
+        // A letter takes at least one byte.
+        if best.is_none() || line.len() > most {
+            let count = line.chars().count();
+            if best.is_none() || count > most {
+                (best, most) = (Some(at), count);
+            }
+        }
+    }
+    best
+}
+
 /// The coloured lines of a diff. Only the ones in view are drawn.
 pub fn diff_lines(id: String, lines: Rc<Vec<SharedString>>, height: f32, cx: &App) -> Div {
-    let longest = (0..lines.len()).max_by_key(|at| lines[*at].chars().count());
+    let longest = longest(&lines);
     let shown = (lines.len() as f32 * LINE_HEIGHT).min(height);
     div().py(px(9.)).bg(c(CANVAS)).font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).line_height(px(LINE_HEIGHT)).child(
         uniform_list(SharedString::from(id), lines.len(), move |range, _, _| {
@@ -215,8 +231,12 @@ impl RoomWindow {
 
     pub fn render_changes_panel(&mut self, room: &Room, cx: &mut Context<Self>) -> Div {
         if room.diff_proposals.is_empty() {
-            let locked = if room.read_only_workspace { " The project is read only." } else { "" };
-            return empty(format!("No file edits yet.{locked}"));
+            let locked = if room.read_only_workspace { " The project is read only now, so nothing can be changed." } else { "" };
+            return div()
+                .px(px(16.))
+                .py(px(16.))
+                .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("No file edits yet"))
+                .child(div().mt(px(6.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(format!("When an agent changes a file or suggests a change, every line shows here. You can test it, or take it back.{locked}")));
         }
         let last = room.diff_proposals.len() - 1;
         let rows: Vec<_> = room.diff_proposals.iter().enumerate().map(|(at, change)| self.change_row(room, change, at == 0, at == last, cx)).collect();
@@ -291,5 +311,12 @@ mod tests {
         assert_eq!(note(&room, &change), Some(("Verification · untested".into(), false)));
         change.status = ProposalStatus::Rejected;
         assert_eq!(note(&room, &change), None);
+    }
+
+    #[test]
+    fn finds_the_widest_line() {
+        let lines: Vec<SharedString> = ["ab", "ααα", "abcd", "äöüß", ""].map(SharedString::from).to_vec();
+        assert_eq!(longest(&lines), Some(2));
+        assert_eq!(longest(&[]), None);
     }
 }

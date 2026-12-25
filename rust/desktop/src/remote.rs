@@ -3,7 +3,7 @@
 //! The other PC does the work. This one shows the room the way it shows its own, and passes on messages, approvals,
 //! Stop and Continue.
 
-use crate::format::folder_name;
+use crate::format::{folder_name, plural};
 use crate::glyphs as glyph;
 use crate::icons::{icon, spinner};
 use crate::live::Told;
@@ -371,7 +371,7 @@ impl RoomWindow {
             .when(!self.fits.bar, |this| this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, crate::here("Show the sidebar · Ctrl B")).on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
             .child(div().id("room-name").max_w(relative(0.4)).min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).tooltip(tip(title.clone())).child(title))
             .child(div().id("remote-pc").flex().items_center().gap(px(7.)).min_w_0().max_w(relative(0.28)).text_size(px(13.5)).tooltip(tip(about)).child(icon(glyph::MONITOR, 15.0, MUTED)).child(div().min_w_0().truncate().child(name.to_owned())))
-            .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(px(13.5)).child(format!("{done} of {} tasks done", tasks.len()))))
+            .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(px(13.5)).child(format!("{done} of {} done", plural(tasks.len(), "task", "tasks")))))
             .child(div().flex_1())
             .child(
                 div()

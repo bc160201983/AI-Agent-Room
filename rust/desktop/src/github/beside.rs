@@ -148,7 +148,7 @@ impl RoomWindow {
             return div()
                 .child(div().font_weight(FontWeight::MEDIUM).child(repo))
                 .child(aside(if by_hand { "You connected this room to this project, which was removed from the app. Add it again to see its issues here." } else { "This room’s folder belongs to this project. Add it to the app to see its issues, pull requests and releases here and on your phone." }).mt(px(4.)))
-                .child(div().flex().gap(px(6.)).mt(px(12.)).when(by_hand, |this| this.child(self.disconnect(cx))).child(small("follow-here", "Add the project", true).child("Add the project").on_click(cx.listener(move |this, _, window, cx| {
+                .child(div().flex().gap(px(6.)).mt(px(12.)).when(by_hand, |this| this.child(self.disconnect(cx))).child(small("follow-here", "Add the project", false).child("Add the project").on_click(cx.listener(move |this, _, window, cx| {
                     let repo = name.clone();
                     let folder = this.room().workspace_path.clone().filter(|_| !by_hand);
                     this.with_hub(window, cx, move |hub| hub.follow(&repo, folder), |this, added, window, cx| {
@@ -223,7 +223,7 @@ impl RoomWindow {
                     .on_click(cx.listener(move |this, _, window, cx| this.connect_room(Some(repo.clone()), window, cx)))
             }))
             .child(if lines.is_empty() {
-                div().flex().child(small("connect-other", "Choose a project", true).child(icon(glyph::GITHUB, 14.0, INK)).child("Choose a project").on_click(choose))
+                div().flex().child(small("connect-other", "Choose a project", false).child(icon(glyph::GITHUB, 14.0, TEXT)).child("Choose a project").on_click(choose))
             } else {
                 div().flex().pt(px(6.)).border_t_1().border_color(c(LINE)).child(quiet("connect-other", "Another project…").ml(px(-10.)).on_click(choose))
             });
@@ -246,7 +246,7 @@ impl RoomWindow {
         let into = repo.to_owned();
         div()
             .child(aside("Nothing from this folder is on GitHub yet."))
-            .child(div().flex().mt(px(10.)).child(small("send-first", "Send this folder to GitHub", true).child("Send this folder to GitHub").on_click(cx.listener(move |this, _, window, cx| {
+            .child(div().flex().mt(px(10.)).child(small("send-first", "Send this folder to GitHub", false).child("Send this folder to GitHub").on_click(cx.listener(move |this, _, window, cx| {
                 let room = this.room().id.clone();
                 this.create_project(Some(room), Some(into.clone()), window, cx);
             }))))
@@ -304,7 +304,7 @@ impl RoomWindow {
         }
         let make = beside.can_make.then(|| {
             let room = room.to_owned();
-            div().flex().mt(px(10.)).child(small("offer-pull", "Make a pull request", true).min_h(px(30.)).child(icon(glyph::GIT_PULL_REQUEST, 14.0, INK)).child("Make a pull request").on_click(cx.listener(move |this, _, window, cx| this.offer_pull(room.clone(), window, cx))))
+            div().flex().mt(px(10.)).child(small("offer-pull", "Make a pull request", false).min_h(px(30.)).child(icon(glyph::GIT_PULL_REQUEST, 14.0, TEXT)).child("Make a pull request").on_click(cx.listener(move |this, _, window, cx| this.offer_pull(room.clone(), window, cx))))
         });
         let Some(pull) = &beside.pull else {
             return if make.is_some() {

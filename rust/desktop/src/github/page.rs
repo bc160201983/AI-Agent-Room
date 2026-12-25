@@ -432,7 +432,7 @@ impl RoomWindow {
             .border_color(c(LINE))
             .child(
                 div().flex().flex_none().flex_wrap().items_center().gap(px(8.)).px(px(14.)).pt(px(12.)).pb(px(8.))
-                    .child(div().flex_1().min_w(px(150.)).child(well(Input::new(&project.fields.search).aria_label("Search").prefix(icon(glyph::SEARCH, 14.0, FAINT))).h(px(34.)).border_color(c(EDGE))))
+                    .child(div().flex_1().min_w(px(if self.fits.main < 900.0 { 240. } else { 150. })).child(well(Input::new(&project.fields.search).aria_label("Search").prefix(icon(glyph::SEARCH, 14.0, FAINT))).h(px(34.)).border_color(c(EDGE))))
                     .child(self.menu(Menu::GitHub("which"), Anchor::TopRight, picker("which", word(which)), move |_, _, cx| {
                         sheet(180.).children([Which::Open, Which::Closed, Which::All].map(|one| Item::new(word(one), word(one)).chosen(one == which).on(cx, move |this, window, cx| {
                             if let Some(project) = &mut this.github.open {

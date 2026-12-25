@@ -3,7 +3,7 @@
 //! Only the messages in view are drawn, so a room with thousands of them scrolls like a short one.
 
 use crate::figures::{percent, worth};
-use crate::format::{capitalized, grouped, usd};
+use crate::format::{capitalized, grouped, plural, usd};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, mark, mark_tile};
 use crate::text::answer;
@@ -84,13 +84,14 @@ fn card_line(id: &'static str) -> Stateful<Div> {
 
 impl RoomWindow {
     pub fn render_timeline(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let column = if room.messages.iter().any(RoomMessage::is_group) { TEAM_COLUMN } else { COLUMN };
         self.follow_find(room, window, cx);
         let (count, began) = (room.messages.len(), began(room));
         let in_room = !room.is_workstream();
         let draw = cx.processor(move |this: &mut Self, at: usize, _, cx| {
             let room = this.shown();
             let Some(message) = room.messages.get(at) else { return div().into_any_element() };
+            // Text keeps the width of the message box. Only answers beside each other get more.
+            let column = if message.is_group() { TEAM_COLUMN } else { COLUMN };
             let content = this.message(&room, message, cx);
             div()
                 .w_full()
@@ -131,7 +132,7 @@ impl RoomWindow {
             let key = format!("brief:{}", message.id);
             let open = self.flipped(&key);
             let brief = if room.memory.rolling_brief.is_empty() { marker.brief_preview.clone() } else { room.memory.rolling_brief.clone() };
-            let text = format!("Context compacted ({} older turns distilled)", *marker.compacted_count);
+            let text = format!("Context compacted ({} summarized)", plural(*marker.compacted_count as usize, "older message", "older messages"));
             let about = self.usage.sums.shortened.get(&message.id).map(|one| format!("{}. {}", crate::usage::change(&one.made), capitalized(&crate::usage::details(&one.made, one.used.as_ref()))));
             return div()
                 .child(divider(pressable(SharedString::from(key.clone()), text.clone()).aria_expanded(open).flex().items_center().gap(px(8.)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(icon(glyph::MINIMIZE_2, 14.0, MUTED)).child(text)))
@@ -343,7 +344,7 @@ impl RoomWindow {
                     .child(icon(glyph::MESSAGE_SQUARE, 14.0, MUTED))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title))
                     .child(div().flex_1().min_w_0().truncate().child(consultation.reason.clone()))
-                    .child(div().flex_none().text_size(px(12.)).text_color(c(FAINT)).child(format!("{} tokens", *consultation.tokens.input + *consultation.tokens.output))),
+                    .child(div().flex_none().text_size(px(12.)).text_color(c(FAINT)).child(format!("{} tokens", grouped(*consultation.tokens.input + *consultation.tokens.output)))),
             )
             .when(open, |this| {
                 this.child(

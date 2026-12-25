@@ -236,7 +236,7 @@ impl RoomWindow {
             .pr(px(7.))
             .child(div().size(px(27.)).flex_none().flex().items_center().justify_center().border_1().border_color(c(EDGE)).rounded(px(7.)).bg(c(RAISED)).child(icon(glyph::PAUSE, 14.0, SOFT)))
             .child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Stopped"))
-            .child(div().flex_1().min_w_0().truncate().text_color(c(MUTED)).child(format!("{done} of {} tasks done. Continue picks up where it left off.", room.tasks().len())))
+            .child(div().flex_1().min_w_0().truncate().text_color(c(MUTED)).child(format!("{done} of {} done. Continue picks up where it left off.", crate::format::plural(room.tasks().len(), "task", "tasks"))))
             .child(button("continue", "Continue", true).child(icon(glyph::PLAY, 14.0, INK)).child("Continue").on_click(cx.listener(|this, _, window, cx| {
                 this.carry_on(window, cx);
                 this.focus_prompt(window, cx);

@@ -135,7 +135,8 @@ impl RoomWindow {
         let fields = &setup.rules;
         let rules = &fields.rules;
         let others = setup.agents().len() > 1 || setup.agents().first().is_some_and(|a| a.provider_id != setup.orchestrator().provider_id);
-        let column = || div().flex_1().min_w_0().flex().flex_col();
+        let small = self.fits.window < 760.0;
+        let column = || div().map(|this| if small { this.w_full().flex_none() } else { this.flex_1().min_w_0() }).flex().flex_col();
         let retries = *rules.retries as usize;
         let tries = |n: usize| match n {
             0 => "Never".to_owned(),
@@ -206,7 +207,7 @@ impl RoomWindow {
             .child(field("What each agent is for").child(div().border_1().border_color(c(EDGE)).rounded(px(9.)).children(duties)).child(hint("Work goes to agents that suit it first. Someone else only steps in when nobody else is there.")))
             .child(field("Try again by itself").child(retry).child(hint("A task that isn’t accepted goes back with the reason. From the second time, another agent tries.")))
             .child(div().flex().gap(px(14.)).child(limit("Minutes for one run", &fields.minutes, "New tasks stop. Work underway finishes.")).child(limit("Dollars for one run", &fields.spend, "Counts API costs. Plans cost nothing extra.")));
-        div().flex().gap(px(34.)).px(px(26.)).pt(px(2.)).pb(px(22.)).child(left).child(right)
+        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(26.)).pt(px(2.)).pb(px(22.)).child(left).child(right)
     }
 
     pub fn checks_page(&self, setup: &Setup, cx: &Context<Self>) -> Div {
@@ -216,7 +217,8 @@ impl RoomWindow {
         let list = |name: &'static str, state: &Entity<TextareaState>, about: &'static str| {
             field(name).child(div().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(state).appearance(false).bordered(false).aria_label(name).text_size(px(13.5)).line_height(px(20.)))).child(hint(about))
         };
-        let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(17.));
+        let small = self.fits.window < 760.0;
+        let column = || div().map(|this| if small { this.w_full().flex_none() } else { this.flex_1().min_w_0() }).flex().flex_col().gap(px(17.));
         let left = column()
             .child(self.rule("bench-on", "Benchmark", "Measures the project with a command and keeps every result. A task that makes it worse is not accepted.", fields.measures, fields.on, |f| f.measures = !f.measures, cx))
             .child(
@@ -239,7 +241,7 @@ impl RoomWindow {
         let right = column()
             .child(list("Commands that always run", &fields.run, "They run without asking, whatever the autonomy. Anything joined to them with && or > still asks."))
             .child(list("Commands that always ask", &fields.ask, "You approve these every time, even with Full access. This wins over the list above."));
-        div().flex().gap(px(34.)).px(px(26.)).pt(px(2.)).pb(px(22.)).child(left).child(right)
+        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(26.)).pt(px(2.)).pb(px(22.)).child(left).child(right)
     }
 }
 

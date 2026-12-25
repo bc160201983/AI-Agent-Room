@@ -915,7 +915,7 @@ impl Run {
         let writer = writers.iter().find(|p| p.role == AgentRole::Researcher).or(writers.first()).filter(|_| with_agent);
         if let Some(writer) = writer {
             if !beside {
-                self.status(format!("Compacting {} older messages via {} to prevent context confusion...", old.len(), short_label(&writer.id)));
+                self.status(format!("Summarizing {} older messages with {}", old.len(), short_label(&writer.id)));
             }
             let spoken: Vec<String> = old.iter().map(|m| {
                 let speaker = if m.role == MessageRole::User { "USER".into() } else { m.provider_id.as_ref().map_or("SYSTEM".into(), |id| short_label(id).to_uppercase()) };
@@ -990,11 +990,11 @@ impl Run {
 
     fn pipeline(&self, prompt: &str, attached: &str, settings: &AppSettings) -> Outcome<()> {
         let [planner, builder, reviewer] = pipeline_team(settings)?;
-        self.status(format!("Pipeline Stage 1/3: {} ({}) planning...", short_label(&planner.id), planner.role));
+        self.status(format!("Stage 1 of 3 · {} plans the work", short_label(&planner.id)));
         let question = format!("Stage 1 (Architecture & Research Plan) for:\n{prompt}\n\n{attached}");
         let plan = self.stage(&planner, settings, Purpose::Plan, question, &format!("**Pipeline Stage 1 — Plan ({})**", planner.role))?;
         let known: HashSet<String> = self.room()?.diff_proposals.iter().map(|p| p.id.clone()).collect();
-        self.status(format!("Pipeline Stage 2/3: {} ({}) implementing...", short_label(&builder.id), builder.role));
+        self.status(format!("Stage 2 of 3 · {} makes the changes", short_label(&builder.id)));
         let work = format!("Implement the Stage 1 plan for this task.\n{prompt}\n{attached}");
         self.lead(Job { agent: builder.id, problem: prompt, attached: &work, settings, because: None }, &mut Effort::new(None, None))?;
         let made = |room: &Room| room.diff_proposals.iter().filter(|p| !known.contains(&p.id)).cloned().collect::<Vec<_>>();
@@ -1006,7 +1006,7 @@ impl Run {
         let built = room.messages.last().map(|m| m.content.clone()).unwrap_or_default();
         let changes = made(&room).into_iter().map(|p| format!("{} ({})\n{}", change_label(&p), p.status, p.unified_diff));
         let evidence = [prompt.to_owned(), attached.to_owned(), plan, built].into_iter().chain(changes).chain([report]).collect::<Vec<_>>().join("\n\n");
-        self.status("Stage 3 of 3 · Reviewing changes");
+        self.status(format!("Stage 3 of 3 · {} reviews the changes", short_label(&reviewer.id)));
         let question = format!("Stage 3. Review the implementation against the original requirements. Distinguish pending, applied and tested changes.\n\n{evidence}");
         self.stage(&reviewer, settings, Purpose::Review, question, &format!("**Pipeline Stage 3 — Review ({})**", reviewer.role)).map(drop)
     }

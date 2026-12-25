@@ -33,7 +33,7 @@ pub const IDLE: u32 = 0x37373d;
 /// Code looks heavier than the text around it, so it is a little lighter.
 pub const CODE: FontWeight = FontWeight(350.0);
 
-/// The conversation and the message box share one column. Several answers side by side need a wider one.
+/// The conversation and the message box share one column. Only answers side by side are wider.
 pub const COLUMN: f32 = 752.0;
 pub const TEAM_COLUMN: f32 = 968.0;
 pub const GUTTER: f32 = 30.0;

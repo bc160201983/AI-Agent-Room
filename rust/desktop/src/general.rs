@@ -1,6 +1,6 @@
 //! Everything in the settings that isn't about agents. Mirrors `src/components/GeneralSettings.tsx`.
 
-use crate::format::{clock, date_time};
+use crate::format::{clock, date_time, plural};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, logo, spinner};
 use crate::manage::meter;
@@ -75,10 +75,6 @@ fn halves(code: &str) -> String {
         Some((first, second)) => format!("{first}-{second}"),
         None => code.to_owned(),
     }
-}
-
-fn plural(count: usize, one: &str, more: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { more })
 }
 
 /// How the connection to another PC stands, and in which colour.

@@ -14,7 +14,7 @@ mod sorting;
 pub use create::Create;
 
 use crate::archive::dialog;
-use crate::format::{ago, short_date};
+use crate::format::{ago, plural, short_date};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, spinner};
 use crate::menu::{button, small};
@@ -263,10 +263,6 @@ fn form_place(repo: &str, making: Making) -> Option<String> {
         Making::Pull => Some(format!("{repo} new pull request")),
         Making::Release => None,
     }
-}
-
-fn plural(count: u64, one: &str, many: &str) -> String {
-    if count == 1 { format!("1 {one}") } else { format!("{} {many}", crate::format::grouped(count as f64)) }
 }
 
 /// How long ago, for lists: hours, then days, then the date.

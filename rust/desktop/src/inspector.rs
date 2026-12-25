@@ -13,6 +13,7 @@ use agent_room_core::model::*;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -79,7 +80,7 @@ impl RoomWindow {
                     .when(id == Panel::Changes && pending > 0, |this| this.child(if on { badge(pending) } else { badge(pending).absolute().top(px(-3.)).right(px(-1.)) }))
             }))
             .child(div().flex_1())
-            .child(icon_button("close-panel", glyph::X, "Close inspector").on_click(cx.listener(|this, _, _, cx| this.set_panel(None, cx))));
+            .child(icon_button("close-panel", glyph::X, "Close the side panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(None, cx))));
         if panel != Panel::Side {
             self.side_seen = None;
         }
@@ -195,7 +196,13 @@ impl RoomWindow {
     /// What every room in this project knows, from agents and from the user.
     fn project_memory(&self, room: &Room, cx: &Context<Self>) -> Div {
         let Some(folder) = room.workspace_path.clone() else { return div() };
-        let notes = self.engine.as_ref().map(|e| e.store.project_notes(&folder)).unwrap_or_default();
+        // They come from a file, so they are read again only after something happened.
+        let known = self.notes.borrow().as_ref().filter(|(of, _)| *of == folder).map(|(_, notes)| notes.clone());
+        let notes = known.unwrap_or_else(|| {
+            let notes = Rc::new(self.engine.as_ref().map(|e| e.store.project_notes(&folder)).unwrap_or_default());
+            *self.notes.borrow_mut() = Some((folder.clone(), notes.clone()));
+            notes
+        });
         let rows = notes.iter().rev().map(|note| {
             let (id, folder) = (note.id.clone(), folder.clone());
             item()
@@ -206,7 +213,10 @@ impl RoomWindow {
                 .child(div().flex_1().min_w_0().child(note.text.clone()))
                 .child(crate::window::small_button(SharedString::from(format!("forget-{id}")), glyph::X, 13.0, "Forget this").on_click(cx.listener(move |this, _, window, cx| {
                     let (id, folder) = (id.clone(), folder.clone());
-                    this.work(window, cx, move |engine| Ok(engine.store.forget(&folder, &id)?), |_, (), _, cx| cx.notify());
+                    this.work(window, cx, move |engine| Ok(engine.store.forget(&folder, &id)?), |this, (), _, cx| {
+                        this.notes.take();
+                        cx.notify();
+                    });
                 })))
         });
         div()

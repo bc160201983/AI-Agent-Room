@@ -252,7 +252,8 @@ impl RoomWindow {
             .appearance(false)
             .open(open)
             .trigger(Trigger { body: trigger.tab_index(0).focus_visible(ring).aria_expanded(open), open: false })
-            .on_open_change(move |open, _, cx| {
+            .on_open_change(move |open, window, cx| {
+                crate::window::settle(window);
                 owner.update(cx, |this, cx| this.show_menu(open.then(|| which.clone()), cx)).ok();
             })
             .content(move |state, window, cx| {

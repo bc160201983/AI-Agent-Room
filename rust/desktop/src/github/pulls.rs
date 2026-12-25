@@ -158,7 +158,7 @@ impl RoomWindow {
         let body = if pull.body.trim().is_empty() { aside("Nothing was written about it.").into_any_element() } else {
             let id = format!("pull-{}-{number}", page.line.repo);
             let text = self.answer_text(&id, &pull.body);
-            answer(SharedString::from(id), typed_lines(&text).into(), 14.5, cx).into_any_element()
+            div().max_w(px(COLUMN)).child(answer(SharedString::from(id), typed_lines(&text).into(), 14.5, cx)).into_any_element()
         };
         let asking = self.github.open.as_ref().is_some_and(|project| project.asking);
         let ready = self.ready_card(pull, worker.as_ref());

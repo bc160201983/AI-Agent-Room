@@ -1,7 +1,7 @@
 //! Jumps to rooms, runs actions and opens files from the keyboard. Mirrors `src/components/CommandPalette.tsx`.
 
 use crate::archive::dialog;
-use crate::format::folder_name;
+use crate::format::{folder_name, plural};
 use crate::glyphs as glyph;
 use crate::guide::key;
 use crate::icons::{Glyph, icon};
@@ -14,6 +14,7 @@ use agent_room_agents::Cancel;
 use agent_room_core::model::*;
 use agent_room_engine::files;
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -184,7 +185,7 @@ impl RoomWindow {
         }
         for line in &self.github.lines {
             let repo = line.repo.clone();
-            let detail = line.issues.map_or_else(|| line.repo.clone(), |count| format!("{count} open issues"));
+            let detail = line.issues.map_or_else(|| line.repo.clone(), |count| plural(count, "open issue", "open issues"));
             all.push(entry("GitHub", format!("github-{repo}"), glyph::GITHUB, line.name.clone(), move |this, window, cx| this.open_project(&repo, window, cx)).detail(detail));
         }
         let act = |id: &'static str, glyph: Glyph, title: String, run: fn(&mut RoomWindow, &mut Window, &mut Context<RoomWindow>)| entry("Actions", id, glyph, title, run);
@@ -233,7 +234,7 @@ impl RoomWindow {
                 this.toggle_bar(cx);
                 cx.notify();
             }).keys(crate::keys("B")),
-            act("inspector", glyph::PANEL_RIGHT, format!("{} the inspector", if self.panel.is_some() { "Hide" } else { "Show" }), |this, _, cx| this.toggle_inspector(cx)).keys(crate::keys("J")),
+            act("inspector", glyph::PANEL_RIGHT, format!("{} the side panel", if self.panel.is_some() { "Hide" } else { "Show" }), |this, _, cx| this.toggle_inspector(cx)).keys(crate::keys("J")),
             act("shortcuts", glyph::KEYBOARD, "Keyboard shortcuts".into(), |this, window, cx| this.open_dialog(Dialog::Shortcuts, window, cx)).keys(crate::keys("/")),
             act("help", glyph::CIRCLE_HELP, "Quick guide".into(), |this, window, cx| this.open_dialog(Dialog::Guide, window, cx)),
             act("quit", glyph::X, "Quit AI Agent Room".into(), |this, window, cx| this.quit(window, cx)),
@@ -355,7 +356,7 @@ impl RoomWindow {
             .into_any_element()
     }
 
-    pub fn render_shortcuts(&self, cx: &Context<Self>) -> AnyElement {
+    pub fn render_shortcuts(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let ctrl = |name: &str| crate::keys(name);
         let all = [
             (ctrl("K"), "Search rooms, actions and files"),
@@ -366,7 +367,7 @@ impl RoomWindow {
             (ctrl("L"), "Quote the selected text in your message"),
             (ctrl(","), "Settings"),
             (ctrl("B"), "Show or hide the sidebar"),
-            (ctrl("J"), "Show or hide the inspector"),
+            (ctrl("J"), "Show or hide the side panel"),
             (ctrl("S"), "Save the open file"),
             (ctrl("PageUp / PageDown"), "Previous or next room"),
             (ctrl("1 – 9"), "Go to a room in sidebar order"),
@@ -378,9 +379,9 @@ impl RoomWindow {
             ("Esc".into(), "Stop the agents, or close a window"),
         ];
         dialog(540., "Keyboard shortcuts", cx)
-            .children(all.into_iter().enumerate().map(|(at, (keys, does))| {
+            .child(div().id("shortcut-list").max_h(window.viewport_size().height * 0.9 - px(90.)).overflow_y_scrollbar().children(all.into_iter().enumerate().map(|(at, (keys, does))| {
                 div().flex().items_center().gap(px(12.)).py(px(6.)).when(at > 0, |this| this.border_t_1().border_color(c(LINE))).text_size(px(14.)).child(div().w(px(170.)).flex_none().flex().child(key(keys))).child(div().flex_1().min_w_0().text_color(c(MUTED)).child(does))
-            }))
+            })))
             .into_any_element()
     }
 

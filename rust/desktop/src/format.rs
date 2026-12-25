@@ -15,6 +15,24 @@ pub fn grouped(value: f64) -> String {
     if value < 0.0 && digits != "0" { format!("-{text}") } else { text }
 }
 
+/// How many there are, with the word that fits.
+pub fn plural(count: impl TryInto<u64>, one: &str, many: &str) -> String {
+    let count = count.try_into().unwrap_or(u64::MAX);
+    if count == 1 { format!("1 {one}") } else { format!("{} {many}", grouped(count as f64)) }
+}
+
+/// The size of a file, in the words people use.
+pub fn file_size(bytes: u64) -> String {
+    match bytes as f64 {
+        b if b < 1024.0 => plural(bytes, "byte", "bytes"),
+        // One less than a megabyte is not 1,024 KB.
+        b if b < 1_048_064.0 => format!("{:.0} KB", b / 1024.0),
+        b if b < 104_857_600.0 => format!("{:.1} MB", b / 1_048_576.0),
+        b if b < 1_073_217_536.0 => format!("{:.0} MB", b / 1_048_576.0),
+        b => format!("{:.1} GB", b / 1_073_741_824.0),
+    }
+}
+
 /// An amount of any size. Something small is never shown as nothing.
 pub fn usd(value: f64) -> String {
     match value {
@@ -105,5 +123,11 @@ mod tests {
         assert_eq!([-1.0, 5.0, 60.0, 135.0, 60.0 * 72.0].map(|n| until(minutes(n))), ["now", "in 5 min", "in 1 h", "in 2 h 15 min", "in 3 days"]);
         assert_eq!([0.2, 5.0, 150.0].map(|n| ago(0.0, minutes(n))), ["Just now", "5 min ago", "3 h ago"]);
         assert_eq!(["applied", "", "élan"].map(capitalized), ["Applied", "", "Élan"]);
+    }
+
+    #[test]
+    fn counts_and_sizes_read_well() {
+        assert_eq!([plural(0, "file", "files"), plural(1, "file", "files"), plural(1200, "file", "files")], ["0 files", "1 file", "1,200 files"]);
+        assert_eq!([1, 900, 2048, 1_048_500, 5_400_000, 369_098_752, 1_073_600_000, 3_000_000_000].map(file_size), ["1 byte", "900 bytes", "2 KB", "1.0 MB", "5.1 MB", "352 MB", "1.0 GB", "2.8 GB"]);
     }
 }

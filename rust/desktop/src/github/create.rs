@@ -1,6 +1,6 @@
 //! Making a repository on GitHub for a room whose folder has none yet, or for the app.
 
-use super::releases::size;
+use crate::format::file_size;
 use super::*;
 use crate::menu::tick;
 use crate::setup::field;
@@ -38,7 +38,7 @@ fn what_goes(first: &First) -> String {
     match first {
         First { folder: None, .. } => "It starts with a README. Nothing goes there from this PC.".into(),
         First { commits: 0, files: 0, .. } => "The folder is empty, so it starts with a README.".into(),
-        First { commits: 0, files, bytes, .. } => format!("{}, {}, as the first version.", plural(*files as u64, "file", "files"), size(*bytes)),
+        First { commits: 0, files, bytes, .. } => format!("{}, {}, as the first version.", plural(*files, "file", "files"), file_size(*bytes)),
         First { commits, branch, .. } => format!("{} on {branch}.", plural(*commits as u64, "commit", "commits")),
     }
 }

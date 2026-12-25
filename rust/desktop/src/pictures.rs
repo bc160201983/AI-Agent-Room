@@ -2,6 +2,7 @@
 
 use crate::glyphs as glyph;
 use crate::icons::icon;
+use crate::format::file_size;
 use crate::theme::*;
 use crate::window::{RoomWindow, icon_button, pressable, tip};
 use gpui_kit::*;
@@ -97,14 +98,6 @@ fn check(path: &Path) -> std::result::Result<String, String> {
 pub struct OpenPicture {
     path: PathBuf,
     size: String,
-}
-
-pub fn file_size(bytes: u64) -> String {
-    match bytes {
-        0..1024 => format!("{bytes} B"),
-        1024..1_048_576 => format!("{} KB", bytes.div_ceil(1024)),
-        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
-    }
 }
 
 impl RoomWindow {
@@ -254,10 +247,5 @@ mod tests {
     fn opens_only_what_is_a_picture_inside() {
         assert!([&b"\x89PNG\r\n\x1a\n...."[..], b"\xff\xd8\xff\xe0........", b"GIF89a......", b"RIFF\0\0\0\0WEBPVP8 ", b"BM.........."].iter().all(|start| pictured(start)));
         assert!(![&b"<svg xmlns="[..], b"MZ\x90\0", b"RIFF\0\0\0\0WAVE", b""].iter().any(|start| pictured(start)));
-    }
-
-    #[test]
-    fn says_how_big_a_file_is() {
-        assert_eq!([12, 2000, 3_500_000].map(file_size), ["12 B", "2 KB", "3.3 MB"]);
     }
 }

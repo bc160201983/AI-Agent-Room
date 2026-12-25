@@ -296,6 +296,7 @@ impl RoomWindow {
 
     /// Takes in what happened since the last look.
     pub fn hear(&mut self, events: Vec<(String, Event)>, window: &mut Window, cx: &mut Context<Self>) {
+        self.notes.take();
         let now = now_ms();
         let mut told: HashMap<String, Told> = HashMap::new();
         let mut files = false;

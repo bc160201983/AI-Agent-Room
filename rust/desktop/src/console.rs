@@ -321,7 +321,7 @@ impl RoomWindow {
             }))
         } else {
             let usable = !blocked && written;
-            button("run-terminal", "Run the command", true).min_h(px(33.)).child(icon(glyph::PLAY, 13.0, INK)).child("Run").when(!usable, |this| this.opacity(0.45)).when(usable, |this| this.on_click(cx.listener(|this, _, window, cx| this.run_terminal(window, cx))))
+            button("run-terminal", "Run the command", false).min_h(px(33.)).child(icon(glyph::PLAY, 13.0, TEXT)).child("Run").when(!usable, |this| this.opacity(0.45)).when(usable, |this| this.on_click(cx.listener(|this, _, window, cx| this.run_terminal(window, cx))))
         };
         let toggle = named(div().id("auto-verify"), &"Verify applied Pipeline changes".into()).role(Role::Switch).aria_label("Verify applied Pipeline changes before final review").flex().items_center().justify_between().gap(px(14.)).mt(px(5.)).line_height(px(20.)).text_color(c(SOFT)).child(div().flex_1().min_w_0().child("Verify applied Pipeline changes before final review")).child(switch(auto, blocked));
         let has_output = !log.text.trim().is_empty();
@@ -336,7 +336,7 @@ impl RoomWindow {
             .child(if blocked { toggle } else { toggle.tab_index(0).focus_visible(ring).cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.change_settings(window, cx, |settings| settings.auto_run_test_after_build ^= true))) })
             .child(faint(if self.settings.auto_escalate_terminal { "Repeated failures bring in the War Room. Change this in Settings." } else { "Repeated failures do not bring in the War Room. Change this in Settings." }))
             .child(
-                div().id("terminal-log").flex_1().min_h(px(160.)).px(px(13.)).py(px(11.)).rounded(px(8.)).bg(c(WELL)).overflow_y_scroll().track_scroll(&self.fields.log).font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).line_height(px(20.)).text_color(c(SOFT))
+                div().id("terminal-log").mt(px(5.)).flex_1().min_h(px(160.)).px(px(13.)).py(px(11.)).rounded(px(8.)).bg(c(WELL)).overflow_y_scroll().track_scroll(&self.fields.log).font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).line_height(px(20.)).text_color(c(SOFT))
                     .child(if log.text.is_empty() { "Run a build or test command to see its output here.".into_any_element() } else { SelectableText::new("terminal-text", log.text.trim_start_matches('\n').to_owned()).into_any_element() }),
             )
             .child(

@@ -1,7 +1,7 @@
 //! Releases: the ones on GitHub, and a new one with its notes and files.
 
 use super::*;
-use crate::format::{grouped, moment};
+use crate::format::{file_size, grouped, moment};
 use crate::icons::mark;
 use crate::menu::{Item, Menu, sheet, switch, title};
 use crate::text::answer;
@@ -9,17 +9,6 @@ use crate::window::{icon_button, mono, small_button, tip};
 use agent_room_core::catalog::short_label;
 use gpui_kit::component::input::Textarea;
 use std::path::Path;
-
-/// The size of a file, in the words people use.
-pub(super) fn size(bytes: u64) -> String {
-    match bytes as f64 {
-        b if b < 1024.0 => format!("{bytes} bytes"),
-        b if b < 1_048_576.0 => format!("{:.0} KB", b / 1024.0),
-        b if b < 104_857_600.0 => format!("{:.1} MB", b / 1_048_576.0),
-        b if b < 1_073_741_824.0 => format!("{:.0} MB", b / 1_048_576.0),
-        b => format!("{:.1} GB", b / 1_073_741_824.0),
-    }
-}
 
 fn file_name(path: &str) -> String {
     Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
@@ -101,7 +90,7 @@ impl RoomWindow {
         let id = format!("notes-{}-{}", page.line.repo, release.tag);
         let notes = if release.body.trim().is_empty() { aside("No notes.").into_any_element() } else {
             let text = self.answer_text(&id, &release.body);
-            answer(SharedString::from(id), typed_lines(&text).into(), 14.5, cx).into_any_element()
+            div().max_w(px(COLUMN)).child(answer(SharedString::from(id), typed_lines(&text).into(), 14.5, cx)).into_any_element()
         };
         let (url, repo, tag) = (release.url.clone(), page.line.repo.clone(), release.tag.clone());
         let publish = format!("Publish {tag}…");
@@ -127,7 +116,7 @@ impl RoomWindow {
                 )
                 .child(div().mt(px(20.)).child(notes))
                 .when(!release.files.is_empty(), |this| {
-                    this.child(card().mt(px(20.)).child(card_head().child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Files")).child(aside(plural(release.downloads, "download", "downloads")))).children(release.files.iter().map(|file| file_line(&file.name, format!("{}, {}", size(file.size), grouped(file.downloads as f64)), cx))))
+                    this.child(card().mt(px(20.)).child(card_head().child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Files")).child(aside(plural(release.downloads, "download", "downloads")))).children(release.files.iter().map(|file| file_line(&file.name, format!("{}, {}", file_size(file.size), grouped(file.downloads as f64)), cx))))
                 }),
         ))
     }
@@ -326,7 +315,7 @@ impl RoomWindow {
         let rows: Vec<Div> = now.files.iter().enumerate().map(|(at, path)| {
             let known = page.release.as_ref().and_then(|kept| kept.files.iter().position(|file| file == path)).and_then(|at| page.sizes.get(at).copied());
             let words = match known {
-                Some(Some(bytes)) => size(bytes),
+                Some(Some(bytes)) => file_size(bytes),
                 Some(None) => "No longer there".into(),
                 None => String::new(),
             };
@@ -389,8 +378,7 @@ mod tests {
     use std::prelude::v1::test;
 
     #[test]
-    fn shows_names_and_sizes() {
-        assert_eq!([12, 4096, 5_452_595, 369_098_752, 2_147_483_648].map(size), ["12 bytes", "4 KB", "5.2 MB", "352 MB", "2.0 GB"]);
+    fn leaves_the_tag_out_of_the_name() {
         assert_eq!([("v0.5.1", "0.5.1: launcher fix"), ("v0.5.0", "v0.5.0 - boost"), ("v1", "Summer"), ("v2", "v2")].map(|(tag, name)| name_beside(tag, name)), ["launcher fix", "boost", "Summer", ""]);
     }
 }

@@ -186,7 +186,8 @@ impl WorkstreamStats {
 }
 
 pub fn workstream_stats(room: &Room, running: bool) -> Option<WorkstreamStats> {
-    let stream = room.workstream.as_ref()?;
+    // The figures also show while the orchestrator is switched off.
+    let stream = room.board()?;
     let count = |status: TaskStatus| stream.tasks.iter().filter(|t| task_state(t, running) == status).count();
     let role = |title, choice: &AgentChoice, part: StreamPart| {
         let written = || room.messages.iter().filter(|m| m.workstream.as_ref().is_some_and(|w| w.by == part));

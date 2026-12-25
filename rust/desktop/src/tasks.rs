@@ -324,17 +324,9 @@ fn quality(stream: &Workstream) -> Option<Div> {
 }
 
 fn insights(room: &Room, running: bool, sums: &Sums) -> Div {
-    // The figures also show while the orchestrator is switched off.
-    let shown;
-    let room = if room.workstream.is_none() && room.put_away.is_some() {
-        shown = Room { id: room.id.clone(), workstream: room.put_away.clone(), messages: room.messages.clone(), diff_proposals: room.diff_proposals.clone(), ..Default::default() };
-        &shown
-    } else {
-        room
-    };
     let Some(stats) = workstream_stats(room, running) else { return div() };
     // What each task used, as the app wrote it down. Tasks from before that have only their cost.
-    let mut by_task: Vec<(&WorkstreamTask, Option<&Totals>)> = room.tasks().iter().map(|t| (t, sums.tasks.get(&t.id))).filter(|(t, used)| used.is_some() || *t.cost_usd > 0.0).collect();
+    let mut by_task: Vec<(&WorkstreamTask, Option<&Totals>)> = room.board().map_or(&[][..], |stream| &stream.tasks).iter().map(|t| (t, sums.tasks.get(&t.id))).filter(|(t, used)| used.is_some() || *t.cost_usd > 0.0).collect();
     let tokens = |used: Option<&Totals>| used.map_or(0, |u| u.input.tokens + u.output.tokens);
     by_task.sort_by_key(|(_, used)| std::cmp::Reverse(tokens(*used)));
     let most = by_task.iter().map(|(_, used)| tokens(*used)).max().unwrap_or(0).max(1);

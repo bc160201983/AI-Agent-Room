@@ -82,6 +82,8 @@ pub struct Prefs {
     pub manage: Manage,
     pub general: General,
     scroll: ScrollHandle,
+    /// The part of the page that was chosen last.
+    part: Option<usize>,
     /// The settings as they were when they opened.
     before: AppSettings,
     /// The user wants to close them, and is asked about what they changed.
@@ -220,11 +222,12 @@ impl RoomWindow {
         });
         let numbers = numbers.collect();
         let first = PROVIDERS.iter().find(|id| draft.providers.get(id).is_some_and(|p| p.enabled)).cloned().unwrap_or_default();
-        self.prefs = Some(Prefs { page, draft, agents, numbers, failure: None, saving: false, looking: false, manage: Manage::new(first), general: General::new(window, cx), scroll: ScrollHandle::new(), before: AppSettings::default(), leaving: false });
+        self.prefs = Some(Prefs { page, draft, agents, numbers, failure: None, saving: false, looking: false, manage: Manage::new(first), general: General::new(window, cx), scroll: ScrollHandle::new(), part: None, before: AppSettings::default(), leaving: false });
         if let Some(prefs) = &mut self.prefs {
             prefs.before = prefs.written(cx);
         }
         self.layers.prefs.focus(window, cx);
+        crate::window::settle(window);
         self.open_page(page, window, cx);
     }
 
@@ -385,12 +388,17 @@ impl RoomWindow {
                 .map(|this| if small { this.tooltip(tip(title)) } else { this.child(div().flex_1().child(title)) })
                 .when(id == Page::Manage && newer, |this| this.child(div().size(px(7.)).rounded_full().bg(c(LIVE))))
         });
-        let reading = scroll.top_item();
+        // The last parts can't reach the top. There, the one that was chosen counts, or else the last one.
+        let end = scroll.max_offset().y > px(1.) && scroll.offset().y <= px(1.) - scroll.max_offset().y;
+        let reading = if end { prefs.part.unwrap_or(PARTS.len() - 1).max(scroll.top_item()) } else { scroll.top_item() };
         let parts = (page == Page::General && !small).then(|| {
             div().flex().flex_col().mt(px(4.)).ml(px(17.)).border_l_1().border_color(c(EDGE)).children(PARTS.iter().enumerate().map(|(at, title)| {
                 let scroll = scroll.clone();
-                pressable(("part", at), *title).flex().items_center().h(px(29.)).pl(px(18.)).text_size(px(13.5)).text_color(c(if at == reading { TEXT } else { MUTED })).hover(|s| s.text_color(c(TEXT))).child(*title).on_click(cx.listener(move |_, _, _, cx| {
+                pressable(("part", at), *title).flex().items_center().h(px(29.)).pl(px(18.)).text_size(px(13.5)).text_color(c(if at == reading { TEXT } else { MUTED })).hover(|s| s.text_color(c(TEXT))).child(*title).on_click(cx.listener(move |this, _, _, cx| {
                     scroll.scroll_to_top_of_item(at);
+                    if let Some(prefs) = &mut this.prefs {
+                        prefs.part = Some(at);
+                    }
                     cx.notify();
                 }))
             }))
@@ -500,10 +508,12 @@ impl RoomWindow {
         let name = |part: &str| SharedString::from(format!("{part}-{id}"));
         let cli = self.clis.iter().find(|cli| cli.provider_id == id);
         let found = cli.is_some_and(|cli| cli.available);
+        let small = self.fits.window < 760.0;
         let state = if !meta.supports_cli() {
             if id == ProviderId::Ollama { "Local models".to_owned() } else if agent.saved == KeyStatus::Missing { "Needs an API key".into() } else { "API key saved".into() }
         } else {
             match cli {
+                Some(cli) if cli.available && small => "CLI detected".into(),
                 Some(cli) if cli.available => format!("CLI detected · {}", cli.version.as_deref().or(meta.cli_command).unwrap_or_default()),
                 Some(_) => "CLI unavailable".into(),
                 None => "Checking CLI…".into(),
@@ -544,8 +554,8 @@ impl RoomWindow {
             .gap(px(11.))
             .min_h(px(33.))
             .child(mark(&id, 20.0).when(!config.enabled, |this| this.opacity(0.6)))
-            .child(div().min_w(px(70.)).truncate().text_size(px(15.)).font_weight(FontWeight::MEDIUM).when(!config.enabled, |this| this.opacity(0.6)).child(meta.label))
-            .child(div().min_w_0().truncate().text_size(px(13.5)).text_color(c(if found { LIVE } else { MUTED })).child(state))
+            .child(div().min_w(px(70.)).truncate().text_size(px(15.)).font_weight(FontWeight::MEDIUM).when(!config.enabled, |this| this.opacity(0.6)).child(if small { meta.short_label } else { meta.label }))
+            .child(div().id(name("state")).min_w_0().truncate().text_size(px(13.5)).text_color(c(if found { LIVE } else { MUTED })).tooltip(tip(state.clone())).child(state))
             .children(newer.map(|u| link(name("newer"), format!("Update {} available", u.latest.as_deref().unwrap_or_default())).text_size(px(13.5)).on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, window, cx| {

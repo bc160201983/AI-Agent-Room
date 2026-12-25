@@ -88,15 +88,21 @@ pub struct ContextHealth {
     pub has_brief: bool,
 }
 
+/// The length of a text, but not more than this. The window asks for it at every picture, and a long answer doesn't have
+/// to be read to its end for that.
+fn up_to(text: &str, most: usize) -> usize {
+    text.encode_utf16().take(most).count()
+}
+
 pub fn context_health(room: &Room, budget_tokens: f64) -> ContextHealth {
     let budget_tokens = budget_tokens.max(4000.0);
     let (active, compacted) = active_messages(room);
     let mut chars = js_len(&memory_for_prompt(&room.memory));
     for message in &active {
-        chars += js_len(&message.content).min(6000);
-        chars += message.consultations.iter().flatten().map(|c| js_len(&c.answer).min(1500)).sum::<usize>();
+        chars += up_to(&message.content, 6000);
+        chars += message.consultations.iter().flatten().map(|c| up_to(&c.answer, 1500)).sum::<usize>();
         let diagnosis = message.war_room.as_ref().and_then(|war| war.synthesis.as_ref());
-        chars += diagnosis.map_or(0, |s| js_len(&s.content).min(2000));
+        chars += diagnosis.map_or(0, |s| up_to(&s.content, 2000));
     }
     let used_tokens = (chars as f64 / 4.0).ceil();
     let ratio = ((used_tokens / budget_tokens).min(1.5) * 1000.0).round() / 1000.0;
