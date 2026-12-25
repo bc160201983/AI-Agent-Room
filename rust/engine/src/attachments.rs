@@ -272,7 +272,8 @@ mod tests {
         // A room whose file is damaged keeps its waiting messages until it is restored.
         store.create_room("B", None, false).unwrap();
         let file = fs::read_dir(dir.path().join("rooms-v2")).unwrap().flatten().map(|entry| entry.path())
-            .find(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(&room.id))).unwrap();
+            // Not its backup, which is beside it.
+            .find(|path| path.extension().is_some_and(|end| end == "json") && fs::read_to_string(path).is_ok_and(|text| text.contains(&room.id))).unwrap();
         fs::write(file, "{ half").unwrap();
         assert_eq!(store.rooms.list(false).unwrap().damaged, 1);
         assert_eq!(queues(&store), read);
