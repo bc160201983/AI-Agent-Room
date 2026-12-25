@@ -92,13 +92,13 @@ pub fn answer(id: impl Into<ElementId>, text: SharedString, size: f32, cx: &Cont
 /// How an answer looks, and what its links do.
 pub fn style(answer: TextView, size: f32, cx: &Context<RoomWindow>) -> TextView {
     let view = cx.weak_entity();
-    let block = StyleRefinement::default().bg(c(WELL)).border_1().border_color(c(EDGE)).rounded(px(9.)).px(px(14.)).py(px(11.)).text_size(px(13.)).line_height(px(21.));
-    let mut table = StyleRefinement::default().border_color(c(EDGE)).rounded(px(9.));
+    let block = StyleRefinement::default().bg(c(WELL)).border_1().border_color(c(EDGE)).rounded(R_PART).px(px(12.)).py(px(8.)).text_size(SMALL).line_height(px(19.));
+    let mut table = StyleRefinement::default().border_color(c(EDGE)).rounded(R_PART);
     table.overflow.x = Some(Overflow::Scroll);
     let style = TextViewStyle {
-        highlight_theme: HighlightTheme::default_dark(),
+        highlight_theme: if dark() { HighlightTheme::default_dark() } else { HighlightTheme::default_light() },
         inline_code: HighlightStyle { background_color: Some(c(HOVER)), color: Some(c(TEXT)), ..Default::default() },
-        is_dark: true,
+        is_dark: dark(),
         ..Default::default()
     }
     .paragraph_gap(rems(size * 0.76 / 16.0))
@@ -114,7 +114,7 @@ pub fn style(answer: TextView, size: f32, cx: &Context<RoomWindow>) -> TextView 
         })
         .code_block_actions(|block: &CodeBlock, _, _| Clipboard::new("copy-code").value(block.code()).tooltip("Copy code"))
         .text_size(px(size))
-        .line_height(px(size * 1.62))
+        .line_height(px((size * 1.6).round()))
         .text_color(c(BODY))
 }
 

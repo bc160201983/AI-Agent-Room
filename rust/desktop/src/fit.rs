@@ -9,18 +9,28 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// The width of the side bar until it is dragged.
-const BAR: f32 = 268.0;
+const BAR: f32 = 240.0;
 /// The narrowest and the widest side bar.
-const BARS: (f32, f32) = (220.0, 520.0);
+const BARS: (f32, f32) = (208.0, 480.0);
 /// What a conversation needs, so that it can be read and answered.
 const ROOM: f32 = 470.0;
 /// What a project's page needs for a list with an issue beside it.
 const PAGE: f32 = 580.0;
 /// The narrowest panel.
-const PANEL: f32 = 344.0;
+const PANEL: f32 = 352.0;
+/// The narrowest panel that has the place of the room. The line over it needs this much.
+const ALONE: f32 = 400.0;
 /// What stays free beside a side bar that is open over the room, to click it away.
 const BESIDE: f32 = 60.0;
 const FILE: &str = "layout.json";
+/// What the file calls the choice between light and dark. An older version doesn't know it and leaves it out.
+const LOOK: &str = "theme";
+
+/// Light or dark, before the folder is open.
+pub fn saved_look(folder: &std::path::Path) -> Look {
+    let text = std::fs::read_to_string(folder.join(FILE)).unwrap_or_default();
+    Look::read(serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default().get(LOOK))
+}
 
 /// How wide the user dragged things. The rest has its own width.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -36,8 +46,8 @@ impl Widths {
         Self { bar: width("sidebar"), panel: width("panel"), board: width("board") }
     }
 
-    fn saved(self) -> BTreeMap<&'static str, f32> {
-        [("sidebar", self.bar), ("panel", self.panel), ("board", self.board)].into_iter().filter_map(|(name, width)| Some((name, width?.round()))).collect()
+    fn saved(self) -> BTreeMap<&'static str, serde_json::Value> {
+        [("sidebar", self.bar), ("panel", self.panel), ("board", self.board)].into_iter().filter_map(|(name, width)| Some((name, width?.round().into()))).collect()
     }
 
     fn bar(self) -> f32 {
@@ -86,6 +96,13 @@ pub struct Fits {
     pub main: f32,
 }
 
+impl Fits {
+    /// How wide the line over the cards is.
+    pub fn top(self) -> f32 {
+        self.window - if self.bar { self.side } else { 0.0 } - crate::frame::BUTTONS
+    }
+}
+
 /// The room comes first. A wide panel gives way, then a wide side bar. When that isn't enough the side bar goes, and
 /// then the panel takes the room's place.
 fn fits(window: f32, bar: bool, wide: f32, wish: Option<Wish>, page: bool) -> Fits {
@@ -98,8 +115,8 @@ fn fits(window: f32, bar: bool, wide: f32, wish: Option<Wish>, page: bool) -> Fi
     });
     let left = window - panel;
     if wish.is_some() && left < needs {
-        let bar = bar && window - slim >= PANEL;
-        return Fits { window, bar, side: wide.min(window - if bar { PANEL } else { BESIDE }), panel, least, alone: true, main: 0.0 };
+        let bar = bar && window - slim >= ALONE;
+        return Fits { window, bar, side: wide.min(window - if bar { ALONE } else { BESIDE }), panel, least, alone: true, main: 0.0 };
     }
     let bar = bar && left - slim >= needs;
     let side = wide.min(if bar { left - needs } else { window - BESIDE });
@@ -112,7 +129,7 @@ fn dragged(edge: Edge, x: f32, fits: Fits, page: bool) -> f32 {
     let needs = if page { PAGE } else { ROOM };
     match edge {
         Edge::Bar => {
-            let most = fits.window - if !fits.bar { BESIDE } else if fits.alone { PANEL } else { fits.least + needs };
+            let most = fits.window - if !fits.bar { BESIDE } else if fits.alone { ALONE } else { fits.least + needs };
             x.clamp(BARS.0, most.clamp(BARS.0, BARS.1))
         }
         Edge::Panel => (fits.window - x).clamp(PANEL, (fits.window - needs - if fits.bar { fits.side } else { 0.0 }).max(PANEL)),
@@ -151,7 +168,7 @@ impl RoomWindow {
         if self.on_board() {
             return Some(Wish { width: self.widths.board.unwrap_or((window * 0.44).min(660.0)), least: 400.0 });
         }
-        let own = if self.room().board().is_some() { 382.0 } else { PANEL };
+        let own = if self.room().board().is_some() { 384.0 } else { PANEL };
         Some(Wish { width: self.widths.panel.unwrap_or(own).max(PANEL), least: own })
     }
 
@@ -167,7 +184,8 @@ impl RoomWindow {
 
     pub fn read_widths(&mut self) {
         if let Some(engine) = &self.engine {
-            self.widths = Widths::read(&engine.store.read_object(FILE));
+            let saved = engine.store.read_object(FILE);
+            (self.widths, self.look) = (Widths::read(&saved), Look::read(saved.get(LOOK)));
         }
     }
 
@@ -186,7 +204,7 @@ impl RoomWindow {
 
     /// Moves an edge with the pointer, and saves where it is once it was let go.
     pub fn drag_edge(&mut self, edge: Edge, x: Pixels, cx: &mut Context<Self>) {
-        let width = dragged(edge, f32::from(x), self.fits, self.github.open.is_some());
+        let width = dragged(edge, f32::from(x) + GAP / 2.0, self.fits, self.github.open.is_some());
         self.set_width(edge, Some(width), cx);
         if self.moving.is_none() {
             self.moving = Some(edge);
@@ -212,31 +230,40 @@ impl RoomWindow {
         }
     }
 
+    /// Paints the window light or dark at once, and saves the choice.
+    pub fn choose_look(&mut self, look: Look, window: &Window, cx: &mut Context<Self>) {
+        self.look = look;
+        paint(look, window.appearance(), cx);
+        self.keep_widths();
+        cx.notify();
+    }
+
     fn keep_widths(&self) {
         let Some(engine) = self.engine.clone() else { return };
-        let widths = self.widths.saved();
+        let mut widths = self.widths.saved();
+        widths.extend(self.look.saved().map(|look| (LOOK, look.into())));
         std::thread::spawn(move || drop(engine.store.write_json(FILE, &widths)));
     }
 
     /// The line between two parts of the window, which can be dragged.
     pub fn edge(&self, edge: Edge, cx: &Context<Self>) -> Stateful<Div> {
         let (name, at) = match edge {
-            Edge::Bar => ("Resize the sidebar", self.fits.side - 1.0),
+            Edge::Bar => ("Resize the sidebar", self.fits.side),
             Edge::Panel => ("Resize the panel", self.fits.window - self.fits.panel),
         };
-        let line = div().absolute().top_0().bottom_0().left(px(2.)).w(px(2.));
+        let line = div().absolute().top_0().bottom_0().left(px(3.)).w(px(2.)).rounded_full();
         named(div().id(name).role(Role::Splitter).aria_label(name), &name.into())
             .group("edge")
             .absolute()
-            .top_0()
-            .bottom_0()
-            // The line is in the middle, and a little of both sides can be grabbed too.
-            .left(px(at - 3.0))
-            .w(px(8.))
+            .top(px(TOP + R_CARD.as_f32()))
+            .bottom(px(GAP + R_CARD.as_f32()))
+            // It fills the space between two cards, with the line in the middle.
+            .left(px(at - GAP))
+            .w(px(GAP))
             .occlude()
             .cursor_col_resize()
             .tooltip(tip("Drag to resize. Double-click for the usual width."))
-            .child(if self.moving == Some(edge) { line.bg(c(FAINT)) } else { line.group_hover("edge", |s| s.bg(c(IDLE))) })
+            .child(if self.moving == Some(edge) { line.bg(c(FOCUS)) } else { line.group_hover("edge", |s| s.bg(c(EDGE_STRONG))) })
             .on_drag(edge, |_, _, _, cx| cx.new(|_| Unseen))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 {
@@ -297,13 +324,13 @@ mod tests {
         let shape = |it: Fits| (it.bar, it.side, it.panel, it.alone, it.main);
         let usual = |window: f32, panel: bool| shape(fits(window, true, BAR, wish(PANEL, PANEL).filter(|_| panel), false));
         // Everything fits in a wide window.
-        assert_eq!(usual(1430.0, true), (true, 268.0, 344.0, false, 818.0));
+        assert_eq!(usual(1430.0, true), (true, 240.0, 352.0, false, 838.0));
         // Half of a wide screen: the side bar makes place for the panel, and comes back when it closes.
-        assert_eq!(usual(1024.0, true), (false, 268.0, 344.0, false, 680.0));
-        assert_eq!(usual(1024.0, false), (true, 268.0, 0.0, false, 756.0));
+        assert_eq!(usual(1024.0, true), (false, 240.0, 352.0, false, 672.0));
+        assert_eq!(usual(1024.0, false), (true, 240.0, 0.0, false, 784.0));
         // In a small one the panel takes the room's place.
-        assert_eq!(usual(800.0, true), (true, 268.0, 344.0, true, 0.0));
-        assert_eq!(usual(600.0, true), (false, 268.0, 344.0, true, 0.0));
+        assert_eq!(usual(800.0, true), (true, 240.0, 352.0, true, 0.0));
+        assert_eq!(usual(600.0, true), (false, 240.0, 352.0, true, 0.0));
         // A hidden side bar stays hidden.
         assert!(!fits(2048.0, false, BAR, None, false).bar);
         // A project's page has two columns, so it needs more.
@@ -311,9 +338,9 @@ mod tests {
         // What was dragged wide gives way in a smaller window before anything goes: the panel first, then the side bar.
         assert_eq!(shape(fits(1700.0, true, 400.0, wish(800.0, PANEL), false)), (true, 400.0, 800.0, false, 500.0));
         assert_eq!(shape(fits(1430.0, true, 400.0, wish(800.0, PANEL), false)), (true, 400.0, 560.0, false, 470.0));
-        assert_eq!(shape(fits(1150.0, true, 400.0, wish(800.0, PANEL), false)), (true, 336.0, 344.0, false, 470.0));
+        assert_eq!(shape(fits(1150.0, true, 400.0, wish(800.0, PANEL), false)), (true, 328.0, 352.0, false, 470.0));
         for window in 600..2600 {
-            for asks in [None, wish(PANEL, PANEL), wish(382.0, 382.0), wish(660.0, 400.0), wish(1500.0, PANEL)] {
+            for asks in [None, wish(PANEL, PANEL), wish(384.0, 384.0), wish(660.0, 400.0), wish(1500.0, PANEL)] {
                 for (wide, page) in [(BARS.0, false), (BAR, false), (BAR, true), (BARS.1, false), (BARS.1, true)] {
                     let it = fits(window as f32, true, wide, asks, page);
                     assert!(it.alone || it.main >= if page { PAGE } else { ROOM }, "{window} {asks:?} {it:?}");
@@ -356,7 +383,7 @@ mod tests {
     #[test]
     fn a_wide_panel_gives_way_to_the_side_bar() {
         let before = fits(1430.0, true, BAR, wish(800.0, PANEL), false);
-        assert_eq!((before.side, before.panel, before.main), (268.0, 692.0, 470.0));
+        assert_eq!((before.side, before.panel, before.main), (240.0, 720.0, 470.0));
         let wide = dragged(Edge::Bar, 400.0, before, false);
         let after = fits(1430.0, true, wide, wish(800.0, PANEL), false);
         assert_eq!((after.side, after.panel, after.main), (400.0, 560.0, 470.0));

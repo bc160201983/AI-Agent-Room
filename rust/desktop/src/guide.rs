@@ -34,27 +34,27 @@ static NOTES: [(&str, &str); 3] = [
 const COSTS: &str = "Costs are estimates based on each provider’s listed prices. CLI subscription charges and calls without usage data may differ from the estimate.";
 
 fn text(words: impl Into<SharedString>) -> Div {
-    div().mt(px(3.)).text_size(px(13.5)).line_height(px(21.5)).text_color(c(MUTED)).child(words.into())
+    div().mt(px(2.)).text_size(BASE).line_height(px(20.)).text_color(c(MUTED)).child(words.into())
 }
 
 impl RoomWindow {
     pub fn render_guide(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let title = |words: &'static str| div().font_weight(FontWeight::MEDIUM).child(words);
         let articles = GUIDE.iter().map(|(glyph, name, body)| {
-            div().flex().gap(px(14.)).py(px(15.)).border_b_1().border_color(c(LINE)).child(icon(*glyph, 17.0, MUTED).mt(px(2.))).child(div().flex_1().min_w_0().child(title(name)).child(text(crate::here(body))))
+            div().flex().gap(px(12.)).py(px(12.)).border_b_1().border_color(c(LINE)).child(icon(*glyph, 16.0, MUTED).mt(px(2.))).child(div().flex_1().min_w_0().child(title(name)).child(text(crate::here(body))))
         });
         let keys = [("Enter", "Send"), ("Shift + Enter", "New line"), ("Ctrl + N", "New room"), ("Ctrl + K", "Search"), ("Esc", "Close or stop")];
         let keys = keys.map(|(keys, does)| div().flex().items_center().gap(px(6.)).child(key(crate::here(keys))).child(does));
         dialog(660., "Quick guide", cx)
-            .px(px(28.))
+            .px(px(24.))
             .child(
                 div().id("guide-text").max_h(window.viewport_size().height * 0.87 - px(100.)).overflow_y_scrollbar().child(
                     div()
-                        .pr(px(14.))
+                        .pr(px(12.))
                         .children(articles)
-                        .children(NOTES.iter().map(|(name, body)| div().mt(px(18.)).child(title(name)).child(text(*body))))
+                        .children(NOTES.iter().map(|(name, body)| div().mt(px(16.)).child(title(name)).child(text(*body))))
                         .child(text(COSTS).mt(px(12.)))
-                        .child(div().flex().flex_wrap().justify_between().gap(px(10.)).mt(px(18.)).text_size(px(13.)).text_color(c(MUTED)).children(keys)),
+                        .child(div().flex().flex_wrap().justify_between().gap(px(8.)).mt(px(16.)).text_size(SMALL).text_color(c(MUTED)).children(keys)),
                 ),
             )
             .into_any_element()
@@ -63,5 +63,5 @@ impl RoomWindow {
 
 /// A key's name, with an edge like a key.
 pub fn key(name: impl Into<SharedString>) -> Div {
-    div().flex_none().px(px(6.)).py(px(1.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(5.)).text_size(px(12.)).line_height(px(17.)).text_color(c(SOFT)).whitespace_nowrap().child(name.into())
+    div().flex_none().px(px(6.)).py(px(1.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_SIGN).text_size(SMALL).line_height(px(16.)).text_color(c(SOFT)).whitespace_nowrap().child(name.into())
 }

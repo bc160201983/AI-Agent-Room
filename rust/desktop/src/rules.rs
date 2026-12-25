@@ -122,11 +122,11 @@ impl RoomWindow {
             .role(Role::Switch)
             .flex()
             .items_start()
-            .gap(px(14.))
-            .py(px(11.))
+            .gap(px(12.))
+            .py(px(8.))
             .border_b_1()
             .border_color(c(LINE))
-            .child(div().flex_1().min_w_0().child(div().text_size(px(14.)).child(name)).child(div().mt(px(2.)).text_size(px(13.)).line_height(px(19.)).text_color(c(MUTED)).child(about)))
+            .child(div().flex_1().min_w_0().child(div().text_size(BASE).child(name)).child(div().mt(px(2.)).text_size(SMALL).line_height(px(18.)).text_color(c(MUTED)).child(about)))
             .child(div().pt(px(2.)).child(switch(on, !usable)));
         if usable { row.on_click(cx.listener(move |this, _, _, cx| this.pick(cx, |setup| flip(&mut setup.rules)))) } else { row.cursor_default() }
     }
@@ -143,13 +143,13 @@ impl RoomWindow {
             1 => "Once".into(),
             n => format!("Up to {n} times"),
         };
-        let trigger = select("rule-retries", format!("Retries, {}", tries(retries))).child(div().flex_1().child(tries(retries))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select("rule-retries", format!("Retries, {}", tries(retries))).child(div().flex_1().child(tries(retries))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
         let retry = self.menu(Menu::Setup("retries"), Anchor::TopLeft, trigger, move |_, _, cx| {
             sheet(240.).children((0..=5).map(|n| Item::new(("retry", n), tries(n)).chosen(n == retries).on(cx, move |this, _, cx| this.pick(cx, |setup| setup.rules.rules.retries = (n as f64).into())))).into_any_element()
         }, cx)
         .trigger_style(StyleRefinement::default().w_full());
         let chosen = rules.reviewer.as_ref().map(|r| r.provider_id.clone());
-        let trigger = select("rule-reviewer", "Who reviews").children(chosen.as_ref().map(|id| mark(id, 16.0))).child(div().flex_1().child(chosen.as_ref().map_or("Any other agent".to_owned(), |id| short_label(id).into()))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select("rule-reviewer", "Who reviews").children(chosen.as_ref().map(|id| mark(id, 16.0))).child(div().flex_1().child(chosen.as_ref().map_or("Any other agent".to_owned(), |id| short_label(id).into()))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
         let reviewer = self.menu(Menu::Setup("reviewer"), Anchor::TopLeft, trigger, move |this, _, cx| {
             let any = Item::new("reviewer-any", "Any other agent").detail("Never the one that did the work").chosen(chosen.is_none()).on(cx, |this, _, cx| this.pick(cx, |setup| setup.rules.rules.reviewer = None));
             let list: Vec<AgentChoice> = this.connected().into_iter().map(|a| AgentChoice { provider_id: a.id.clone(), model: a.model.clone(), reasoning_effort: a.reasoning_effort.clone(), ..Default::default() }).collect();
@@ -179,7 +179,7 @@ impl RoomWindow {
             let (id, duty) = (agent.provider_id.clone(), fields.duty(&agent.provider_id));
             let names: [&'static str; 5] = ["duty-0", "duty-1", "duty-2", "duty-3", "duty-4"];
             let name = names[at.min(4)];
-            let trigger = select(name, format!("{}, {}", short_label(&agent.provider_id), duty_name(&duty))).w(px(170.)).h(px(32.)).child(div().flex_1().child(duty_name(&duty))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+            let trigger = select(name, format!("{}, {}", short_label(&agent.provider_id), duty_name(&duty))).w(px(170.)).h(px(28.)).child(div().flex_1().child(duty_name(&duty))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
             let agent = id.clone();
             let choice = self.menu(Menu::Setup(name), Anchor::TopRight, trigger, move |_, _, cx| {
                 sheet(240.)
@@ -198,16 +198,16 @@ impl RoomWindow {
                     }))
                     .into_any_element()
             }, cx);
-            div().flex().items_center().gap(px(11.)).min_h(px(44.)).pl(px(11.)).pr(px(6.)).when(at > 0, |this| this.border_t_1().border_color(c(EDGE))).child(mark(&id, 17.0)).child(div().flex_1().child(short_label(&id).to_owned())).child(choice)
+            div().flex().items_center().gap(px(8.)).min_h(px(40.)).pl(px(8.)).pr(px(6.)).when(at > 0, |this| this.border_t_1().border_color(c(EDGE))).child(mark(&id, 17.0)).child(div().flex_1().child(short_label(&id).to_owned())).child(choice)
         });
         let right = column()
-            .gap(px(19.))
+            .gap(px(16.))
             .when(!fields.on, |this| this.opacity(0.45))
             .child(field("Who reviews").child(reviewer).child(hint("If its plan limit is used up, the next agent reviews instead.")))
-            .child(field("What each agent is for").child(div().border_1().border_color(c(EDGE)).rounded(px(9.)).children(duties)).child(hint("Work goes to agents that suit it first. Someone else only steps in when nobody else is there.")))
+            .child(field("What each agent is for").child(div().border_1().border_color(c(EDGE)).rounded(R_PART).children(duties)).child(hint("Work goes to agents that suit it first. Someone else only steps in when nobody else is there.")))
             .child(field("Try again by itself").child(retry).child(hint("A task that isn’t accepted goes back with the reason. From the second time, another agent tries.")))
-            .child(div().flex().gap(px(14.)).child(limit("Minutes for one run", &fields.minutes, "New tasks stop. Work underway finishes.")).child(limit("Dollars for one run", &fields.spend, "Counts API costs. Plans cost nothing extra.")));
-        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(26.)).pt(px(2.)).pb(px(22.)).child(left).child(right)
+            .child(div().flex().gap(px(12.)).child(limit("Minutes for one run", &fields.minutes, "New tasks stop. Work underway finishes.")).child(limit("Dollars for one run", &fields.spend, "Counts API costs. Plans cost nothing extra.")));
+        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(24.)).pt(px(2.)).pb(px(20.)).child(left).child(right)
     }
 
     pub fn checks_page(&self, setup: &Setup, cx: &Context<Self>) -> Div {
@@ -215,23 +215,23 @@ impl RoomWindow {
         let bench = fields.rules.benchmark.clone().unwrap_or_default();
         let usable = fields.on && fields.measures;
         let list = |name: &'static str, state: &Entity<TextareaState>, about: &'static str| {
-            field(name).child(div().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(state).appearance(false).bordered(false).aria_label(name).text_size(px(13.5)).line_height(px(20.)))).child(hint(about))
+            field(name).child(div().border_1().border_color(c(EDGE_STRONG)).rounded(R_PART).bg(c(WELL)).child(Textarea::new(state).appearance(false).bordered(false).aria_label(name).text_size(BASE).line_height(px(19.)))).child(hint(about))
         };
         let small = self.fits.window < 760.0;
-        let column = || div().map(|this| if small { this.w_full().flex_none() } else { this.flex_1().min_w_0() }).flex().flex_col().gap(px(17.));
+        let column = || div().map(|this| if small { this.w_full().flex_none() } else { this.flex_1().min_w_0() }).flex().flex_col().gap(px(16.));
         let left = column()
             .child(self.rule("bench-on", "Benchmark", "Measures the project with a command and keeps every result. A task that makes it worse is not accepted.", fields.measures, fields.on, |f| f.measures = !f.measures, cx))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(17.))
+                    .gap(px(16.))
                     .when(!usable, |this| this.opacity(0.45))
                     .child(field("Command").child(well(Input::new(&fields.bench).aria_label("Benchmark command"))).child(hint("It runs without asking, like a command you type.")))
                     .child(
                         div()
                             .flex()
-                            .gap(px(14.))
+                            .gap(px(12.))
                             .child(field("Word beside the number").flex_1().child(well(Input::new(&fields.label).aria_label("Word beside the number"))).child(hint("Empty takes the last number.")))
                             .child(field("Percent worse is still fine").flex_1().child(well(Input::new(&fields.tolerance).aria_label("Percent worse is still fine"))).child(hint("Measurements always vary a little."))),
                     )
@@ -241,7 +241,7 @@ impl RoomWindow {
         let right = column()
             .child(list("Commands that always run", &fields.run, "They run without asking, whatever the autonomy. Anything joined to them with && or > still asks."))
             .child(list("Commands that always ask", &fields.ask, "You approve these every time, even with Full access. This wins over the list above."));
-        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(26.)).pt(px(2.)).pb(px(22.)).child(left).child(right)
+        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(24.)).pt(px(2.)).pb(px(20.)).child(left).child(right)
     }
 }
 
@@ -288,11 +288,11 @@ pub fn benchmark_history(stream: &Workstream) -> Option<Div> {
         div()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .py(px(5.))
+            .gap(px(8.))
+            .py(px(4.))
             .border_b_1()
             .border_color(c(LINE))
-            .text_size(px(13.))
+            .text_size(SMALL)
             .child(div().flex_1().min_w_0().truncate().child(run.task.clone().unwrap_or_else(|| "Project".into())))
             .when(run.regression, |this| this.child(div().flex_none().text_color(c(BAD)).child("Worse")))
             .child(div().flex_none().child(named(*run.value)))
@@ -301,7 +301,7 @@ pub fn benchmark_history(stream: &Workstream) -> Option<Div> {
     Some(
         div()
             .child(heading("Benchmark"))
-            .child(div().flex().items_baseline().gap(px(9.)).child(div().text_size(px(23.)).line_height(px(31.)).child(named(last))).child(div().text_size(px(13.)).text_color(c(MUTED)).child(summary)))
+            .child(div().flex().items_baseline().gap(px(8.)).child(div().text_size(HEAD).line_height(px(31.)).child(named(last))).child(div().text_size(SMALL).text_color(c(MUTED)).child(summary)))
             .child(div().my(px(8.)).child(plot))
             .children(rows),
     )
@@ -333,12 +333,12 @@ pub fn agent_history(room: &Room) -> Option<Div> {
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .py(px(7.))
+                .gap(px(8.))
+                .py(px(6.))
                 .border_b_1()
                 .border_color(c(LINE))
                 .child(mark(&id, 16.0))
-                .child(div().flex_1().min_w_0().child(short_label(&id).to_owned()).child(div().text_size(px(13.)).text_color(c(MUTED)).child(words)))
+                .child(div().flex_1().min_w_0().child(short_label(&id).to_owned()).child(div().text_size(SMALL).text_color(c(MUTED)).child(words)))
                 .child(div().flex_none().child(duration(time)))
                 .child(div().flex_none().child(usd(cost)))
         }))

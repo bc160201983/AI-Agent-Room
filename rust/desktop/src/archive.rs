@@ -173,7 +173,7 @@ impl RoomWindow {
                         .mt(px(20.))
                         .child(button("keep-it", "Cancel", false).child("Cancel").on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))))
                         .child(button("archive-instead", "Archive instead", false).child("Archive instead").on_click(answer(false)))
-                        .child(plain("delete-for-good", "Delete for good").border_color(c(BAD)).bg(c(BAD)).text_color(c(0x2a0f0b)).child("Delete").on_click(answer(true))),
+                        .child(plain("delete-for-good", "Delete for good").border_color(c(BAD_FILL)).bg(c(BAD_FILL)).text_color(c(ON_ACCENT)).child("Delete").on_click(answer(true))),
                 )
                 .into_any_element(),
         )
@@ -257,7 +257,7 @@ impl RoomWindow {
     }
 
     pub fn render_archive(&self, archive: &Archive, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let words = |text: &'static str| div().text_size(px(13.5)).line_height(px(21.)).text_color(c(MUTED)).child(text);
+        let words = |text: &'static str| div().text_size(BASE).line_height(px(20.)).text_color(c(MUTED)).child(text);
         let all = archive.rooms.as_deref().unwrap_or_default();
         let query = archive.query.read(cx).value().trim().to_lowercase();
         let searching = all.len() > 4;
@@ -270,12 +270,12 @@ impl RoomWindow {
                 return line
                     .gap(px(8.))
                     .px(px(8.))
-                    .py(px(11.))
-                    .text_size(px(13.5))
-                    .line_height(px(19.5))
+                    .py(px(8.))
+                    .text_size(BASE)
+                    .line_height(px(19.))
                     .child(div().flex_1().min_w_0().child(format!("Delete {} permanently? It can’t be restored afterwards. Project files are not touched.", room.name)))
-                    .child(plain("delete-room", "Delete for good").min_h(px(30.)).px(px(12.)).border_color(c(BAD)).bg(c(BAD)).text_color(c(0x2a0f0b)).child("Delete").on_click(cx.listener(move |this, _, window, cx| this.purge(id.clone(), name.clone(), window, cx))))
-                    .child(small("keep-room", "Keep the room", false).min_h(px(30.)).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                    .child(plain("delete-room", "Delete for good").min_h(px(28.)).px(px(12.)).border_color(c(BAD_FILL)).bg(c(BAD_FILL)).text_color(c(ON_ACCENT)).child("Delete").on_click(cx.listener(move |this, _, window, cx| this.purge(id.clone(), name.clone(), window, cx))))
+                    .child(small("keep-room", "Keep the room", false).min_h(px(28.)).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
                         if let Some(archive) = this.archive() {
                             archive.purging = None;
                         }
@@ -289,15 +289,15 @@ impl RoomWindow {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(13.))
+                    .gap(px(12.))
                     .px(px(8.))
-                    .py(px(10.))
-                    .rounded(px(8.))
-                    .hover(|s| s.bg(rgba(0xffffff07)))
+                    .py(px(8.))
+                    .rounded(R_PART)
+                    .hover(|s| s.bg(c(TINT)))
                     .on_click(cx.listener(move |this, _, window, cx| this.restore(id.clone(), window, cx)))
-                    .child(icon(glyph::ARCHIVE_RESTORE, 17.0, MUTED))
-                    .child(div().flex_1().min_w_0().child(room.name.clone()).child(div().mt(px(2.)).text_size(px(12.5)).text_color(c(MUTED)).child(date_time(room.at))))
-                    .child(div().flex_none().text_size(px(13.)).text_color(c(MUTED)).child("Restore")),
+                    .child(icon(glyph::ARCHIVE_RESTORE, 16.0, MUTED))
+                    .child(div().flex_1().min_w_0().child(room.name.clone()).child(div().mt(px(2.)).text_size(SMALL).text_color(c(MUTED)).child(date_time(room.at))))
+                    .child(div().flex_none().text_size(SMALL).text_color(c(MUTED)).child("Restore")),
             )
             .child(small_button(SharedString::from(format!("purge-{}", room.id)), glyph::TRASH_2, 16.0, format!("Delete {} permanently", room.name)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(archive) = this.archive() {
@@ -309,13 +309,13 @@ impl RoomWindow {
         dialog(460., "Archive & checkpoints", cx)
             .when(archive.damaged > 0, |this| {
                 this.child(
-                    div().flex().items_center().justify_between().gap(px(12.)).mb(px(12.)).px(px(12.)).py(px(10.)).border_1().border_color(rgba(0xf5b84f55)).rounded(px(9.)).text_size(px(13.5)).line_height(px(19.5))
+                    div().flex().items_center().justify_between().gap(px(12.)).mb(px(12.)).px(px(12.)).py(px(8.)).border_1().border_color(c(ASK_SOFT)).rounded(R_PART).text_size(BASE).line_height(px(19.))
                         .child(div().flex_1().min_w_0().child(damaged(archive.damaged)))
                         .child(small("restore-archive-backup", "Restore backup", false).child("Restore backup").on_click(cx.listener(|this, _, window, cx| this.recover(window, cx)))),
                 )
             })
             .child(words(if archive.rooms.is_none() { "Looking in the archive…" } else if all.is_empty() { "Use Room actions to archive a room or save a checkpoint." } else { "Restoring opens the saved room. Your project files stay unchanged." }).mb(px(12.)))
-            .when(searching, |this| this.child(well(Input::new(&archive.query).aria_label("Search the archive").prefix(icon(glyph::SEARCH, 15.0, MUTED))).h(px(34.)).mb(px(8.))))
+            .when(searching, |this| this.child(well(Input::new(&archive.query).aria_label("Search the archive").prefix(icon(glyph::SEARCH, 14.0, MUTED))).h(px(30.)).mb(px(8.))))
             .child(div().id("archive-list").max_h(window.viewport_size().height * 0.8 - px(150.)).overflow_y_scrollbar().children(list))
             .when(none, |this| this.child(words("No archived room matches.")))
             .into_any_element()
@@ -333,10 +333,10 @@ pub fn dialog(width: f32, title: &'static str, cx: &Context<RoomWindow>) -> Stat
         .p(px(20.))
         .border_1()
         .border_color(c(EDGE_STRONG))
-        .rounded(px(14.))
+        .rounded(R_SHEET)
         .bg(c(CARD))
-        .shadow_lg()
-        .child(div().flex().items_center().justify_between().mb(px(12.)).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(title).child(icon_button("close-dialog", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))))
+        .shadow(float())
+        .child(div().flex().items_center().justify_between().mb(px(12.)).text_size(TITLE).font_weight(FontWeight::MEDIUM).child(title).child(icon_button("close-dialog", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))))
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use crate::format::grouped;
 use crate::glyphs as glyph;
-use crate::icons::{Glyph, icon, mark, spinner};
+use crate::icons::{Glyph, icon, mark, spinner, tile};
 use crate::inspector::Panel;
 use crate::live::{Back, REVIEW_FILES};
 use crate::menu::{Item, Menu, button, chip, rule, sheet, switch, title, words};
@@ -241,7 +241,7 @@ pub fn autonomy_rows(value: &Autonomy, choose: fn(&mut RoomWindow, Autonomy, &mu
 
 /// How full the context is, as a small ring.
 fn context_ring(percent: f64) -> impl IntoElement {
-    crate::icons::arc(18.0, 2.2, 0.0, (percent / 100.0) as f32, c(0x3a3a41), c(if percent >= 80.0 { ASK } else { 0xa4a4ad }))
+    crate::icons::arc(18.0, 2.2, 0.0, (percent / 100.0) as f32, c(IDLE), c(if percent >= 80.0 { ASK } else { FAINT }))
 }
 
 /// Whether Gemini's program is Antigravity, which has effort levels that Gemini CLI lacks.
@@ -910,11 +910,11 @@ impl RoomWindow {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .min_h(px(31.))
+                .min_h(px(28.))
                 .child(div().id(SharedString::from(format!("waiting-{key}"))).flex_1().min_w_0().truncate().tooltip(tip(item.text.chars().take(600).collect::<String>())).child(if item.text.is_empty() { "Attached files".to_owned() } else { item.text.split_whitespace().collect::<Vec<_>>().join(" ") }))
-                .when(files > 0, |this| this.child(div().flex().items_center().gap(px(4.)).mr(px(6.)).text_size(px(13.)).text_color(c(MUTED)).child(icon(glyph::PAPERCLIP, 12.0, MUTED)).child(files.to_string())));
+                .when(files > 0, |this| this.child(div().flex().items_center().gap(px(4.)).mr(px(6.)).text_size(SMALL).text_color(c(MUTED)).child(icon(glyph::PAPERCLIP, 12.0, MUTED)).child(files.to_string())));
             if self.live.passed.contains(&key) {
-                return line.child(div().flex_none().mr(px(6.)).text_size(px(13.)).text_color(c(LIVE)).child("Agent reads this at its next step"));
+                return line.child(div().flex_none().mr(px(6.)).text_size(SMALL).text_color(c(LIVE)).child("Agent reads this at its next step"));
             }
             line.when(busy && !paused, |this| {
                 let send = pressable(SharedString::from(format!("now-{key}")), "Send to the agent now")
@@ -922,14 +922,14 @@ impl RoomWindow {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(27.))
-                    .px(px(10.))
+                    .h(px(24.))
+                    .px(px(8.))
                     .border_1()
                     .border_color(c(EDGE_STRONG))
-                    .rounded(px(7.))
-                    .text_size(px(13.))
+                    .rounded(R_PART)
+                    .text_size(SMALL)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(icon(glyph::MESSAGE_SQUARE_SHARE, 13.0, MUTED))
+                    .child(icon(glyph::MESSAGE_SQUARE_SHARE, 14.0, MUTED))
                     .child("Send now");
                 this.child(if files > 0 {
                     send.opacity(0.4).cursor_default().tooltip(tip("Messages with files send when the agents finish"))
@@ -945,24 +945,24 @@ impl RoomWindow {
             .mx(px(12.))
             .pt(px(8.))
             .pr(px(8.))
-            .pb(px(7.))
-            .pl(px(15.))
+            .pb(px(6.))
+            .pl(px(12.))
             .border_1()
             .border_b_0()
             .border_color(c(EDGE))
-            .when(!docked, |this| this.rounded_t(px(12.)))
+            .when(!docked, |this| this.rounded_t(R_CARD))
             .bg(c(CARD))
-            .text_size(px(14.))
+            .text_size(BASE)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(9.))
-                    .min_h(px(28.))
+                    .gap(px(8.))
+                    .min_h(px(24.))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(if paused { "Paused" } else { "Up next" }))
                     .child(div().flex_1().min_w_0().truncate().text_color(c(MUTED)).child(if paused { "These messages won’t send until you resume." } else { "Sends when the agents finish." }))
                     .when(paused, |this| {
-                        this.child(button("resume", "Resume", true).min_h(px(28.)).px(px(11.)).rounded(px(7.)).child(icon(glyph::PLAY, 13.0, INK)).child("Resume").on_click(cx.listener(move |this, _, window, cx| {
+                        this.child(button("resume", "Resume", true).min_h(px(24.)).px(px(8.)).rounded(R_PART).child(icon(glyph::PLAY, 14.0, ON_ACCENT)).child("Resume").on_click(cx.listener(move |this, _, window, cx| {
                             this.live.paused.remove(&resume);
                             this.send_waiting(window, cx);
                             cx.notify();
@@ -991,25 +991,25 @@ impl RoomWindow {
                     .id(SharedString::from(format!("file-{}", file.name)))
                     .flex()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(8.))
                     .max_w(px(235.))
                     .pl(px(8.))
-                    .pr(px(5.))
-                    .py(px(5.))
+                    .pr(px(4.))
+                    .py(px(4.))
                     .border_1()
                     .border_color(c(EDGE_STRONG))
-                    .rounded(px(9.))
+                    .rounded(R_PART)
                     .bg(c(WELL))
                     .tooltip(tip(file.name.clone()))
                     .child(match self.writing.pictures.get(&key) {
-                        Some(picture) => img(picture.clone()).size(px(32.)).flex_none().rounded(px(5.)).object_fit(ObjectFit::Cover).into_any_element(),
-                        None => icon(glyph::FILE_TEXT, 19.0, MUTED).into_any_element(),
+                        Some(picture) => img(picture.clone()).size(px(32.)).flex_none().rounded(R_SIGN).object_fit(ObjectFit::Cover).into_any_element(),
+                        None => icon(glyph::FILE_TEXT, 16.0, MUTED).into_any_element(),
                     })
                     .child(
                         div()
                             .min_w_0()
-                            .child(div().truncate().text_size(px(13.)).child(short))
-                            .child(div().flex().gap(px(4.)).text_size(px(11.5)).text_color(c(MUTED)).child(crate::format::file_size(file.size)).when(cut, |this| this.child(div().text_color(c(ASK)).child("· Excerpt")))),
+                            .child(div().truncate().text_size(SMALL).child(short))
+                            .child(div().flex().gap(px(4.)).text_size(SMALL).text_color(c(MUTED)).child(crate::format::file_size(file.size)).when(cut, |this| this.child(div().text_color(c(ASK)).child("· Excerpt")))),
                     )
                     .child(small_button(SharedString::from(format!("remove-{}", file.name)), glyph::X, 14.0, format!("Remove {}", file.name)).on_click(cx.listener(move |this, _, _, cx| {
                         this.files().retain(|f| f.name != name);
@@ -1021,10 +1021,10 @@ impl RoomWindow {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(7.))
-            .mb(px(11.))
+            .gap(px(6.))
+            .mb(px(8.))
             .children(cards)
-            .when(self.writing.reading > 0, |this| this.child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child("Reading files…")))
+            .when(self.writing.reading > 0, |this| this.child(div().flex().items_center().gap(px(6.)).text_size(SMALL).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child("Reading files…")))
     }
 
     fn suggestion_list(&self, suggestions: Vec<Suggestion>, shown: usize, cx: &Context<Self>) -> Stateful<Div> {
@@ -1040,17 +1040,17 @@ impl RoomWindow {
                 .aria_label(suggestion.name.clone())
                 .flex()
                 .items_center()
-                .gap(px(11.))
-                .min_h(px(33.))
-                .px(px(9.))
-                .rounded(px(8.))
-                .text_size(px(13.5))
+                .gap(px(8.))
+                .min_h(px(28.))
+                .px(px(8.))
+                .rounded(R_PART)
+                .text_size(BASE)
                 .when(n == at, |this| this.bg(c(EDGE)))
                 .when(blocked, |this| this.opacity(0.5))
                 .when(!blocked, |this| this.cursor_pointer())
                 .child(agent.unwrap_or_else(|| icon(suggestion.glyph, 16.0, MUTED)))
                 .child(div().flex_none().max_w(relative(0.6)).truncate().child(suggestion.name.clone()))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(c(MUTED)).child(detail))
+                .child(div().flex_1().min_w_0().truncate().text_size(SMALL).text_color(c(MUTED)).child(detail))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if this.writing.chosen != n {
                         this.writing.chosen = n;
@@ -1076,12 +1076,12 @@ impl RoomWindow {
             .right(px(-1.))
             .bottom(relative(1.))
             .mb(px(8.))
-            .p(px(5.))
+            .p(px(4.))
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(12.))
+            .rounded(R_CARD)
             .bg(c(RAISED))
-            .shadow_lg()
+            .shadow(float())
             .children(rows)
     }
 
@@ -1120,7 +1120,7 @@ impl RoomWindow {
         let suggestions = if writing { self.suggestions(cx) } else { vec![] };
         let queue = self.live.queues.get(&id).filter(|q| !q.is_empty()).cloned();
         let view = cx.weak_entity();
-        let field = Textarea::new(&self.writing.prompt).appearance(false).bordered(false).aria_label("Message").text_size(px(15.)).line_height(px(23.)).p_0().on_paste(move |item, window, cx| view.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false));
+        let field = Textarea::new(&self.writing.prompt).appearance(false).bordered(false).aria_label("Message").text_size(READ).line_height(px(20.)).p_0().on_paste(move |item, window, cx| view.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false));
         let too_many = files > MAX_FILES;
         let can_send = (!text.trim().is_empty() || files > 0) && self.writing.reading == 0 && !too_many;
         let show_files = files > 0 || self.writing.reading > 0;
@@ -1130,14 +1130,14 @@ impl RoomWindow {
         let box_ = div()
             .id("prompt-box")
             .relative()
-            .pt(px(14.))
-            .pb(px(10.))
+            .pt(px(12.))
+            .pb(px(8.))
             .px(px(12.))
             .border_1()
-            .border_color(c(if writing { 0x4d4d55 } else { EDGE_STRONG }))
-            .rounded(px(14.))
+            .border_color(c(if writing { FOCUS } else { EDGE_STRONG }))
+            .rounded(R_SHEET)
             .bg(c(RAISED))
-            .shadow_lg()
+            .shadow(glow(writing))
             .cursor_text()
             .capture_action(cx.listener(|this, action: &Enter, window, cx| this.enter(action, window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.arrow(true, window, cx)))
@@ -1153,8 +1153,8 @@ impl RoomWindow {
             }))
             .on_click(cx.listener(|this, _, window, cx| this.focus_prompt(window, cx)))
             .children(attached)
-            .when(too_many, |this| this.child(div().mb(px(8.)).text_size(px(12.)).text_color(c(ASK)).child(format!("Attach up to {MAX_FILES} files per message. Remove {} to send.", files - MAX_FILES))))
-            .child(div().min_h(px(if empty { 56. } else { 25. })).mx(px(-6.)).child(field))
+            .when(too_many, |this| this.child(div().mb(px(8.)).text_size(SMALL).text_color(c(ASK)).child(format!("Attach up to {MAX_FILES} files per message. Remove {} to send.", files - MAX_FILES))))
+            .child(div().min_h(px(if empty { 48. } else { 22. })).mx(px(-6.)).child(field))
             .child(tools)
             .when(!suggestions.is_empty(), |this| this.child(deferred(self.suggestion_list(suggestions, height.offers, cx)).with_priority(1)));
         let column = div()
@@ -1173,44 +1173,48 @@ impl RoomWindow {
             .on_drop(cx.listener(|this, file: &crate::browse::Dragged, window, cx| this.attach(vec![file.0.clone()], window, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach(paths.paths().to_vec(), window, cx)))
             .when(empty, |this| this.flex_1().min_h_0().items_center().pb(px(if height.marks { 48. } else { 16. })))
-            .when(!empty, |this| this.flex_none().pt(px(if docked { 0. } else { 8. })).pb(px(14.)))
+            .when(!empty, |this| this.flex_none().pt(px(if docked { 0. } else { 8. })).pb(px(12.)))
             .child(column)
     }
 
     fn welcome(&self, height: crate::fit::Height) -> Div {
         if !height.starters {
-            return div().flex().justify_center().mb(px(14.)).text_size(px(22.)).font_weight(FontWeight::MEDIUM).line_height(px(30.)).child("What are we working on?");
+            return div().flex().justify_center().mb(px(12.)).text_size(HEAD).font_weight(FontWeight::MEDIUM).line_height(px(30.)).child("What are we working on?");
         }
         let team = [ProviderId::Claude, ProviderId::ChatGpt, ProviderId::Gemini];
         div()
             .flex()
             .flex_col()
             .items_center()
-            .mb(px(28.))
-            .when(height.marks, |this| this.child(div().flex().gap(px(18.)).mb(px(18.)).children(team.iter().map(|id| mark(id, 26.0)))))
-            .child(div().text_size(px(34.)).font_weight(FontWeight::MEDIUM).line_height(px(41.)).child("What are we working on?"))
-            .child(div().mt(px(9.)).text_size(px(15.)).text_color(c(MUTED)).child("Bring your AI agents together to plan, build, and review code."))
+            .mb(px(24.))
+            .when(height.marks, |this| this.child(div().flex().gap(px(16.)).mb(px(16.)).children(team.iter().map(|id| mark(id, 26.0)))))
+            .child(div().text_size(HERO).font_weight(FontWeight::MEDIUM).line_height(px(41.)).child("What are we working on?"))
+            .child(div().mt(px(8.)).text_size(READ).text_color(c(MUTED)).child("Bring your AI agents together to plan, build, and review code."))
     }
 
     fn starters(&self, cx: &Context<Self>) -> Div {
-        let row = |id: &'static str, glyph: Glyph, name: &'static str, about: &'static str, first: bool| {
+        let card = |id: &'static str, glyph: Glyph, hue: Hue, name: &'static str, about: &'static str| {
             pressable(id, name)
                 .flex()
                 .items_center()
-                .gap(px(14.))
-                .min_h(px(46.))
-                .px(px(10.))
-                .when(!first, |this| this.border_t_1().border_color(c(LINE)))
-                .text_size(px(13.5))
-                .hover(|s| s.bg(rgba(0xffffff06)))
-                .child(icon(glyph, 17.0, MUTED))
-                .child(div().w(px(130.)).flex_none().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(name))
-                .child(div().flex_1().min_w_0().truncate().text_color(c(MUTED)).child(about))
+                .gap(px(12.))
+                .min_w_0()
+                .px(px(12.))
+                .py(px(8.))
+                .border_1()
+                .border_color(c(EDGE))
+                .rounded(R_CARD)
+                .hover(|s| s.border_color(c(EDGE_STRONG)).bg(c(TINT)))
+                .child(tile(glyph, hue, 28.0).rounded(R_PART))
+                .child(div().flex_1().min_w_0().line_height(px(18.)).child(div().truncate().text_size(BASE).font_weight(FontWeight::MEDIUM).child(name)).child(div().truncate().text_size(SMALL).text_color(c(MUTED)).child(about)))
         };
         div()
             .mt(px(20.))
-            .children(STARTERS.into_iter().enumerate().map(|(at, (name, about, glyph, mode, prompt))| {
-                row(name, glyph, name, about, at == 0).on_click(cx.listener(move |this, _, window, cx| {
+            .grid()
+            .grid_cols(if self.fits.main < 560.0 { 1 } else { 2 })
+            .gap(px(8.))
+            .children(STARTERS.into_iter().zip([ORANGE, BLUE, GREEN]).map(|((name, about, glyph, mode, prompt), hue)| {
+                card(name, glyph, hue, name, about).on_click(cx.listener(move |this, _, window, cx| {
                     let mode = mode.clone();
                     this.patch(window, cx, |room| room.mode = mode);
                     let text = prompt.to_owned() + &this.prompt_text(cx);
@@ -1218,7 +1222,7 @@ impl RoomWindow {
                     this.focus_prompt(window, cx);
                 }))
             }))
-            .child(row("offer", glyph::WORKFLOW, "Have a bigger job?", "Give an orchestrator the goal and let it plan and check the work", false).on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx))))
+            .child(card("offer", glyph::WORKFLOW, VIOLET, "Have a bigger job?", "An orchestrator plans and checks it").on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx))))
     }
 
     /// The agent that leads the next message, or judges it in a Council.
@@ -1234,12 +1238,12 @@ impl RoomWindow {
         let id = room.id.clone();
         let health = context_health(room, *self.settings.context_budget_tokens);
         let percent = (health.ratio * 100.0).round().min(100.0);
-        let arrow = || icon(glyph::CHEVRON_DOWN, 13.0, FAINT);
+        let arrow = || icon(glyph::CHEVRON_DOWN, 14.0, FAINT);
         let add = icon_button("add", glyph::PLUS, "Add files, mentions and commands");
         // An ordinary room has a switch for its orchestrator. A workstream always has one.
         let on = room.workstream.is_some();
         let orchestrator = (!room.is_workstream()).then(|| {
-            let look = chip("orchestrator", "Orchestrator").role(Role::Switch).flex_none().child(icon(glyph::WORKFLOW, 15.0, if on { TEXT } else { MUTED })).when(!narrow, |this| this.child(div().text_color(c(if on { TEXT } else { MUTED })).child("Orchestrator"))).child(switch(on, false));
+            let look = chip("orchestrator", "Orchestrator").role(Role::Switch).flex_none().child(icon(glyph::WORKFLOW, 14.0, if on { TEXT } else { MUTED })).when(!narrow, |this| this.child(div().text_color(c(if on { TEXT } else { MUTED })).child("Orchestrator"))).child(switch(on, false));
             if busy {
                 look.opacity(0.45).cursor_default().tooltip(tip(BUSY))
             } else {
@@ -1258,7 +1262,7 @@ impl RoomWindow {
                 _ => glyph::SPARKLES,
             };
             let name = crate::rules::mode_name(mode);
-            let trigger = chip("task-mode", name).child(icon(glyph, 15.0, MUTED)).map(|this| if self.fits.main < 540.0 { this.tooltip(tip(name)) } else { this.child(name) }).child(arrow());
+            let trigger = chip("task-mode", name).child(icon(glyph, 14.0, MUTED)).map(|this| if self.fits.main < 540.0 { this.tooltip(tip(name)) } else { this.child(name) }).child(arrow());
             self.menu(Menu::Mode, Anchor::BottomLeft, trigger, Self::task_mode_rows, cx)
         });
         let mode = match &room.workstream {
@@ -1270,17 +1274,18 @@ impl RoomWindow {
             }
             None => {
                 let mode = MODES.iter().find(|m| m.id == room.mode).unwrap_or(&MODES[0]);
-                let trigger = chip("mode", mode.title).child(icon(mode.glyph, 15.0, MUTED)).child(mode.title).child(arrow());
+                let trigger = chip("mode", mode.title).child(icon(mode.glyph, 14.0, MUTED)).child(mode.title).child(arrow());
                 if busy { trigger.opacity(0.45).cursor_default().tooltip(tip(BUSY)).into_any_element() } else { self.menu(Menu::Mode, Anchor::BottomLeft, trigger, Self::mode_rows, cx).into_any_element() }
             }
         };
-        let send = |id: &'static str, label: &'static str| pressable(id, label).flex().flex_none().items_center().justify_center().size(px(33.)).ml(px(5.)).rounded(px(9.));
+        let send = |id: &'static str, label: &'static str| pressable(id, label).flex().flex_none().items_center().justify_center().size(px(28.)).ml(px(4.)).rounded_full();
         let stop = id.clone();
         div()
             .flex()
             .items_center()
-            .gap(px(3.))
-            .mt(px(12.))
+            .gap(px(2.))
+            .mt(px(8.))
+            .ml(px(-4.))
             .cursor_default()
             // The buttons do their own things. Only the rest of the box puts the caret back.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1291,24 +1296,24 @@ impl RoomWindow {
             .child(div().flex_1())
             .children(self.agent_button(room, text, busy, cx))
             .when(health.active > 0, |this| {
-                let trigger = pressable("context-ring", format!("{percent}% of context used")).size(px(32.)).flex_none().flex().items_center().justify_center().rounded(px(7.)).cursor_pointer().hover(|s| s.bg(c(HOVER))).tooltip(tip(format!("{percent}% of context used"))).child(context_ring(percent));
+                let trigger = pressable("context-ring", format!("{percent}% of context used")).size(px(28.)).flex_none().flex().items_center().justify_center().rounded(R_PART).cursor_pointer().hover(|s| s.bg(c(HOVER))).tooltip(tip(format!("{percent}% of context used"))).child(context_ring(percent));
                 this.child(self.menu(Menu::Context, Anchor::BottomRight, trigger, Self::context_rows, cx))
             })
-            .when(busy && can_send, |this| this.child(send("queue-send", "Queue message").bg(c(0x2f2f35)).hover(|s| s.bg(c(0x3a3a41))).tooltip(tip("Send when the agents finish · Enter")).child(icon(glyph::LIST_PLUS, 19.0, TEXT)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
+            .when(busy && can_send, |this| this.child(send("queue-send", "Queue message").bg(c(HOVER)).hover(|s| s.bg(c(IDLE))).tooltip(tip("Send when the agents finish · Enter")).child(icon(glyph::LIST_PLUS, 16.0, TEXT)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
             .when(busy && on, |this| {
                 let pausing = self.engine.as_ref().is_some_and(|e| e.is_pausing(&id));
                 let look = send("pause", "Pause").tooltip(tip(if pausing { "Pausing. The agents finish what they are working on" } else { "Pause: the agents finish their tasks, then the run stops" })).child(icon(glyph::PAUSE, 16.0, if pausing { ASK } else { TEXT }));
                 this.child(if pausing { look.cursor_default() } else { look.hover(|s| s.bg(c(EDGE))).on_click(cx.listener(|this, _, window, cx| this.pause(window, cx))) })
             })
             .child(if busy {
-                send("stop", "Stop run").bg(c(PAPER)).hover(|s| s.bg(c(0xffffff))).tooltip(tip("Stop · Esc")).child(div().size(px(11.)).rounded(px(2.)).bg(c(INK))).on_click(cx.listener(move |this, _, window, cx| {
+                send("stop", "Stop run").bg(c(ACCENT)).hover(|s| s.bg(c(ACCENT_HOVER))).tooltip(tip("Stop · Esc")).child(div().size(px(10.)).rounded(R_MARK).bg(c(ON_ACCENT))).on_click(cx.listener(move |this, _, window, cx| {
                     this.stop(&stop, window, cx);
                     this.focus_prompt(window, cx);
                 }))
             } else if can_send {
-                send("send", "Send").bg(c(PAPER)).hover(|s| s.bg(c(0xffffff))).tooltip(tip("Send · Enter")).child(icon(glyph::ARROW_UP, 20.0, INK)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                send("send", "Send").bg(c(ACCENT)).hover(|s| s.bg(c(ACCENT_HOVER))).tooltip(tip("Send · Enter")).child(icon(glyph::ARROW_UP, 16.0, ON_ACCENT)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
             } else {
-                send("send", "Send").bg(c(EDGE)).cursor_default().child(icon(glyph::ARROW_UP, 20.0, 0x77777f))
+                send("send", "Send").bg(c(EDGE)).cursor_default().child(icon(glyph::ARROW_UP, 16.0, OFF))
             })
     }
 
@@ -1349,7 +1354,7 @@ impl RoomWindow {
             .when(room.workstream.is_none(), |this| this.child(Item::new("add-stream", "Turn into workstream").glyph(glyph::WORKFLOW).hint("An orchestrator plans the rest of the work. This conversation stays.").blocked(busy).on(cx, |this, window, cx| this.turn_into_stream(window, cx))))
             .child(rule())
             .child(
-                div().relative().child(Item::new("add-lock", "Read only").glyph(glyph::LOCK_KEYHOLE).detail("Block file changes and stop active work").on(cx, |this, window, cx| this.toggle_lock(window, cx)).pr(px(50.))).child(div().absolute().right(px(10.)).top(px(14.)).child(switch(room.read_only_workspace, false))),
+                div().relative().child(Item::new("add-lock", "Read only").glyph(glyph::LOCK_KEYHOLE).detail("Block file changes and stop active work").on(cx, |this, window, cx| this.toggle_lock(window, cx)).pr(px(48.))).child(div().absolute().right(px(8.)).top(px(12.)).child(switch(room.read_only_workspace, false))),
             );
         if room.workstream.is_none() {
             sheet = sheet.child(rule()).child(title("Playbooks")).children(PLAYBOOKS.iter().enumerate().map(|(at, book)| {
@@ -1395,9 +1400,9 @@ impl RoomWindow {
         }
         let team = self.team.as_ref()?;
         let routing = self.routing(room, text)?;
-        let arrow = icon(glyph::CHEVRON_DOWN, 13.0, FAINT);
+        let arrow = icon(glyph::CHEVRON_DOWN, 14.0, FAINT);
         let trigger = if room.mode == CollaborationMode::Pipeline {
-            chip("agent", "The agents of each stage").child(icon(glyph::GIT_BRANCH, 15.0, MUTED)).child(div().min_w_0().truncate().child(self.stages().iter().map(|(_, id)| short_label(id)).collect::<Vec<_>>().join(" → ")))
+            chip("agent", "The agents of each stage").child(icon(glyph::GIT_BRANCH, 14.0, MUTED)).child(div().min_w_0().truncate().child(self.stages().iter().map(|(_, id)| short_label(id)).collect::<Vec<_>>().join(" → ")))
         } else {
             let effort = self.effort(team, &routing);
             let label = if room.mode == CollaborationMode::Council { format!("Judge, {}", short_label(&routing)) } else { short_label(&routing).to_owned() };
@@ -1428,7 +1433,7 @@ impl RoomWindow {
         let text = self.prompt_text(cx);
         let (Some(team), Some(routing)) = (self.team.clone(), self.routing(&room, &text)) else { return div().into_any_element() };
         if room.mode == CollaborationMode::Pipeline {
-            let rows = self.stages().into_iter().map(|(stage, id)| div().flex().items_center().gap(px(11.)).min_h(px(33.)).px(px(9.)).text_size(px(13.5)).child(mark(&id, 17.0)).child(div().flex_1().child(short_label(&id).to_owned())).child(div().text_size(px(12.5)).text_color(c(MUTED)).child(stage)));
+            let rows = self.stages().into_iter().map(|(stage, id)| div().flex().items_center().gap(px(8.)).min_h(px(28.)).px(px(8.)).text_size(BASE).child(mark(&id, 17.0)).child(div().flex_1().child(short_label(&id).to_owned())).child(div().text_size(SMALL).text_color(c(MUTED)).child(stage)));
             return sheet(292.).child(title("Pipeline")).children(rows).child(rule()).child(words("Each agent’s role comes from its settings.")).into_any_element();
         }
         let council = room.mode == CollaborationMode::Council;
@@ -1454,12 +1459,12 @@ impl RoomWindow {
             let (id, level, on) = (routing.clone(), level.clone(), *level == current);
             pressable(("effort", at), effort_label(&level).0.to_owned())
                 .flex_1()
-                .h(px(29.))
+                .h(px(26.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.))
-                .text_size(px(13.))
+                .rounded(R_PART)
+                .text_size(SMALL)
                 .text_color(c(if on { TEXT } else { MUTED }))
                 .when(on, |this| this.bg(c(EDGE_STRONG)))
                 .hover(|s| s.bg(c(EDGE)))
@@ -1503,9 +1508,9 @@ impl RoomWindow {
             .flex()
             .items_center()
             .gap(px(16.))
-            .pt(px(10.))
+            .pt(px(8.))
             .px(px(8.))
-            .text_size(px(13.))
+            .text_size(SMALL)
             .text_color(c(MUTED))
             .child(words)
             .when(room.workspace_path.is_some() && main >= 700.0, |this| this.child(scope("scope", glyph::FOLDER_OPEN, MUTED, "Project-wide access").tooltip(tip("Agents can search and read files throughout the open project. Attach files to highlight them."))))

@@ -16,7 +16,7 @@ pub use create::Create;
 use crate::archive::dialog;
 use crate::format::{ago, plural, short_date};
 use crate::glyphs as glyph;
-use crate::icons::{Glyph, icon, spinner};
+use crate::icons::{Glyph, icon, picture_sign as signed_chip, sign as chip, spinner};
 use crate::menu::{button, small};
 use crate::setup::well;
 use crate::theme::*;
@@ -281,45 +281,37 @@ fn hue(label: &Label) -> u32 {
     u32::from_str_radix(&label.color, 16).unwrap_or(FAINT)
 }
 
-fn chip(text: impl Into<SharedString>, color: u32) -> Div {
-    div().flex().flex_none().items_center().gap(px(6.)).h(px(22.)).px(px(8.)).rounded(px(6.)).bg(c(HOVER)).text_size(px(12.5)).text_color(c(color)).whitespace_nowrap().child(text.into())
-}
-
-/// The same with a sign in front of the word.
-fn signed_chip(glyph: Glyph, text: &'static str, color: u32) -> Div {
-    div().flex().flex_none().items_center().gap(px(6.)).h(px(22.)).px(px(8.)).rounded(px(6.)).bg(c(HOVER)).text_size(px(12.5)).text_color(c(color)).whitespace_nowrap().child(icon(glyph, 13.0, color)).child(text)
-}
 
 fn label_chip(label: &Label) -> Div {
-    div().flex().flex_none().items_center().gap(px(6.)).h(px(22.)).px(px(8.)).rounded(px(6.)).bg(c(HOVER)).text_size(px(12.5)).text_color(c(SOFT)).whitespace_nowrap().child(div().size(px(7.)).rounded_full().bg(c(hue(label)))).child(label.name.clone())
+    div().flex().flex_none().items_center().gap(px(6.)).h(px(20.)).px(px(6.)).rounded(R_SIGN).bg(c(hue(label)).opacity(0.14)).text_size(SMALL).text_color(c(BODY)).whitespace_nowrap().child(div().size(px(7.)).rounded_full().bg(c(hue(label)))).child(label.name.clone())
 }
 
 fn card() -> Div {
-    div().border_1().border_color(c(EDGE)).rounded(px(9.)).bg(c(CARD)).overflow_hidden()
+    div().border_1().border_color(c(EDGE)).rounded(R_PART).bg(c(CARD)).overflow_hidden()
 }
 
 fn card_head() -> Div {
-    div().flex().items_center().gap(px(9.)).min_h(px(40.)).px(px(13.))
+    div().flex().items_center().gap(px(8.)).min_h(px(36.)).px(px(12.))
 }
 
 /// A line in a card, under a hairline.
 fn card_line() -> Div {
-    div().flex().items_center().gap(px(11.)).min_h(px(40.)).px(px(14.)).border_t_1().border_color(c(LINE))
+    div().flex().items_center().gap(px(8.)).min_h(px(36.)).px(px(12.)).border_t_1().border_color(c(LINE))
 }
 
 fn aside(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(13.)).line_height(px(19.)).text_color(c(MUTED)).child(text.into())
+    div().text_size(SMALL).line_height(px(18.)).text_color(c(MUTED)).child(text.into())
 }
 
 /// A button without an edge, for what is done less often.
 fn quiet(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
-    pressable(id, label.clone()).flex().flex_none().items_center().gap(px(7.)).h(px(30.)).px(px(10.)).rounded(px(7.)).text_size(px(13.)).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).child(label)
+    pressable(id, label.clone()).flex().flex_none().items_center().gap(px(6.)).h(px(28.)).px(px(8.)).rounded(R_PART).text_size(SMALL).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).child(label)
 }
 
 /// A quiet button with a sign in front of its words.
 fn quiet_with(id: &'static str, glyph: Glyph, label: &'static str) -> Stateful<Div> {
-    pressable(id, label).flex().flex_none().items_center().gap(px(7.)).h(px(30.)).px(px(10.)).rounded(px(7.)).text_size(px(13.)).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).child(icon(glyph, 14.0, MUTED)).child(label)
+    pressable(id, label).flex().flex_none().items_center().gap(px(6.)).h(px(28.)).px(px(8.)).rounded(R_PART).text_size(SMALL).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).child(icon(glyph, 14.0, MUTED)).child(label)
 }
 
 /// Text the way GitHub shows it: there every line that was typed stays a line of its own.
@@ -348,29 +340,29 @@ fn typed_lines(text: &str) -> String {
 
 /// What is said where nothing can show yet.
 fn middle(text: impl Into<SharedString>) -> Div {
-    div().flex_1().min_w_0().flex().items_center().justify_center().p(px(40.)).text_center().line_height(px(22.)).text_color(c(MUTED)).child(div().max_w(px(460.)).child(text.into()))
+    div().flex_1().min_w_0().flex().items_center().justify_center().p(px(40.)).text_center().line_height(px(20.)).text_color(c(MUTED)).child(div().max_w(px(460.)).child(text.into()))
 }
 
 fn waiting(text: impl Into<SharedString>, beat: usize) -> Div {
-    div().flex_1().min_w_0().flex().items_center().justify_center().gap(px(10.)).text_color(c(MUTED)).child(spinner(16.0, beat)).child(text.into())
+    div().flex_1().min_w_0().flex().items_center().justify_center().gap(px(8.)).text_color(c(MUTED)).child(spinner(16.0, beat)).child(text.into())
 }
 
 /// One entry of a list on the left.
 fn entry(id: impl Into<ElementId>, label: SharedString, on: bool) -> Stateful<Div> {
-    pressable(id, label).flex().gap(px(10.)).mx(px(8.)).px(px(14.)).py(px(9.)).rounded(px(8.)).when(on, |this| this.bg(c(HOVER))).when(!on, |this| this.hover(|s| s.bg(rgba(0xffffff08))))
+    pressable(id, label).flex().gap(px(8.)).mx(px(8.)).px(px(12.)).py(px(8.)).rounded(R_PART).when(on, |this| this.bg(c(HOVER))).when(!on, |this| this.hover(|s| s.bg(c(TINT))))
 }
 
 fn entry_words(title: String, about: String, on: bool) -> Div {
     div()
         .flex_1()
         .min_w_0()
-        .child(div().truncate().text_size(px(14.)).line_height(px(21.)).text_color(c(if on { TEXT } else { BODY })).when(on, |this| this.font_weight(FontWeight::MEDIUM)).child(title))
-        .child(div().truncate().text_size(px(13.)).line_height(px(19.)).text_color(c(MUTED)).child(about))
+        .child(div().truncate().text_size(BASE).line_height(px(20.)).text_color(c(if on { TEXT } else { BODY })).when(on, |this| this.font_weight(FontWeight::MEDIUM)).child(title))
+        .child(div().truncate().text_size(SMALL).line_height(px(18.)).text_color(c(MUTED)).child(about))
 }
 
 /// The heading of what shows on the right.
 fn headline(title: String, number: Option<u64>) -> Div {
-    div().flex().flex_wrap().gap_x(px(9.)).text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::MEDIUM).child(div().min_w_0().child(title)).children(number.map(|number| div().font_weight(FontWeight::NORMAL).text_color(c(FAINT)).child(format!("#{number}"))))
+    div().flex().flex_wrap().gap_x(px(8.)).text_size(HEAD).line_height(px(28.)).font_weight(FontWeight::MEDIUM).child(div().min_w_0().child(title)).children(number.map(|number| div().font_weight(FontWeight::NORMAL).text_color(c(FAINT)).child(format!("#{number}"))))
 }
 
 /// The buttons beside the facts. When there is no room for all of them, they go to the next line together.
@@ -380,7 +372,7 @@ fn actions() -> Div {
 
 /// Who wrote something: the first letter of their name on a tile.
 fn face(name: &str) -> Div {
-    div().size(px(28.)).flex_none().flex().items_center().justify_center().rounded(px(8.)).bg(c(HOVER)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
+    div().size(px(28.)).flex_none().flex().items_center().justify_center().rounded(R_PART).bg(c(HOVER)).text_size(SMALL).font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
 }
 
 impl RoomWindow {
@@ -636,8 +628,8 @@ impl RoomWindow {
         let title = if follow.room.is_some() { "Connect this room to GitHub" } else { "Add a GitHub project" };
         if !self.github.there {
             return dialog(480., title, cx)
-                .child(aside("The app uses GitHub’s own program, gh, so it never sees your password. It isn’t on this computer yet. Install it from cli.github.com, sign in with gh auth login, and open this app again.").text_size(px(13.5)).line_height(px(21.)))
-                .child(div().flex().mt(px(14.)).child(small("get-gh", "Open cli.github.com", false).child("Open cli.github.com").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://cli.github.com")))))
+                .child(aside("The app uses GitHub’s own program, gh, so it never sees your password. It isn’t on this computer yet. Install it from cli.github.com, sign in with gh auth login, and open this app again.").text_size(BASE).line_height(px(20.)))
+                .child(div().flex().mt(px(12.)).child(small("get-gh", "Open cli.github.com", false).child("Open cli.github.com").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://cli.github.com")))))
                 .into_any_element();
         }
         let words = follow.query.read(cx).value().trim().to_lowercase();
@@ -646,20 +638,20 @@ impl RoomWindow {
         let own = follow.choices.iter().flatten().filter(|choice| !known(&choice.repo) && here.as_deref() != Some(&choice.repo) && (words.is_empty() || choice.repo.to_lowercase().contains(&words) || choice.about.to_lowercase().contains(&words)));
         let row = |at: usize, repo: &str, about: String| {
             let name = repo.to_owned();
-            pressable(("choice", at), repo.to_owned()).flex().items_center().gap(px(12.)).px(px(8.)).py(px(9.)).border_t_1().border_color(c(LINE)).hover(|s| s.bg(rgba(0xffffff07))).child(icon(glyph::GITHUB, 16.0, MUTED)).child(div().flex_1().min_w_0().child(div().truncate().child(repo.to_owned())).when(!about.is_empty(), |this| this.child(div().truncate().text_size(px(12.5)).text_color(c(MUTED)).child(about)))).on_click(cx.listener(move |this, _, window, cx| this.add_project(name.clone(), window, cx)))
+            pressable(("choice", at), repo.to_owned()).flex().items_center().gap(px(12.)).px(px(8.)).py(px(8.)).border_t_1().border_color(c(LINE)).hover(|s| s.bg(c(TINT))).child(icon(glyph::GITHUB, 16.0, MUTED)).child(div().flex_1().min_w_0().child(div().truncate().child(repo.to_owned())).when(!about.is_empty(), |this| this.child(div().truncate().text_size(SMALL).text_color(c(MUTED)).child(about)))).on_click(cx.listener(move |this, _, window, cx| this.add_project(name.clone(), window, cx)))
         };
         let typed = agent_room_engine::github::repo_in(&words).is_some();
         let mut rows: Vec<Stateful<Div>> = here.iter().map(|repo| row(0, repo, "The project in this room’s folder".into())).collect();
         rows.extend(own.enumerate().map(|(at, choice)| row(at + 1, &choice.repo, if choice.private { format!("Private. {}", choice.about) } else { choice.about.clone() })));
         dialog(520., title, cx)
-            .child(well(Input::new(&follow.query).aria_label("Project").prefix(icon(glyph::SEARCH, 15.0, MUTED))).mb(px(8.)))
-            .children(follow.problem.clone().map(|problem| div().py(px(6.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(ASKS)).child(problem)))
+            .child(well(Input::new(&follow.query).aria_label("Project").prefix(icon(glyph::SEARCH, 14.0, MUTED))).mb(px(8.)))
+            .children(follow.problem.clone().map(|problem| div().py(px(6.)).text_size(BASE).line_height(px(19.)).text_color(c(ASKS)).child(problem)))
             .child(if follow.adding {
                 waiting("Reading the project…", self.beat).h(px(90.)).into_any_element()
             } else if follow.choices.is_none() && rows.is_empty() {
                 waiting("Looking for your projects…", self.beat).h(px(90.)).into_any_element()
             } else if rows.is_empty() {
-                aside(if typed { "Press Enter to add it." } else { "None of your projects matches. Another one can be added by its address." }).py(px(14.)).into_any_element()
+                aside(if typed { "Press Enter to add it." } else { "None of your projects matches. Another one can be added by its address." }).py(px(12.)).into_any_element()
             } else {
                 div().child(div().id("choices").max_h((window.viewport_size().height - px(230.)).max(px(100.)).min(window.viewport_size().height * 0.6)).overflow_y_scrollbar().children(rows)).into_any_element()
             })
@@ -676,7 +668,7 @@ impl RoomWindow {
 /// A small choice that opens a menu, such as Open or Newest.
 fn picker(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
-    pressable(id, label.clone()).flex().flex_none().items_center().gap(px(8.)).h(px(34.)).px(px(11.)).border_1().border_color(c(EDGE)).rounded(px(8.)).text_size(px(13.5)).text_color(c(SOFT)).hover(|s| s.border_color(c(EDGE_STRONG))).child(label).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT))
+    pressable(id, label.clone()).flex().flex_none().items_center().gap(px(8.)).h(px(30.)).px(px(8.)).border_1().border_color(c(EDGE)).rounded(R_PART).text_size(BASE).text_color(c(SOFT)).hover(|s| s.border_color(c(EDGE_STRONG))).child(label).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT))
 }
 
 /// A line that says what an agent does now, with a way to stop it.
@@ -685,16 +677,16 @@ fn at_work(text: impl Into<SharedString>, beat: usize) -> Div {
 }
 
 fn sign(glyph: Glyph, color: u32) -> Div {
-    div().flex_none().pt(px(3.)).child(icon(glyph, 15.0, color))
+    div().flex_none().pt(px(2.)).child(icon(glyph, 14.0, color))
 }
 
-fn release_kind(release: &Release) -> Option<(&'static str, u32)> {
+fn release_kind(release: &Release) -> Option<(&'static str, Hue)> {
     if release.draft {
-        Some(("Draft", ASKS))
+        Some(("Draft", AMBER))
     } else if release.latest {
-        Some(("Latest", LIVE))
+        Some(("Latest", GREEN))
     } else {
-        release.pre.then_some(("Pre-release", SOFT))
+        release.pre.then_some(("Pre-release", GREY))
     }
 }
 

@@ -4,7 +4,7 @@ use crate::archive::dialog;
 use crate::format::{folder_name, plural};
 use crate::glyphs as glyph;
 use crate::guide::key;
-use crate::icons::{Glyph, icon};
+use crate::icons::{Glyph, icon, tile};
 use crate::inspector::Panel;
 use crate::menu::{Item, sheet, title};
 use crate::settings::Page;
@@ -64,6 +64,17 @@ impl Entry {
             self.blocked = why;
         }
         self
+    }
+}
+
+/// Rooms, workstreams, files and what waits for the user each have their colour. The rest stays quiet.
+fn hue(group: &str, glyph: Glyph) -> Hue {
+    match group {
+        "Needs you" => AMBER,
+        "Rooms" if glyph == glyph::WORKFLOW => VIOLET,
+        "Rooms" => BLUE,
+        "Files" => ORANGE,
+        _ => GREY,
     }
 }
 
@@ -301,7 +312,7 @@ impl RoomWindow {
         for (at, row) in rows.into_iter().enumerate() {
             if row.group != group {
                 group = row.group;
-                list.push(div().px(px(10.)).pt(px(9.)).pb(px(4.)).text_size(px(12.5)).text_color(c(MUTED)).child(group).into_any_element());
+                list.push(div().px(px(8.)).pt(px(8.)).pb(px(4.)).text_size(SMALL).text_color(c(MUTED)).child(group).into_any_element());
             }
             let words = if row.blocked.is_empty() { row.detail.clone() } else { row.blocked.to_owned() };
             list.push(
@@ -310,13 +321,13 @@ impl RoomWindow {
                     .aria_label(row.title.clone())
                     .flex()
                     .items_center()
-                    .gap(px(11.))
-                    .min_h(px(33.))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(8.))
-                    .text_size(px(13.5))
-                    .when(at == palette.active, |this| this.bg(c(0x26262b)))
+                    .gap(px(12.))
+                    .min_h(px(32.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(R_PART)
+                    .text_size(BASE)
+                    .when(at == palette.active, |this| this.bg(c(HOVER)))
                     .when(!row.blocked.is_empty(), |this| this.opacity(0.5))
                     .when(row.blocked.is_empty(), |this| this.cursor_pointer())
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -326,8 +337,8 @@ impl RoomWindow {
                         }
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| this.palette_choose(Some(at), window, cx)))
-                    .child(icon(row.glyph, 16.0, MUTED))
-                    .child(div().flex_1().min_w_0().child(div().truncate().child(row.title)).when(!words.is_empty(), |this| this.child(div().truncate().text_size(px(12.5)).text_color(c(MUTED)).child(words))))
+                    .child(tile(row.glyph, hue(row.group, row.glyph), 24.0).rounded(R_PART))
+                    .child(div().flex_1().min_w_0().child(div().truncate().child(row.title)).when(!words.is_empty(), |this| this.child(div().truncate().text_size(SMALL).text_color(c(MUTED)).child(words))))
                     .when(!row.keys.is_empty(), |this| this.child(key(row.keys)))
                     .into_any_element(),
             );
@@ -342,17 +353,17 @@ impl RoomWindow {
             .overflow_hidden()
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(14.))
+            .rounded(R_SHEET)
             .bg(c(CARD))
-            .shadow_lg()
+            .shadow(float())
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.palette_step(false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.palette_step(true, cx)))
             .child(
-                div().flex().items_center().gap(px(12.)).px(px(16.)).py(px(11.)).border_b_1().border_color(c(LINE)).child(icon(glyph::SEARCH, 16.0, MUTED))
-                    .child(div().flex_1().min_w_0().child(Input::new(&palette.query).appearance(false).bordered(false).aria_label("Search rooms, actions and files").text_size(px(15.))))
+                div().flex().items_center().gap(px(12.)).px(px(16.)).py(px(8.)).border_b_1().border_color(c(LINE)).child(icon(glyph::SEARCH, 16.0, MUTED))
+                    .child(div().flex_1().min_w_0().child(Input::new(&palette.query).appearance(false).bordered(false).aria_label("Search rooms, actions and files").text_size(READ)))
                     .child(key("Esc")),
             )
-            .child(div().id("palette-list").role(Role::ListBox).max_h(px(height)).overflow_y_scroll().track_scroll(&palette.list).p(px(6.)).children(list).when(none, |this| this.child(div().px(px(10.)).py(px(14.)).text_size(px(14.)).text_color(c(MUTED)).child(if waiting { "Searching…" } else { "No matches" }))))
+            .child(div().id("palette-list").role(Role::ListBox).max_h(px(height)).overflow_y_scroll().track_scroll(&palette.list).p(px(6.)).children(list).when(none, |this| this.child(div().px(px(8.)).py(px(12.)).text_size(BASE).text_color(c(MUTED)).child(if waiting { "Searching…" } else { "No matches" }))))
             .into_any_element()
     }
 
@@ -380,7 +391,7 @@ impl RoomWindow {
         ];
         dialog(540., "Keyboard shortcuts", cx)
             .child(div().id("shortcut-list").max_h(window.viewport_size().height * 0.9 - px(90.)).overflow_y_scrollbar().children(all.into_iter().enumerate().map(|(at, (keys, does))| {
-                div().flex().items_center().gap(px(12.)).py(px(6.)).when(at > 0, |this| this.border_t_1().border_color(c(LINE))).text_size(px(14.)).child(div().w(px(170.)).flex_none().flex().child(key(keys))).child(div().flex_1().min_w_0().text_color(c(MUTED)).child(does))
+                div().flex().items_center().gap(px(12.)).py(px(6.)).when(at > 0, |this| this.border_t_1().border_color(c(LINE))).text_size(BASE).child(div().w(px(170.)).flex_none().flex().child(key(keys))).child(div().flex_1().min_w_0().text_color(c(MUTED)).child(does))
             })))
             .into_any_element()
     }

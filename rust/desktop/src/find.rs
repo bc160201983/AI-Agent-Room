@@ -273,7 +273,7 @@ impl RoomWindow {
         let current = find.and_then(|find| find.current(&key)).and_then(|nth| places.get(nth).cloned());
         let look = |place: &Range<usize>| {
             let now = Some(place) == current.as_ref();
-            HighlightStyle { background_color: Some(rgba(if now { 0xf5b84fff } else { 0xf5b84f40 }).into()), color: now.then(|| c(0x1f1503)), ..Default::default() }
+            HighlightStyle { background_color: Some(c(if now { ASK_FILL } else { FOUND })), color: now.then(|| c(ON_ASK)), ..Default::default() }
         };
         let marks: Vec<_> = places.iter().map(|place| (place.clone(), look(place))).collect();
         SelectableText::new(SharedString::from(key), text).when(!marks.is_empty(), |this| this.highlights(marks)).when_some(current, |this, place| this.reveal_range(place))
@@ -293,18 +293,18 @@ impl RoomWindow {
             .occlude()
             .flex()
             .items_center()
-            .gap(px(3.))
-            .h(px(40.))
+            .gap(px(2.))
+            .h(px(36.))
             .pl(px(12.))
             .pr(px(6.))
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(11.))
+            .rounded(R_CARD)
             .bg(c(RAISED))
-            .shadow_lg()
-            .child(icon(glyph::SEARCH, 15.0, MUTED))
-            .child(div().w(px(190.)).child(Input::new(&find.input).appearance(false).bordered(false).aria_label("Find in chat").text_size(px(14.))))
-            .child(div().min_w(px(66.)).pr(px(4.)).text_right().text_size(px(13.)).text_color(c(MUTED)).child(words))
+            .shadow(float())
+            .child(icon(glyph::SEARCH, 14.0, MUTED))
+            .child(div().w(px(190.)).child(Input::new(&find.input).appearance(false).bordered(false).aria_label("Find in chat").text_size(BASE)))
+            .child(div().min_w(px(66.)).pr(px(4.)).text_right().text_size(SMALL).text_color(c(MUTED)).child(words))
             .child(step("previous-hit", glyph::CHEVRON_UP, "Previous · Shift Enter", false))
             .child(step("next-hit", glyph::CHEVRON_DOWN, "Next · Enter", true))
             .child(small_button("close-find", glyph::X, 15.0, "Close · Esc").on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))))
@@ -354,7 +354,7 @@ impl RoomWindow {
     }
 
     pub fn render_selection(&self, at: Point<Pixels>, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let choice = |id: &'static str, label: &'static str| plain(id, label).min_h(px(28.)).px(px(9.)).border_color(gpui_kit::transparent_black()).font_weight(FontWeight::NORMAL).hover(|s| s.bg(c(EDGE))).child(label);
+        let choice = |id: &'static str, label: &'static str| plain(id, label).min_h(px(24.)).px(px(8.)).border_color(gpui_kit::transparent_black()).font_weight(FontWeight::NORMAL).hover(|s| s.bg(c(EDGE))).child(label);
         // Above the text, or under it at the top of the window.
         let above = at.y > px(120.);
         let left = (at.x - px(110.)).clamp(px(8.), (window.viewport_size().width - px(230.)).max(px(8.)));
@@ -368,17 +368,17 @@ impl RoomWindow {
             .p(px(4.))
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(10.))
+            .rounded(R_CARD)
             .bg(c(RAISED))
-            .shadow_lg()
-            .child(choice("quote", "Quote").child(div().text_size(px(12.)).text_color(c(MUTED)).child(crate::keys("L"))).on_click(cx.listener(|this, _, window, cx| this.quote_selection(window, cx))))
+            .shadow(float())
+            .child(choice("quote", "Quote").child(div().text_size(SMALL).text_color(c(MUTED)).child(crate::keys("L"))).on_click(cx.listener(|this, _, window, cx| this.quote_selection(window, cx))))
             .child(choice("ask-aside", "Ask in side chat").on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx))))
             .into_any_element()
     }
 }
 
 fn mark(place: Range<usize>, current: bool) -> RangeHighlight {
-    if current { RangeHighlight::new(place, rgba(0xf5b84fff)).with_foreground(c(0x1f1503)) } else { RangeHighlight::new(place, rgba(0xf5b84f40)) }
+    if current { RangeHighlight::new(place, c(ASK_FILL)).with_foreground(c(ON_ASK)) } else { RangeHighlight::new(place, c(FOUND)) }
 }
 
 #[cfg(test)]

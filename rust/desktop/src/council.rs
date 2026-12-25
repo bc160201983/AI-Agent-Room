@@ -40,7 +40,7 @@ fn model_label(entry: &CouncilEntry) -> String {
 }
 
 fn choice(id: String, on: bool, label: &str) -> Stateful<Div> {
-    pressable(SharedString::from(id), label.to_owned()).flex().items_center().gap(px(7.)).h(px(28.)).px(px(10.)).rounded(px(7.)).text_size(px(13.)).text_color(c(if on { TEXT } else { MUTED })).when(on, |this| this.bg(c(HOVER))).hover(|s| s.text_color(c(TEXT)))
+    pressable(SharedString::from(id), label.to_owned()).flex().items_center().gap(px(6.)).h(px(24.)).px(px(8.)).rounded(R_PART).text_size(SMALL).text_color(c(if on { TEXT } else { MUTED })).when(on, |this| this.bg(c(HOVER))).hover(|s| s.text_color(c(TEXT)))
 }
 
 /// The latest thing an agent did in this run, or is doing.
@@ -53,7 +53,7 @@ fn work_line(step: &WorkStep) -> Div {
     let running = step.state == StepState::Running;
     let words = format!("{} {}", step_verb(step, &step.state), crate::dock::one_line(&step.target));
     let time = duration((now_ms() - *step.finished_at.unwrap_or(step.started_at)).max(0.0));
-    div().flex().items_center().gap(px(8.)).mt(px(8.)).text_size(px(13.)).text_color(c(if running { LIVE } else { MUTED })).child(div().flex_1().min_w_0().truncate().child(words)).child(div().flex_none().text_color(c(MUTED)).child(if running { time } else { format!("{time} ago") }))
+    div().flex().items_center().gap(px(8.)).mt(px(8.)).text_size(SMALL).text_color(c(if running { LIVE } else { MUTED })).child(div().flex_1().min_w_0().truncate().child(words)).child(div().flex_none().text_color(c(MUTED)).child(if running { time } else { format!("{time} ago") }))
 }
 
 impl RoomWindow {
@@ -100,11 +100,11 @@ impl RoomWindow {
         let heading = div()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .min_h(px(32.))
+            .gap(px(8.))
+            .min_h(px(28.))
             .child(icon(if war.is_some() { glyph::FLAME } else { glyph::USERS }, 17.0, MUTED))
-            .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(if war.is_some() { "War Room" } else { "Council" }))
-            .child(div().text_size(px(13.5)).text_color(c(MUTED)).child(format!("{ready} of {} ready", entries.len())))
+            .child(div().text_size(READ).font_weight(FontWeight::MEDIUM).child(if war.is_some() { "War Room" } else { "Council" }))
+            .child(div().text_size(BASE).text_color(c(MUTED)).child(format!("{ready} of {} ready", entries.len())))
             .child(div().flex_1())
             .when(entries.len() > 1, |this| {
                 this.child(div().flex().gap(px(2.)).child(view(chosen.is_none(), "Compare", glyph::COLUMNS_3, 14.0, None)).child(view(chosen.is_some(), "Focus", glyph::MAXIMIZE_2, 13.0, chosen.clone().or(first))))
@@ -125,10 +125,10 @@ impl RoomWindow {
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(12.))
             .min_w_0()
             .child(heading)
-            .children(war.map(|war| div().text_size(px(13.5)).line_height(px(20.)).text_color(c(ASKS)).child(war.trigger_reason.clone())))
+            .children(war.map(|war| div().text_size(BASE).line_height(px(19.)).text_color(c(ASKS)).child(war.trigger_reason.clone())))
             .children(tabs)
             .child(div().grid().grid_cols(columns).gap(px(12.)).children(answers))
             .children(self.render_plans(message, None, cx))
@@ -136,7 +136,7 @@ impl RoomWindow {
             .map(|this| match (judging, synthesis) {
                 (Some(run), _) => this.child(self.judging(run, war.is_some(), message, cx)),
                 (None, Some(answer)) => this.child(self.combined(message, answer, war.is_some(), busy, cx)),
-                (None, None) if ready > 0 && !busy => this.child(button(SharedString::from(format!("combine-{}", message.id)), "Synthesize with judge", true).self_start().min_h(px(34.)).child(icon(glyph::SCALE, 15.0, INK)).child("Synthesize with judge").on_click(self.combine(&message.id, cx))),
+                (None, None) if ready > 0 && !busy => this.child(button(SharedString::from(format!("combine-{}", message.id)), "Synthesize with judge", true).self_start().min_h(px(30.)).child(icon(glyph::SCALE, 14.0, ON_ACCENT)).child("Synthesize with judge").on_click(self.combine(&message.id, cx))),
                 _ => this,
             })
     }
@@ -146,26 +146,26 @@ impl RoomWindow {
         let since = run.phase_started_at.unwrap_or(run.start);
         let step = latest_work(message.steps(), &run.agent, since).map(work_line);
         div()
-            .px(px(18.))
-            .pt(px(14.))
+            .px(px(16.))
+            .pt(px(12.))
             .pb(px(16.))
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(12.))
+            .rounded(R_CARD)
             .bg(c(RAISED))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(8.))
                     .mb(px(8.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(if war { "Team diagnosis" } else { "Council answer" }))
-                    .child(div().flex().items_center().gap(px(6.)).text_size(px(13.5)).text_color(c(MUTED)).child(mark(&run.agent, 14.0)).child(short_label(&run.agent).to_owned()))
+                    .child(div().text_size(READ).font_weight(FontWeight::MEDIUM).child(if war { "Team diagnosis" } else { "Council answer" }))
+                    .child(div().flex().items_center().gap(px(6.)).text_size(BASE).text_color(c(MUTED)).child(mark(&run.agent, 14.0)).child(short_label(&run.agent).to_owned()))
                     .child(div().flex_1())
                     .child(spinner(14.0, self.beat))
-                    .child(div().text_size(px(13.)).text_color(c(MUTED)).child(duration((now_ms() - since).max(0.0)))),
+                    .child(div().text_size(SMALL).text_color(c(MUTED)).child(duration((now_ms() - since).max(0.0)))),
             )
-            .child(if run.text.is_empty() { div().text_color(c(MUTED)).child("Combining the answers…").into_any_element() } else { answer(SharedString::from(format!("judge-{}", message.id)), text, 15.0, cx).into_any_element() })
+            .child(if run.text.is_empty() { div().text_color(c(MUTED)).child("Combining the answers…").into_any_element() } else { answer(SharedString::from(format!("judge-{}", message.id)), text, 14.0, cx).into_any_element() })
             .children(step)
     }
 
@@ -176,7 +176,7 @@ impl RoomWindow {
         let failed = entry.status == EntryStatus::Error;
         // An answer still marked as pending without a run was cut off.
         let streaming = run.filter(|_| entry.status == EntryStatus::Pending);
-        let (glyph, tone) = if done { (glyph::CIRCLE_CHECK, LIVE) } else if failed { (glyph::CIRCLE_ALERT, 0xf3a198) } else { (glyph::CIRCLE_STOP, MUTED) };
+        let (glyph, tone) = if done { (glyph::CIRCLE_CHECK, LIVE) } else if failed { (glyph::CIRCLE_ALERT, PROBLEM) } else { (glyph::CIRCLE_STOP, MUTED) };
         let tokens = *entry.tokens.input + *entry.tokens.output;
         let mut facts = duration(*entry.duration_ms);
         if tokens > 0.0 {
@@ -188,7 +188,7 @@ impl RoomWindow {
             let text = written.map(|text| self.answer_text(&key, &text));
             div()
                 .children(text.clone().map(|text| answer(SharedString::from(format!("answer-{key}")), text, if several { 14.0 } else { 15.0 }, cx)))
-                .when(text.is_none() && step.is_none(), |this| this.child(div().text_size(px(13.5)).text_color(c(MUTED)).child("Waiting for response…")))
+                .when(text.is_none() && step.is_none(), |this| this.child(div().text_size(BASE).text_color(c(MUTED)).child("Waiting for response…")))
                 .children(step.map(work_line))
                 .into_any_element()
         } else if done {
@@ -197,12 +197,12 @@ impl RoomWindow {
         } else {
             let reads = completed_reads(entry, message.steps());
             let enabled = self.remote.is_some() || self.settings.providers.get(&entry.provider_id).is_some_and(|cfg| cfg.enabled);
-            let hint = |text: String| div().mt(px(5.)).text_size(px(13.)).text_color(c(MUTED)).child(text);
+            let hint = |text: String| div().mt(px(4.)).text_size(SMALL).text_color(c(MUTED)).child(text);
             let why = if failed { entry.error.as_deref().filter(|e| !e.is_empty()).unwrap_or("No answer received.") } else { "Stopped before a response arrived." };
             div()
-                .text_size(px(13.5))
-                .line_height(px(20.))
-                .text_color(c(if failed { 0xf3a198 } else { MUTED }))
+                .text_size(BASE)
+                .line_height(px(19.))
+                .text_color(c(if failed { PROBLEM } else { MUTED }))
                 .child(why.to_owned())
                 .when(reads > 0, |this| this.child(hint(format!("Activity shows {reads} completed {}", if reads == 1 { "read." } else { "reads." }))))
                 .when(!enabled, |this| this.child(hint(format!("{name} is turned off in Settings."))))
@@ -229,41 +229,42 @@ impl RoomWindow {
             .min_w_0()
             .overflow_hidden()
             .border_1()
-            .border_color(if failed { rgba(0xf0837744).into() } else { c(EDGE) })
-            .rounded(px(12.))
+            .border_color(if failed { c(BAD_SOFT) } else { c(EDGE) })
+            .rounded(R_CARD)
             .bg(c(CARD))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(11.))
+                    .gap(px(8.))
                     .pt(px(12.))
                     .pl(px(12.))
-                    .pr(px(14.))
-                    .child(mark_tile(Some(&entry.provider_id), 17.0))
-                    .child(div().flex_1().min_w_0().child(div().text_size(px(14.5)).line_height(px(19.)).font_weight(FontWeight::MEDIUM).child(name.clone())).child(div().truncate().text_size(px(12.5)).line_height(px(17.5)).text_color(c(MUTED)).child(model_label(entry))))
-                    .child(if streaming.is_some() { spinner(15.0, self.beat).into_any_element() } else { icon(glyph, 15.0, tone).into_any_element() }),
+                    .pr(px(12.))
+                    .child(mark_tile(Some(&entry.provider_id), 24.0))
+                    .child(div().flex_1().min_w_0().child(div().text_size(BASE).line_height(px(18.)).font_weight(FontWeight::MEDIUM).child(name.clone())).child(div().truncate().text_size(SMALL).line_height(px(17.)).text_color(c(MUTED)).child(model_label(entry))))
+                    .child(if streaming.is_some() { spinner(15.0, self.beat).into_any_element() } else { icon(glyph, 14.0, tone).into_any_element() }),
             )
-            .child(div().mt(px(11.)).mx(px(14.)).mb(px(13.)).min_h(px(46.)).when(several, |this| this.max_h(px(PREVIEW)).overflow_hidden()).child(words))
-            .when(several && self.tall.contains(&key), |this| this.child(open(format!("read-{key}"), self).self_start().mx(px(14.)).mt(px(-4.)).mb(px(12.)).text_size(px(13.)).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).child("Read full response")))
+            .child(div().mt(px(8.)).mx(px(12.)).mb(px(12.)).min_h(px(40.)).when(several, |this| this.relative().max_h(px(PREVIEW)).overflow_hidden()).child(words)
+                .when(several && self.tall.contains(&key), |this| this.child(div().absolute().left_0().right_0().bottom_0().h(px(48.)).bg(fade(CARD)))))
+            .when(several && self.tall.contains(&key), |this| this.child(open(format!("read-{key}"), self).self_start().mx(px(12.)).mt(px(-4.)).mb(px(12.)).text_size(SMALL).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).child("Read full response")))
             .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .min_h(px(38.))
-                    .pl(px(14.))
-                    .pr(px(7.))
+                    .min_h(px(32.))
+                    .pl(px(12.))
+                    .pr(px(6.))
                     .border_t_1()
                     .border_color(c(LINE))
-                    .text_size(px(12.5))
+                    .text_size(SMALL)
                     .text_color(c(MUTED))
                     .when(done, |this| this.child(div().id(SharedString::from(format!("facts-{key}"))).min_w_0().truncate().tooltip(tip(format!("{} tokens · {}", grouped(tokens), usd(*entry.cost_usd)))).child(facts)))
-                    .children(streaming.map(|run| div().flex().items_center().gap(px(7.)).text_color(c(LIVE)).child(div().size(px(6.)).rounded_full().bg(c(LIVE))).child(format!("Live · {}", duration((now_ms() - run.start).max(0.0))))))
+                    .children(streaming.map(|run| div().flex().items_center().gap(px(6.)).text_color(c(FOCUS)).child(div().size(px(6.)).rounded_full().bg(c(FOCUS))).child(format!("Live · {}", duration((now_ms() - run.start).max(0.0))))))
                     .when(!done && streaming.is_none(), |this| {
                         let on = !busy && self.connected().iter().any(|a| a.id == entry.provider_id);
-                        let look = pressable(SharedString::from(format!("retry-{key}")), format!("Retry {name}")).flex().items_center().gap(px(8.)).text_size(px(13.)).text_color(c(TEXT)).child(icon(glyph::ROTATE_CW, 13.0, TEXT)).child(format!("Retry {name}"));
+                        let look = pressable(SharedString::from(format!("retry-{key}")), format!("Retry {name}")).flex().items_center().gap(px(8.)).text_size(SMALL).text_color(c(TEXT)).child(icon(glyph::ROTATE_CW, 14.0, TEXT)).child(format!("Retry {name}"));
                         this.child(if on { look.hover(|s| s.underline()).on_click(self.retry(&message.id, &entry.provider_id, cx)) } else { look.opacity(0.45).cursor_default() })
                     })
                     .child(div().flex_1())
@@ -279,35 +280,35 @@ impl RoomWindow {
         let open = self.flipped(&key);
         let names = given.blind_key.as_ref().filter(|names| !names.is_empty() && !war);
         div()
-            .px(px(18.))
-            .pt(px(14.))
+            .px(px(16.))
+            .pt(px(12.))
             .pb(px(16.))
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(12.))
+            .rounded(R_CARD)
             .bg(c(RAISED))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(8.))
                     .mb(px(8.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(if war { "Team diagnosis" } else { "Council answer" }))
-                    .child(div().flex().items_center().gap(px(6.)).text_size(px(13.5)).text_color(c(MUTED)).child(mark(&given.provider_id, 14.0)).child(short_label(&given.provider_id).to_owned()))
+                    .child(div().text_size(READ).font_weight(FontWeight::MEDIUM).child(if war { "Team diagnosis" } else { "Council answer" }))
+                    .child(div().flex().items_center().gap(px(6.)).text_size(BASE).text_color(c(MUTED)).child(mark(&given.provider_id, 14.0)).child(short_label(&given.provider_id).to_owned()))
                     .child(div().flex_1())
                     .child(self.copy_button(format!("copy-{key}"), "Copy combined answer", &given.content, cx))
                     .when(!busy, |this| this.child(small_button(SharedString::from(format!("again-{key}")), glyph::REFRESH_CW, 14.0, "Combine again").on_click(self.combine(&message.id, cx)))),
             )
-            .child(self.marked_answer(format!("text-{key}"), text, 15.0, cx))
-            .children(given.fallback_from.as_ref().filter(|_| !war).map(|from| div().mt(px(8.)).text_size(px(13.)).text_color(c(ASKS)).child(format!("Switched from {} · {}", short_label(&from.from), from.reason))))
+            .child(self.marked_answer(format!("text-{key}"), text, 14.0, cx))
+            .children(given.fallback_from.as_ref().filter(|_| !war).map(|from| div().mt(px(8.)).text_size(SMALL).text_color(c(ASKS)).child(format!("Switched from {} · {}", short_label(&from.from), from.reason))))
             .children(names.map(|names| {
                 div()
-                    .mt(px(13.))
-                    .text_size(px(13.))
+                    .mt(px(12.))
+                    .text_size(SMALL)
                     .text_color(c(MUTED))
-                    .child(pressable(SharedString::from(key.clone()), "Anonymous proposal key").aria_expanded(open).flex().items_center().gap(px(5.)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 13.0, MUTED)).child("Anonymous proposal key"))
+                    .child(pressable(SharedString::from(key.clone()), "Anonymous proposal key").aria_expanded(open).flex().items_center().gap(px(4.)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 14.0, MUTED)).child("Anonymous proposal key"))
                     .when(open, |this| {
-                        this.child(div().flex().flex_wrap().gap(px(17.)).mt(px(8.)).text_color(c(SOFT)).children(names.iter().map(|item| div().flex().items_center().gap(px(6.)).child(mark(&item.provider_id, 14.0)).child(format!("{} · {}", item.label, short_label(&item.provider_id))))))
+                        this.child(div().flex().flex_wrap().gap(px(16.)).mt(px(8.)).text_color(c(SOFT)).children(names.iter().map(|item| div().flex().items_center().gap(px(6.)).child(mark(&item.provider_id, 14.0)).child(format!("{} · {}", item.label, short_label(&item.provider_id))))))
                     })
             }))
     }

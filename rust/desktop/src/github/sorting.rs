@@ -39,7 +39,7 @@ impl RoomWindow {
     /// Starts the sorting, or shows what it suggested.
     pub(super) fn sort_button(&self, cx: &Context<Self>) -> AnyElement {
         let Some(page) = self.github.open.as_ref().and_then(|project| project.page.clone()) else { return div().into_any_element() };
-        let look = |label: &'static str| small("sort", label, false).min_h(px(30.)).text_size(px(13.));
+        let look = |label: &'static str| small("sort", label, false).min_h(px(28.)).text_size(SMALL);
         let show = cx.listener(|this: &mut Self, _: &ClickEvent, window, cx| {
             this.keep_typed(window, cx);
             if let Some(project) = &mut this.github.open {
@@ -89,7 +89,7 @@ impl RoomWindow {
             cx.notify();
         }));
         let stop = |job: &'static str| quiet("stop-job", "Stop").on_click(cx.listener(move |this, _, window, cx| this.on_page(Act::Stop { job: job.into() }, "", window, cx, |_, _, _, _| {})));
-        let body = div().flex_1().min_h_0().min_w_0().flex().flex_col().px(px(28.)).pt(px(20.)).pb(px(20.));
+        let body = div().flex_1().min_h_0().min_w_0().flex().flex_col().px(px(24.)).pt(px(20.)).pb(px(20.));
         let open = page.overview.as_ref().map_or(0, |overview| overview.issue_count);
         if self.job_runs("sort") {
             return body.child(at_work(format!("An agent reads {}. This takes a few minutes, and you can do something else.", plural(open, "open issue", "open issues")), self.beat).child(div().flex().justify_end().gap(px(4.)).px(px(8.)).pb(px(8.)).child(back()).child(stop("sort"))));
@@ -97,7 +97,7 @@ impl RoomWindow {
         let failed = page.failed.get("sort").or_else(|| page.failed.get("apply")).cloned();
         let Some(sort) = &page.sort else {
             let text = failed.unwrap_or_else(|| "One moment…".into());
-            return body.child(card().p(px(14.)).child(div().line_height(px(21.)).text_color(c(ASKS)).child(text)).child(div().flex().mt(px(10.)).child(back()).child(quiet("sort-again", "Try again").on_click(cx.listener(|this, _, window, cx| this.start_sorting(None, window, cx))))));
+            return body.child(card().p(px(12.)).child(div().line_height(px(20.)).text_color(c(ASKS)).child(text)).child(div().flex().mt(px(8.)).child(back()).child(quiet("sort-again", "Try again").on_click(cx.listener(|this, _, window, cx| this.start_sorting(None, window, cx))))));
         };
         let applying = self.job_runs("apply") || self.sending("apply");
         let ticked = sort.rows.iter().filter(|row| row.on).count();
@@ -107,13 +107,13 @@ impl RoomWindow {
             .flex_wrap()
             .items_center()
             .gap(px(12.))
-            .child(div().size(px(28.)).flex_none().flex().items_center().justify_center().rounded(px(8.)).bg(c(HOVER)).children(sort.by.as_ref().map(|by| mark(by, 16.0))))
+            .child(div().size(px(28.)).flex_none().flex().items_center().justify_center().rounded(R_PART).bg(c(HOVER)).children(sort.by.as_ref().map(|by| mark(by, 16.0))))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(280.))
-                    .child(div().text_size(px(15.5)).font_weight(FontWeight::MEDIUM).child(format!("{by} read {}", plural(sort.read as u64, "open issue", "open issues"))))
-                    .child(div().text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(if applying { "Applying what you ticked, one after another, the way GitHub asks for." } else { "Nothing has changed on GitHub yet. Untick what you don’t agree with." })),
+                    .child(div().text_size(READ).font_weight(FontWeight::MEDIUM).child(format!("{by} read {}", plural(sort.read as u64, "open issue", "open issues"))))
+                    .child(div().text_size(BASE).line_height(px(19.)).text_color(c(MUTED)).child(if applying { "Applying what you ticked, one after another, the way GitHub asks for." } else { "Nothing has changed on GitHub yet. Untick what you don’t agree with." })),
             )
             .map(|this| if applying {
                 this.child(spinner(16.0, self.beat)).child(stop("apply"))
@@ -123,7 +123,7 @@ impl RoomWindow {
                 let repo = page.line.repo.clone();
                 this.child(back())
                     .child(quiet("drop-sort", "Discard").on_click(cx.listener(|this, _, window, cx| this.on_page(Act::DropSort, "", window, cx, |_, _, _, _| {}))))
-                    .child(button("apply", label.clone(), true).min_h(px(30.)).when(ticked == 0, |this| this.opacity(0.45)).child(label.clone()).on_click(cx.listener(move |this, _, window, cx| if ticked > 0 {
+                    .child(button("apply", label.clone(), true).min_h(px(28.)).when(ticked == 0, |this| this.opacity(0.45)).child(label.clone()).on_click(cx.listener(move |this, _, window, cx| if ticked > 0 {
                         // The words in the open reply count, not the ones from before it was changed.
                         this.keep_wording(window, cx);
                         this.be_sure(format!("Apply {}?", plural(ticked, "suggestion", "suggestions")), result(&rows), "Apply", &repo, Act::Apply, "", window, cx);
@@ -132,7 +132,7 @@ impl RoomWindow {
         let count = |kind: Kind| sort.rows.iter().filter(|row| of_kind(row, kind)).count();
         let kind = project.kind;
         let filters = [(Kind::All, "All"), (Kind::Labels, "Labels"), (Kind::Duplicates, "Duplicates to close"), (Kind::Replies, "Replies")].map(|(one, label)| {
-            pressable(label, label).flex().items_center().gap(px(8.)).h(px(31.)).px(px(11.)).rounded(px(7.)).text_size(px(14.)).text_color(c(if one == kind { TEXT } else { MUTED })).when(one == kind, |this| this.bg(c(HOVER)).font_weight(FontWeight::MEDIUM)).hover(|s| s.text_color(c(TEXT))).child(label).child(div().text_size(px(12.5)).font_weight(FontWeight::NORMAL).text_color(c(MUTED)).child(count(one).to_string())).on_click(cx.listener(move |this, _, _, cx| {
+            pressable(label, label).flex().items_center().gap(px(8.)).h(px(28.)).px(px(8.)).rounded(R_PART).text_size(BASE).text_color(c(if one == kind { TEXT } else { MUTED })).when(one == kind, |this| this.bg(c(HOVER)).font_weight(FontWeight::MEDIUM)).hover(|s| s.text_color(c(TEXT))).child(label).child(div().text_size(SMALL).font_weight(FontWeight::NORMAL).text_color(c(MUTED)).child(count(one).to_string())).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(project) = &mut this.github.open {
                     project.kind = one;
                 }
@@ -146,15 +146,15 @@ impl RoomWindow {
         let labels = page.overview.as_ref().map(|overview| overview.labels.as_slice()).unwrap_or_default();
         let rows: Vec<Div> = shown.iter().map(|row| self.guess_row(row, labels, applying, window.viewport_size().width < px(1000.), cx)).collect();
         body.child(head)
-            .children(failed.map(|problem| div().mt(px(10.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(ASKS)).child(problem)))
+            .children(failed.map(|problem| div().mt(px(8.)).text_size(BASE).line_height(px(19.)).text_color(c(ASKS)).child(problem)))
             .child(div().flex().gap(px(6.)).mt(px(16.)).children(filters))
             .child(
                 card()
-                    .mt(px(14.))
+                    .mt(px(12.))
                     .flex()
                     .flex_col()
                     .min_h_0()
-                    .child(div().flex().flex_none().items_center().gap(px(13.)).h(px(36.)).px(px(16.)).text_size(px(13.)).text_color(c(MUTED)).child(all).child(div().w(px(330.)).min_w(px(120.)).child("Issue")).child(div().w(px(122.)).flex_none().child("Label")).child(div().flex_1().min_w(px(110.)).child("Why")))
+                    .child(div().flex().flex_none().items_center().gap(px(12.)).h(px(32.)).px(px(16.)).text_size(SMALL).text_color(c(MUTED)).child(all).child(div().w(px(330.)).min_w(px(120.)).child("Issue")).child(div().w(px(122.)).flex_none().child("Label")).child(div().flex_1().min_w(px(110.)).child("Why")))
                     .child(div().id("guesses").min_h_0().overflow_y_scroll().children(rows)),
             )
     }
@@ -172,23 +172,23 @@ impl RoomWindow {
         let line = div()
             .flex()
             .items_center()
-            .gap(px(13.))
-            .min_h(px(58.))
+            .gap(px(12.))
+            .min_h(px(48.))
             .px(px(16.))
-            .py(px(10.))
+            .py(px(8.))
             .child(pressable(("tick", number as usize), format!("Apply to #{number}")).child(tick(on, false)).on_click(cx.listener(move |this, _, window, cx| if !applying { this.on_page(Act::Tick { numbers: vec![number], on: !on }, "", window, cx, |_, _, _, _| {}) })))
             .child(
-                pressable(("guess", number as usize), row.title.clone()).w(px(330.)).min_w(px(120.)).child(div().truncate().text_size(px(14.)).line_height(px(21.)).text_color(c(BODY)).child(row.title.clone())).child(aside(format!("#{number}"))).tooltip(tip("Read this issue")).on_click(cx.listener(move |this, _, window, cx| {
+                pressable(("guess", number as usize), row.title.clone()).w(px(330.)).min_w(px(120.)).child(div().truncate().text_size(BASE).line_height(px(20.)).text_color(c(BODY)).child(row.title.clone())).child(aside(format!("#{number}"))).tooltip(tip("Read this issue")).on_click(cx.listener(move |this, _, window, cx| {
                     this.leave_sorting(window, cx);
                     this.choose_number(number, window, cx);
                 })),
             )
             .child(div().flex().w(px(122.)).flex_none().overflow_hidden().children(label))
-            .child(div().flex_1().min_w(px(110.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(why))
+            .child(div().flex_1().min_w(px(110.)).text_size(BASE).line_height(px(19.)).text_color(c(MUTED)).child(why))
             .when(narrow && reply.is_none(), |this| this.child(div().size(px(26.)).flex_none()))
             .when(reply.is_some(), |this| {
                 let words = if open { "Hide the reply" } else { "Reply ready" };
-                let button = if narrow { small_button(("see-reply", number as usize), glyph::MESSAGE_SQUARE, 14.0, words) } else { quiet(("see-reply", number as usize), words).child(icon(glyph::MESSAGE_SQUARE, 13.0, MUTED)) };
+                let button = if narrow { small_button(("see-reply", number as usize), glyph::MESSAGE_SQUARE, 14.0, words) } else { quiet(("see-reply", number as usize), words).child(icon(glyph::MESSAGE_SQUARE, 14.0, MUTED)) };
                 this.child(button.on_click(cx.listener(move |this, _, window, cx| {
                     this.keep_wording(window, cx);
                     let Some(project) = &mut this.github.open else { return };
@@ -200,10 +200,10 @@ impl RoomWindow {
         div().border_t_1().border_color(c(LINE)).child(line).children(writing.map(|state| {
             let field = state.clone();
             div()
-                .pl(px(44.))
+                .pl(px(40.))
                 .pr(px(16.))
-                .pb(px(14.))
-                .child(div().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(&state).appearance(false).bordered(false).aria_label("Suggested reply").text_size(px(14.)).line_height(px(21.))))
+                .pb(px(12.))
+                .child(div().border_1().border_color(c(EDGE_STRONG)).rounded(R_PART).bg(c(WELL)).child(Textarea::new(&state).appearance(false).bordered(false).aria_label("Suggested reply").text_size(BASE).line_height(px(20.))))
                 .child(
                     div()
                         .flex()
@@ -212,7 +212,7 @@ impl RoomWindow {
                         .mt(px(8.))
                         .child(aside("It is posted as you when you apply.").flex_1())
                         .child(quiet("no-reply", "Without a reply").on_click(cx.listener(move |this, _, window, cx| this.reword(number, None, window, cx))))
-                        .child(small("keep-words", "Use this reply", false).min_h(px(30.)).child("Use this reply").on_click(cx.listener(move |this, _, window, cx| {
+                        .child(small("keep-words", "Use this reply", false).min_h(px(28.)).child("Use this reply").on_click(cx.listener(move |this, _, window, cx| {
                             let text = field.read(cx).value().to_string();
                             this.reword(number, Some(text), window, cx);
                         }))),

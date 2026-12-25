@@ -17,6 +17,7 @@ mod figures;
 mod find;
 mod fit;
 mod format;
+mod frame;
 mod general;
 mod github;
 mod glyphs;
@@ -130,7 +131,7 @@ fn main() {
     }
     gpui_kit::application().with_assets(icons::Assets).run(move |cx| {
         gpui_kit::init(cx);
-        theme::init(cx);
+        theme::init(fit::saved_look(&folder), cx);
         // Cmd on a Mac, Ctrl on other systems.
         cx.bind_keys([
             KeyBinding::new(shortcut!("b"), ToggleSidebar, None),
@@ -158,7 +159,7 @@ fn main() {
             window_min_size: Some(size(px(600.), px(440.))),
             // On Linux the desktop finds the app's name and icon by this.
             app_id: Some("ai-agent-room-rust".into()),
-            titlebar: Some(TitlebarOptions { title: Some("AI Agent Room".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("AI Agent Room".into()), appears_transparent: frame::OWN, ..Default::default() }),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| window::RoomWindow::new(folder, brain(), window, cx))).detach_and_log_err(cx);

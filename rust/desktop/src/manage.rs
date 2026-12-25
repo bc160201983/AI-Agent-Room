@@ -4,8 +4,8 @@
 use crate::format::{date_time, moment, until};
 use crate::glyphs as glyph;
 use crate::icons::{icon, mark, spinner};
-use crate::menu::{button, small, switch, tick};
-use crate::settings::{PROBLEM, Page, Prefs, words};
+use crate::menu::{button, small, switch, tab, tick};
+use crate::settings::{Page, Prefs, words};
 use crate::theme::*;
 use crate::window::{RoomWindow, mono, pressable, tip};
 use agent_room_agents::accounts::{Account, AgentModel, Limit, ModelList, SignIn, Support, abilities, program_name};
@@ -91,19 +91,19 @@ fn tone_icon(tone: Tone) -> Svg {
         Tone::Bad => (glyph::CIRCLE_X, BAD),
         Tone::Unknown => (glyph::CIRCLE_HELP, FAINT),
     };
-    icon(glyph, 15.0, color)
+    icon(glyph, 14.0, color)
 }
 
 fn block() -> Div {
-    div().flex().flex_col().gap(px(11.)).pt(px(15.)).pb(px(13.))
+    div().flex().flex_col().gap(px(8.)).pt(px(12.)).pb(px(12.))
 }
 
 fn title(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(text.into())
+    div().text_size(READ).font_weight(FontWeight::MEDIUM).child(text.into())
 }
 
 fn fine(text: impl Into<SharedString>) -> Div {
-    words(FAINT, text).text_size(px(13.))
+    words(FAINT, text).text_size(SMALL)
 }
 
 fn fact(name: &'static str, value: Option<&str>) -> Div {
@@ -113,7 +113,7 @@ fn fact(name: &'static str, value: Option<&str>) -> Div {
 
 /// How full a limit is.
 pub fn meter(share: f64, color: u32) -> Div {
-    div().h(px(4.)).w_full().overflow_hidden().rounded(px(2.)).bg(c(EDGE)).child(div().h_full().w(relative((share / 100.0).clamp(0.0, 1.0) as f32)).rounded(px(2.)).bg(c(color)))
+    div().h(px(4.)).w_full().overflow_hidden().rounded(R_MARK).bg(c(EDGE)).child(div().h_full().w(relative((share / 100.0).clamp(0.0, 1.0) as f32)).rounded(R_MARK).bg(c(color)))
 }
 
 fn limit_row(limit: &Limit) -> Div {
@@ -121,7 +121,7 @@ fn limit_row(limit: &Limit) -> Div {
     let color = match share {
         Some(share) if share >= 95.0 => BAD,
         Some(share) if share >= 80.0 => ASK,
-        _ => PAPER,
+        _ => ACCENT,
     };
     let amount = match (limit.used, limit.left) {
         (Some(used), _) => format!("{used:.0}% used"),
@@ -134,15 +134,15 @@ fn limit_row(limit: &Limit) -> Div {
         .flex()
         .flex_col()
         .gap(px(6.))
-        .pb(px(5.))
-        .child(div().flex().justify_between().gap(px(12.)).child(name).child(div().when(color != PAPER, |this| this.text_color(c(color))).child(amount)))
+        .pb(px(4.))
+        .child(div().flex().justify_between().gap(px(12.)).child(name).child(div().when(color != ACCENT, |this| this.text_color(c(color))).child(amount)))
         .child(meter(share.unwrap_or(0.0), color))
-        .child(words(MUTED, reset).text_size(px(13.)))
+        .child(words(MUTED, reset).text_size(SMALL))
 }
 
 /// Small print a program wrote.
 fn output(id: &'static str, text: String, cx: &App) -> Stateful<Div> {
-    div().id(id).max_h(px(190.)).overflow_y_scroll().px(px(12.)).py(px(10.)).rounded(px(8.)).bg(c(WELL)).font_family(mono(cx)).text_size(px(12.5)).line_height(px(19.5)).text_color(c(SOFT)).child(text)
+    div().id(id).max_h(px(190.)).overflow_y_scroll().px(px(12.)).py(px(8.)).rounded(R_PART).bg(c(WELL)).font_family(mono(cx)).text_size(SMALL).line_height(px(19.)).text_color(c(SOFT)).child(text)
 }
 
 fn update_state(cli: &CliUpdate) -> (String, u32) {
@@ -283,25 +283,25 @@ impl RoomWindow {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .px(px(11.))
+                .px(px(8.))
                 .py(px(8.))
-                .rounded(px(9.))
+                .rounded(R_PART)
                 .when(chosen, |this| this.bg(c(HOVER)))
-                .when(!chosen, |this| this.hover(|s| s.bg(rgba(0xffffff06))))
+                .when(!chosen, |this| this.hover(|s| s.bg(c(TINT))))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.pref(cx, |prefs| prefs.manage.choose(own.clone()));
                     this.read_accounts(window, cx);
                 }))
                 .child(mark(agent, 18.0).when(!on, |this| this.opacity(0.6)))
-                .child(div().flex_1().min_w_0().when(!on, |this| this.opacity(0.6)).child(short_label(agent).to_owned()).child(div().truncate().text_size(px(13.)).text_color(c(MUTED)).child(self.line(prefs, agent, cx))))
+                .child(div().flex_1().min_w_0().when(!on, |this| this.opacity(0.6)).child(short_label(agent).to_owned()).child(div().truncate().text_size(SMALL).text_color(c(MUTED)).child(self.line(prefs, agent, cx))))
                 .when(newer, |this| this.child(div().size(px(7.)).rounded_full().bg(c(LIVE))))
         });
         let program = by_program(&config);
         let name = if program { program_name(&id, cli_is_agy(&self.clis)) } else { meta(&id).map_or("", |m| m.label) };
-        let tabs = [(Tab::Account, "Account"), (Tab::Models, "Models"), (Tab::Health, "Health"), (Tab::Abilities, "Abilities & import")].map(|(tab, label)| {
-            let on = prefs.manage.tab == tab;
-            pressable(label, label).h(px(36.)).flex().items_center().border_b_1().border_color(if on { c(TEXT) } else { transparent_black() }).text_color(c(if on { TEXT } else { MUTED })).hover(|s| s.text_color(c(TEXT))).child(label).on_click(cx.listener(move |this, _, window, cx| {
-                this.pref(cx, |prefs| prefs.manage.tab = tab);
+        let tabs = [(Tab::Account, "Account"), (Tab::Models, "Models"), (Tab::Health, "Health"), (Tab::Abilities, "Abilities & import")].map(|(which, label)| {
+            let on = prefs.manage.tab == which;
+            tab(label, label, on).child(label).on_click(cx.listener(move |this, _, window, cx| {
+                this.pref(cx, |prefs| prefs.manage.tab = which);
                 this.read_accounts(window, cx);
             }))
         });
@@ -312,7 +312,7 @@ impl RoomWindow {
             Tab::Abilities => self.abilities_tab(prefs, &config, cx),
         };
         let kind = format!("{}{}", if program { "Local CLI" } else { "API" }, if config.enabled { "" } else { ", off" });
-        div().flex().gap(px(28.)).child(div().w(px(196.)).flex_none().ml(px(-9.)).flex().flex_col().gap(px(3.)).children(agents)).child(
+        div().flex().gap(px(24.)).child(div().w(px(196.)).flex_none().ml(px(-8.)).flex().flex_col().gap(px(2.)).children(agents)).child(
             div()
                 .flex_1()
                 .min_w_0()
@@ -320,19 +320,19 @@ impl RoomWindow {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(13.))
-                        .min_h(px(42.))
+                        .gap(px(12.))
+                        .min_h(px(36.))
                         .child(mark(&id, 22.0))
-                        .child(div().flex().flex_1().min_w_0().items_baseline().gap(px(9.)).text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(name).child(words(MUTED, kind).font_weight(FontWeight::NORMAL)))
+                        .child(div().flex().flex_1().min_w_0().items_baseline().gap(px(8.)).text_size(TITLE).font_weight(FontWeight::MEDIUM).child(name).child(words(MUTED, kind).font_weight(FontWeight::NORMAL)))
                         .child(button("edit-connection", "Edit connection", false).child("Edit connection").on_click(cx.listener(|this, _, window, cx| this.open_page(Page::Agents, window, cx)))),
                 )
-                .child(div().flex().flex_wrap().gap_x(px(22.)).mt(px(7.)).mb(px(4.)).border_b_1().border_color(c(LINE)).children(tabs))
+                .child(div().flex().flex_wrap().gap_x(px(20.)).mt(px(6.)).mb(px(4.)).border_b_1().border_color(c(LINE)).children(tabs))
                 .children(body),
         )
     }
 
     fn turning(&self, text: impl Into<SharedString>) -> Div {
-        div().flex().items_center().gap(px(9.)).child(spinner(14.0, self.beat)).child(words(MUTED, text))
+        div().flex().items_center().gap(px(8.)).child(spinner(14.0, self.beat)).child(words(MUTED, text))
     }
 
     fn account_tab(&self, prefs: &Prefs, config: &ProviderConfig, name: &'static str, cx: &Context<Self>) -> Vec<Div> {
@@ -378,15 +378,15 @@ impl RoomWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(8.))
                     .child(title("Account"))
                     .child(div().flex_1().flex().items_center().gap(px(6.)).child(tone_icon(tone)).child(words(color, badge)))
                     .child(small("check-account", "Check again", false).when(reading, |this| this.child(spinner(13.0, self.beat))).child("Check again").when(!reading, |this| this.on_click(cx.listener(move |this, _, window, cx| this.read_account(again.clone(), true, window, cx))))),
             )
-            .child(div().flex().gap(px(34.)).child(fact("Signed in as", get(|a| &a.identity)).flex_grow(1.8)).child(fact("Method", get(|a| &a.method))).child(fact("Plan", get(|a| &a.plan))))
+            .child(div().flex().gap(px(32.)).child(fact("Signed in as", get(|a| &a.identity)).flex_grow(1.8)).child(fact("Method", get(|a| &a.method))).child(fact("Plan", get(|a| &a.plan))))
             .children(account.filter(|a| !a.detail.is_empty()).map(|a| words(if a.state == SignIn::Error { PROBLEM } else { MUTED }, a.detail.clone())))
             .children(account.and_then(|a| a.sign_in).map(|command| {
-                div().flex().items_center().gap(px(10.)).text_color(c(SOFT)).child("Sign in from a terminal:").child(div().px(px(9.)).py(px(4.)).rounded(px(6.)).bg(c(WELL)).text_color(c(TEXT)).font_family(mono(cx)).text_size(px(13.)).child(command)).child(self.copy_button("copy-sign-in".into(), "Copy the command", command, cx))
+                div().flex().items_center().gap(px(8.)).text_color(c(SOFT)).child("Sign in from a terminal:").child(div().px(px(8.)).py(px(4.)).rounded(R_SIGN).bg(c(WELL)).text_color(c(TEXT)).font_family(mono(cx)).text_size(SMALL).child(command)).child(self.copy_button("copy-sign-in".into(), "Copy the command", command, cx))
             }))
             .child(fine(format!("{name} reports this itself. The app does not sign in for you or open its sign-in files.")));
 
@@ -413,7 +413,7 @@ impl RoomWindow {
                             .items_center()
                             .gap(px(16.))
                             .child(title("Installation and updates").flex_1().min_w(px(170.)))
-                            .child(pressable("cli-checks", "Check every 6 hours").role(Role::Switch).flex().items_center().gap(px(10.)).text_size(px(13.5)).text_color(c(SOFT)).child(switch(on, false)).child("Check every 6 hours").on_click(cx.listener(|this, _, _, cx| this.pref(cx, |prefs| prefs.draft.cli_update_checks = !prefs.draft.cli_update_checks))))
+                            .child(pressable("cli-checks", "Check every 6 hours").role(Role::Switch).flex().items_center().gap(px(8.)).text_size(BASE).text_color(c(SOFT)).child(switch(on, false)).child("Check every 6 hours").on_click(cx.listener(|this, _, _, cx| this.pref(cx, |prefs| prefs.draft.cli_update_checks = !prefs.draft.cli_update_checks))))
                             .child(button("check-updates", "Check for updates", false).when(checking, |this| this.child(spinner(14.0, self.beat))).child("Check for updates").when(!checking, |this| this.on_click(cx.listener(|this, _, window, cx| this.check_updates(window, cx))))),
                     )
                     .child(self.update_card(prefs, cli, cx)),
@@ -433,8 +433,8 @@ impl RoomWindow {
         let head = div()
             .flex()
             .items_center()
-            .gap(px(14.))
-            .child(icon(glyph::TERMINAL, 17.0, MUTED))
+            .gap(px(12.))
+            .child(icon(glyph::TERMINAL, 16.0, MUTED))
             .child(div().flex_1().min_w_0().child(cli.name).child(words(color, state)))
             .when(cli.state == State::Waiting, |this| this.child(button("cancel-update", "Cancel update", false).child("Cancel update").on_click(cx.listener(move |this, _, _, _| if let Some(updater) = &this.updater { updater.cancel(&cancel) }))))
             .when(cli.state == State::Updating, |this| this.child(spinner(16.0, self.beat)))
@@ -444,8 +444,8 @@ impl RoomWindow {
         // Before the first check nothing is known, and that isn't the same as missing.
         let checked = cli.checked_at.is_some();
         let missing = if cli.found || !checked { "Unknown" } else { "—" };
-        let facts = div().flex().gap(px(34.)).ml(px(31.)).text_size(px(13.5)).child(fact("Installed", cli.installed.as_deref().or(Some(missing)))).child(fact("Newest", cli.latest.as_deref().or(Some("Unknown")))).child(fact("Source", Some(if checked { cli.origin_name() } else { "Unknown" }))).child(fact("Location", cli.path.as_deref().or(Some(if checked { "Not found on PATH" } else { "Unknown" }))).flex_grow(1.8));
-        let indented = |color: u32, text: &str| words(color, text.to_owned()).ml(px(31.));
+        let facts = div().flex().gap(px(32.)).ml(px(28.)).text_size(BASE).child(fact("Installed", cli.installed.as_deref().or(Some(missing)))).child(fact("Newest", cli.latest.as_deref().or(Some("Unknown")))).child(fact("Source", Some(if checked { cli.origin_name() } else { "Unknown" }))).child(fact("Location", cli.path.as_deref().or(Some(if checked { "Not found on PATH" } else { "Unknown" }))).flex_grow(1.8)); // Lines up with the name over it.
+        let indented = |color: u32, text: &str| words(color, text.to_owned()).ml(px(28.)); // Lines up with the name over it.
         let note = cli.manual.as_deref().or(cli.note.as_deref()).filter(|_| cli.result.is_none());
         let confirm = (offer && prefs.manage.confirm.as_ref() == Some(&id)).then(|| {
             let question = match (&cli.installed, &cli.latest) {
@@ -457,12 +457,12 @@ impl RoomWindow {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
+                .gap(px(8.))
                 .px(px(16.))
-                .py(px(14.))
+                .py(px(12.))
                 .border_1()
                 .border_color(c(EDGE_STRONG))
-                .rounded(px(11.))
+                .rounded(R_CARD)
                 .child(div().child(format!("{question} The app runs this command:")))
                 .child(output("update-command", cli.command.clone().unwrap_or_default(), cx))
                 .child(words(MUTED, after))
@@ -477,8 +477,8 @@ impl RoomWindow {
         div()
             .flex()
             .flex_col()
-            .gap(px(11.))
-            .pt(px(13.))
+            .gap(px(8.))
+            .pt(px(12.))
             .pb(px(4.))
             .border_t_1()
             .border_color(c(LINE))
@@ -519,8 +519,8 @@ impl RoomWindow {
             div()
                 .flex()
                 .items_center()
-                .gap(px(13.))
-                .min_h(px(52.))
+                .gap(px(12.))
+                .min_h(px(44.))
                 .py(px(8.))
                 .when(at > 0, |this| this.border_t_1().border_color(c(LINE)))
                 .child(pressable(("show-model", at), format!("Show {shown} in pickers")).role(Role::CheckBox).child(tick(on, false)).on_click(cx.listener(move |this, _, _, cx| {
@@ -532,11 +532,11 @@ impl RoomWindow {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().flex().items_baseline().gap(px(9.)).child(div().min_w_0().truncate().child(shown)).children(mark.map(|(color, text)| words(color, text).flex_none().text_size(px(13.)))))
-                        .when(!details.is_empty(), |this| this.child(div().truncate().text_size(px(13.)).text_color(c(MUTED)).child(details))),
+                        .child(div().flex().items_baseline().gap(px(8.)).child(div().min_w_0().truncate().child(shown)).children(mark.map(|(color, text)| words(color, text).flex_none().text_size(SMALL))))
+                        .when(!details.is_empty(), |this| this.child(div().truncate().text_size(SMALL).text_color(c(MUTED)).child(details))),
                 )
                 .child(if config.model == model.id {
-                    words(MUTED, "Default").flex_none().px(px(10.)).text_size(px(12.5)).into_any_element()
+                    words(MUTED, "Default").flex_none().px(px(8.)).text_size(SMALL).into_any_element()
                 } else {
                     small(("make-default", at), "Make default", false).border_color(transparent_black()).text_color(c(SOFT)).child("Make default").on_click(cx.listener(move |this, _, window, cx| if let Some(prefs) = &mut this.prefs { prefs.set_model(&user, &make, window, cx) })).into_any_element()
                 })
@@ -550,7 +550,7 @@ impl RoomWindow {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(9.))
+                        .gap(px(8.))
                         .child(words(MUTED, about).flex_1().min_w_0())
                         .when(custom, |this| this.child(small("reset-models", "Use the app’s list", false).child("Use the app’s list").on_click(cx.listener(move |this, _, _, cx| this.pref(cx, |prefs| if let Some(all) = &mut prefs.draft.picker_models { all.remove(&own); })))))
                         .child(small("list-models", "List again", false).when(reading, |this| this.child(spinner(13.0, self.beat))).child("List again").when(!reading, |this| this.on_click(cx.listener(move |this, _, window, cx| this.read_models(again.clone(), window, cx))))),
@@ -625,14 +625,14 @@ impl RoomWindow {
         vec![
             block()
                 .child(div().children(checks.into_iter().map(|(label, tone, text)| {
-                    div().flex().items_start().gap(px(12.)).py(px(9.)).border_b_1().border_color(c(LINE)).line_height(px(20.3)).child(tone_icon(tone).mt(px(3.))).child(div().w(px(96.)).flex_none().text_color(c(MUTED)).child(label)).child(div().flex_1().min_w_0().child(text))
+                    div().flex().items_start().gap(px(12.)).py(px(8.)).border_b_1().border_color(c(LINE)).line_height(px(19.)).child(tone_icon(tone).mt(px(2.))).child(div().w(px(96.)).flex_none().text_color(c(MUTED)).child(label)).child(div().flex_1().min_w_0().child(text))
                 })))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(13.))
-                        .mt(px(3.))
+                        .gap(px(12.))
+                        .mt(px(2.))
                         .child(button("test-connection", "Test connection", false).when(testing, |this| this.child(spinner(14.0, self.beat))).child("Test connection").when(!testing, |this| {
                             this.on_click(cx.listener(move |this, _, window, cx| {
                                 this.pref(cx, |prefs| drop(prefs.manage.tests.insert(id.clone(), None)));
@@ -641,7 +641,7 @@ impl RoomWindow {
                                 this.start_clock(window, cx);
                             }))
                         }))
-                        .child(words(MUTED, "Sends one short message, which counts toward usage.").text_size(px(13.))),
+                        .child(words(MUTED, "Sends one short message, which counts toward usage.").text_size(SMALL)),
                 ),
         ]
     }
@@ -650,7 +650,7 @@ impl RoomWindow {
         let id = &config.id;
         let agy = cli_is_agy(&self.clis);
         let programs = meta(id).is_some_and(|m| m.supports_cli());
-        let row = || div().flex().gap(px(14.)).py(px(9.)).text_size(px(13.5)).line_height(px(19.5));
+        let row = || div().flex().gap(px(12.)).py(px(8.)).text_size(BASE).line_height(px(19.));
         let cell = |cell: Option<(Support, String)>| {
             div().flex_1().min_w_0().flex().gap(px(8.)).text_color(c(SOFT)).map(|this| match cell {
                 None => this.child("—"),
@@ -685,17 +685,17 @@ impl RoomWindow {
             div()
                 .flex()
                 .items_center()
-                .gap(px(13.))
-                .min_h(px(52.))
+                .gap(px(12.))
+                .min_h(px(44.))
                 .py(px(8.))
                 .when(at > 0, |this| this.border_t_1().border_color(c(LINE)))
-                .child(div().flex_1().min_w_0().child(div().truncate().child(session.title.clone())).child(div().truncate().text_size(px(13.)).text_color(c(MUTED)).child(format!("{}{place}", date_time(session.updated_at)))))
-                .child(small(("import", at), "Import", false).when(importing, |this| this.opacity(0.5)).child(icon(glyph::DOWNLOAD, 13.0, MUTED)).child("Import").when(!importing, |this| this.on_click(cx.listener(move |this, _, window, cx| this.import_session(source, session_.clone(), window, cx)))))
+                .child(div().flex_1().min_w_0().child(div().truncate().child(session.title.clone())).child(div().truncate().text_size(SMALL).text_color(c(MUTED)).child(format!("{}{place}", date_time(session.updated_at)))))
+                .child(small(("import", at), "Import", false).when(importing, |this| this.opacity(0.5)).child(icon(glyph::DOWNLOAD, 14.0, MUTED)).child("Import").when(!importing, |this| this.on_click(cx.listener(move |this, _, window, cx| this.import_session(source, session_.clone(), window, cx)))))
         });
         let rows: Vec<Div> = rows.collect();
         parts.push(
             block()
-                .child(div().flex().items_center().gap(px(9.)).child(title(format!("Import past {program} sessions")).flex_1()).child(small("find-sessions", "Find sessions", false).when(looking, |this| this.child(spinner(13.0, self.beat))).child(if found.is_some() { "Look again" } else { "Find sessions" }).when(!looking, |this| {
+                .child(div().flex().items_center().gap(px(8.)).child(title(format!("Import past {program} sessions")).flex_1()).child(small("find-sessions", "Find sessions", false).when(looking, |this| this.child(spinner(13.0, self.beat))).child(if found.is_some() { "Look again" } else { "Find sessions" }).when(!looking, |this| {
                     this.on_click(cx.listener(move |this, _, window, cx| {
                         this.pref(cx, |prefs| drop(prefs.manage.sessions.insert(source, None)));
                         this.work(window, cx, move |engine| Ok(sessions::list(source, &engine.brain().sessions(source))), move |this, list, _, cx| this.pref(cx, |prefs| drop(prefs.manage.sessions.insert(source, Some(list)))));
@@ -704,7 +704,7 @@ impl RoomWindow {
                 })))
                 .child(words(MUTED, format!("Copies a session’s messages into a new room. Tool calls, tool output and the agent’s own instructions are left out, and the original stays as it is. The app reads {program}’s session folder only when you ask.")))
                 .when(list.is_some_and(Vec::is_empty), |this| this.child(words(MUTED, "No sessions found.")))
-                .when(!rows.is_empty(), |this| this.child(div().h(px((rows.len() as f32 * 56.0).min(300.0))).child(div().id("sessions").size_full().overflow_y_scrollbar().child(div().pr(px(10.)).children(rows))))),
+                .when(!rows.is_empty(), |this| this.child(div().h(px((rows.len() as f32 * 56.0).min(300.0))).child(div().id("sessions").size_full().overflow_y_scrollbar().child(div().pr(px(8.)).children(rows))))),
         );
         parts
     }

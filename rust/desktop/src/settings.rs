@@ -155,22 +155,20 @@ pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statefu
 }
 
 pub fn group(title: &'static str) -> Div {
-    div().pt(px(8.)).pb(px(26.)).child(div().mb(px(5.)).text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(title))
+    div().pt(px(8.)).pb(px(24.)).child(div().mb(px(4.)).text_size(READ).font_weight(FontWeight::MEDIUM).child(title))
 }
 
 /// One setting: what it does on the left, its control on the right.
 pub fn setting(title: impl Into<SharedString>, text: impl Into<SharedString>) -> Div {
     let text = text.into();
-    div().flex().items_center().gap(px(24.)).min_h(px(58.)).py(px(10.)).border_b_1().border_color(c(LINE)).child(
-        div().flex_1().min_w_0().child(title.into()).when(!text.is_empty(), |this| this.child(div().max_w(px(560.)).mt(px(1.)).text_size(px(13.5)).line_height(px(19.5)).text_color(c(MUTED)).child(text))),
+    div().flex().items_center().gap(px(24.)).min_h(px(48.)).py(px(8.)).border_b_1().border_color(c(LINE)).child(
+        div().flex_1().min_w_0().child(title.into()).when(!text.is_empty(), |this| this.child(div().max_w(px(560.)).mt(px(1.)).text_size(BASE).line_height(px(19.)).text_color(c(MUTED)).child(text))),
     )
 }
 
 pub fn words(color: u32, text: impl Into<SharedString>) -> Div {
-    div().text_size(px(13.5)).line_height(px(20.)).text_color(c(color)).child(text.into())
+    div().text_size(BASE).line_height(px(19.)).text_color(c(color)).child(text.into())
 }
-
-pub const PROBLEM: u32 = 0xf3a198;
 
 impl RoomWindow {
     pub fn open_settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,9 +375,9 @@ impl RoomWindow {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .h(px(34.))
-                .px(px(11.))
-                .rounded(px(8.))
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(R_PART)
                 .text_color(c(if on { TEXT } else { SOFT }))
                 .when(on, |this| this.bg(c(HOVER)))
                 .hover(|s| s.text_color(c(TEXT)))
@@ -392,9 +390,9 @@ impl RoomWindow {
         let end = scroll.max_offset().y > px(1.) && scroll.offset().y <= px(1.) - scroll.max_offset().y;
         let reading = if end { prefs.part.unwrap_or(PARTS.len() - 1).max(scroll.top_item()) } else { scroll.top_item() };
         let parts = (page == Page::General && !small).then(|| {
-            div().flex().flex_col().mt(px(4.)).ml(px(17.)).border_l_1().border_color(c(EDGE)).children(PARTS.iter().enumerate().map(|(at, title)| {
+            div().flex().flex_col().mt(px(4.)).ml(px(16.)).border_l_1().border_color(c(EDGE)).children(PARTS.iter().enumerate().map(|(at, title)| {
                 let scroll = scroll.clone();
-                pressable(("part", at), *title).flex().items_center().h(px(29.)).pl(px(18.)).text_size(px(13.5)).text_color(c(if at == reading { TEXT } else { MUTED })).hover(|s| s.text_color(c(TEXT))).child(*title).on_click(cx.listener(move |this, _, _, cx| {
+                pressable(("part", at), *title).flex().items_center().h(px(26.)).pl(px(16.)).text_size(BASE).text_color(c(if at == reading { TEXT } else { MUTED })).hover(|s| s.text_color(c(TEXT))).child(*title).on_click(cx.listener(move |this, _, _, cx| {
                     scroll.scroll_to_top_of_item(at);
                     if let Some(prefs) = &mut this.prefs {
                         prefs.part = Some(at);
@@ -411,7 +409,7 @@ impl RoomWindow {
             Page::General => self.general_page(cx),
         };
         let title = PAGES.iter().find(|p| p.0 == page).map_or("", |p| p.1);
-        let foot = |id: &'static str, label: &'static str, primary: bool| button(id, label, primary).min_h(px(35.)).px(px(15.)).text_size(px(14.));
+        let foot = |id: &'static str, label: &'static str, primary: bool| button(id, label, primary).min_h(px(32.)).px(px(12.)).text_size(BASE);
         let card = div()
             .id("settings")
             .role(Role::Dialog)
@@ -423,10 +421,10 @@ impl RoomWindow {
             .overflow_hidden()
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(14.))
+            .rounded(R_SHEET)
             .bg(c(CARD))
-            .shadow_lg()
-            .child(div().w(px(if small { 61. } else if view.width < px(960.) { 176. } else { 224. })).flex_none().h_full().px(px(11.)).py(px(17.)).border_r_1().border_color(c(EDGE)).bg(c(0x121214)).children(nav).children(parts))
+            .shadow(float())
+            .child(div().w(px(if small { 61. } else if view.width < px(960.) { 176. } else { 224. })).flex_none().h_full().px(px(8.)).py(px(16.)).border_r_1().border_color(c(EDGE)).rounded_l(R_SHEET).bg(c(RAIL)).children(nav).children(parts))
             .child(
                 div()
                     .flex_1()
@@ -435,10 +433,10 @@ impl RoomWindow {
                     .flex()
                     .flex_col()
                     .child(
-                        div().flex().flex_none().items_center().justify_between().pt(px(14.)).pr(px(16.)).pb(px(8.)).pl(px(27.)).child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(title)).child(icon_button("close-settings", glyph::X, "Close settings").on_click(cx.listener(|this, _, window, cx| this.leave_settings(window, cx)))),
+                        div().flex().flex_none().items_center().justify_between().pt(px(12.)).pr(px(16.)).pb(px(8.)).pl(px(24.)).child(div().text_size(TITLE).font_weight(FontWeight::MEDIUM).child(title)).child(icon_button("close-settings", glyph::X, "Close settings").on_click(cx.listener(|this, _, window, cx| this.leave_settings(window, cx)))),
                     )
-                    .child(div().id(SharedString::from(format!("settings-{title}"))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).px(px(27.)).pt(px(4.)).pb(px(34.)).children(body).vertical_scrollbar(&scroll))
-                    .children(failure.map(|text| words(PROBLEM, text).flex_none().px(px(27.)).py(px(10.))))
+                    .child(div().id(SharedString::from(format!("settings-{title}"))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).px(px(24.)).pt(px(4.)).pb(px(32.)).children(body).vertical_scrollbar(&scroll))
+                    .children(failure.map(|text| words(PROBLEM, text).flex_none().px(px(24.)).py(px(8.))))
                     .when(leaving, |this| this.child(leave_row("Your changes are not saved.", |this, _, cx| this.pref(cx, |_| {}), Self::close_settings, cx)))
                     .child(
                         div()
@@ -446,8 +444,8 @@ impl RoomWindow {
                             .flex_none()
                             .justify_end()
                             .gap(px(8.))
-                            .px(px(19.))
-                            .py(px(14.))
+                            .px(px(16.))
+                            .py(px(12.))
                             .border_t_1()
                             .border_color(c(LINE))
                             .child(foot("cancel-settings", "Cancel", false).child("Cancel").on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))))
@@ -462,7 +460,7 @@ impl RoomWindow {
         let name = name.into();
         let shown = shown.into();
         let about = crate::format::capitalized(name.split('-').next().unwrap_or_default());
-        let trigger = crate::window::named(select(SharedString::from(name.clone()), format!("{about}, {shown}")), &name.clone().into()).child(div().flex_1().min_w_0().truncate().child(shown)).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = crate::window::named(select(SharedString::from(name.clone()), format!("{about}, {shown}")), &name.clone().into()).child(div().flex_1().min_w_0().truncate().child(shown)).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
         let pick = std::rc::Rc::new(pick);
         self.menu(Menu::Setting(name), Anchor::TopLeft, trigger, move |_, _, cx| {
             sheet(280.)
@@ -489,7 +487,7 @@ impl RoomWindow {
             .items_center()
             .justify_between()
             .gap(px(20.))
-            .pb(px(13.))
+            .pb(px(12.))
             .child(words(MUTED, "Turn on the agents you want in your rooms and choose how each one connects.").min_w_0())
             .child(
                 button("detect", "Detect local CLIs", false)
@@ -526,12 +524,12 @@ impl RoomWindow {
             pressable(name(label), label)
                 .flex()
                 .items_center()
-                .h(px(27.))
-                .px(px(11.))
-                .rounded(px(6.))
-                .text_size(px(13.5))
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(R_SIGN)
+                .text_size(BASE)
                 .text_color(c(if on { TEXT } else { MUTED }))
-                .when(on, |this| this.bg(c(0x2d2d32)))
+                .when(on, |this| this.bg(c(HOVER)))
                 .hover(|s| s.text_color(c(TEXT)))
                 .tooltip(tip(about))
                 .child(label)
@@ -551,12 +549,12 @@ impl RoomWindow {
         let head = div()
             .flex()
             .items_center()
-            .gap(px(11.))
-            .min_h(px(33.))
+            .gap(px(8.))
+            .min_h(px(28.))
             .child(mark(&id, 20.0).when(!config.enabled, |this| this.opacity(0.6)))
-            .child(div().min_w(px(70.)).truncate().text_size(px(15.)).font_weight(FontWeight::MEDIUM).when(!config.enabled, |this| this.opacity(0.6)).child(if small { meta.short_label } else { meta.label }))
-            .child(div().id(name("state")).min_w_0().truncate().text_size(px(13.5)).text_color(c(if found { LIVE } else { MUTED })).tooltip(tip(state.clone())).child(state))
-            .children(newer.map(|u| link(name("newer"), format!("Update {} available", u.latest.as_deref().unwrap_or_default())).text_size(px(13.5)).on_click(cx.listener({
+            .child(div().min_w(px(70.)).truncate().text_size(READ).font_weight(FontWeight::MEDIUM).when(!config.enabled, |this| this.opacity(0.6)).child(if small { meta.short_label } else { meta.label }))
+            .child(div().id(name("state")).min_w_0().truncate().text_size(BASE).text_color(c(if found { LIVE } else { MUTED })).tooltip(tip(state.clone())).child(state))
+            .children(newer.map(|u| link(name("newer"), format!("Update {} available", u.latest.as_deref().unwrap_or_default())).text_size(BASE).on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, window, cx| {
                     this.pref(cx, |prefs| prefs.manage.choose(id.clone()));
@@ -564,7 +562,7 @@ impl RoomWindow {
                 }
             }))))
             .child(div().flex_1())
-            .when(meta.supports_cli(), |this| this.child(div().flex().flex_none().p(px(2.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(9.)).children(segments)))
+            .when(meta.supports_cli(), |this| this.child(div().flex().flex_none().p(px(2.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_PART).children(segments)))
             .child(button(name("test"), format!("Test {}", meta.short_label), false).tooltip(tip("Sends a tiny message with the chosen model and effort to confirm this account works")).when(testing, |this| this.child(spinner(14.0, self.beat))).child("Test").when(!testing, |this| {
                 this.on_click(cx.listener(move |this, _, window, cx| {
                     let id = test.clone();
@@ -573,7 +571,7 @@ impl RoomWindow {
                     this.test_agent(&id, window, cx, move |this, result, cx| this.pref(cx, |prefs| if let Some(agent) = prefs.fields(&own) { agent.test = Some(Some(result)) }));
                 }))
             }))
-            .child(pressable(name("use"), format!("Use {}", meta.short_label)).role(Role::Switch).ml(px(5.)).child(switch(config.enabled, false)).on_click(cx.listener(move |this, _, _, cx| this.set_agent(&flip, cx, |config| config.enabled = !config.enabled))));
+            .child(pressable(name("use"), format!("Use {}", meta.short_label)).role(Role::Switch).ml(px(4.)).child(switch(config.enabled, false)).on_click(cx.listener(move |this, _, _, cx| this.set_agent(&flip, cx, |config| config.enabled = !config.enabled))));
         div()
             .py(px(if config.enabled { 17. } else { 13. }))
             .border_t_1()
@@ -582,16 +580,16 @@ impl RoomWindow {
             .when(config.enabled, |this| this.child(self.connection_fields(agent, &config, found, cx)))
             .children(agent.test.clone().flatten().map(|result| {
                 let (glyph, color) = if result.ok { (glyph::CIRCLE_CHECK, LIVE) } else { (glyph::CIRCLE_X, PROBLEM) };
-                div().flex().items_center().gap(px(9.)).mt(px(12.)).child(icon(glyph, 16.0, color)).child(words(color, format!("{} ({}ms)", result.message, result.took.as_millis())).flex_1().min_w_0())
+                div().flex().items_center().gap(px(8.)).mt(px(12.)).child(icon(glyph, 16.0, color)).child(words(color, format!("{} ({}ms)", result.message, result.took.as_millis())).flex_1().min_w_0())
             }))
     }
 
     fn connection_fields(&self, agent: &Agent, config: &ProviderConfig, found: bool, cx: &Context<Self>) -> Div {
         let id = agent.id.clone();
-        let label = |text: String| div().flex().justify_between().gap(px(8.)).mb(px(6.)).text_size(px(13.5)).text_color(c(MUTED)).child(div().min_w_0().truncate().child(text));
+        let label = |text: String| div().flex().justify_between().gap(px(8.)).mb(px(6.)).text_size(BASE).text_color(c(MUTED)).child(div().min_w_0().truncate().child(text));
         let small_window = self.fits.window < 860.0;
-        let field = || div().w(relative(if small_window { 0.5 } else { 0.25 })).min_w_0().px(px(5.5)).text_size(px(14.));
-        let small = |text: String| div().mt(px(6.)).text_size(px(12.5)).line_height(px(17.5)).text_color(c(MUTED)).child(text);
+        let field = || div().w(relative(if small_window { 0.5 } else { 0.25 })).min_w_0().px(px(4.)).text_size(BASE);
+        let small = |text: String| div().mt(px(6.)).text_size(SMALL).line_height(px(17.)).text_color(c(MUTED)).child(text);
         let name = |part: &str| format!("{part}-{id}");
         let own = id.clone();
         let role = AGENT_ROLES.iter().find(|r| r.id == config.role).map_or_else(|| config.role.to_string(), |r| r.label.into());
@@ -602,7 +600,7 @@ impl RoomWindow {
         models.extend(agent.fetched.iter().filter(|m| !models.contains(m)).cloned().collect::<Vec<_>>());
         let listed: Vec<(SharedString, bool)> = models.iter().map(|m| (SharedString::from(if m == "default" { "Default model".to_owned() } else { m.clone() }), *m == config.model)).collect();
         let own = id.clone();
-        let list = self.menu(Menu::Setting(name("models")), Anchor::TopRight, pressable(SharedString::from(name("models")), "Choose a model").size(px(30.)).flex().items_center().justify_center().rounded(px(6.)).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT)), move |_, _, cx| {
+        let list = self.menu(Menu::Setting(name("models")), Anchor::TopRight, pressable(SharedString::from(name("models")), "Choose a model").size(px(30.)).flex().items_center().justify_center().rounded(R_SIGN).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT)), move |_, _, cx| {
             sheet(300.).children(listed.iter().zip(&models).enumerate().map(|(at, ((label, chosen), model))| {
                 let (own, model) = (own.clone(), model.clone());
                 Item::new(("model", at), label.clone()).chosen(*chosen).on(cx, move |this, window, cx| if let Some(prefs) = &mut this.prefs { prefs.set_model(&own, &model, window, cx) })
@@ -612,9 +610,9 @@ impl RoomWindow {
         let own = id.clone();
         let model = field()
             .child(label("Model".into()).when(can_fetch, |this| {
-                this.child(link(SharedString::from(name("fetch")), if agent.fetching { "Loading…" } else { "Fetch list" }).text_size(px(13.)).when(!agent.fetching, |this| this.on_click(cx.listener(move |this, _, window, cx| this.fetch_models(&own, window, cx)))))
+                this.child(link(SharedString::from(name("fetch")), if agent.fetching { "Loading…" } else { "Fetch list" }).text_size(SMALL).when(!agent.fetching, |this| this.on_click(cx.listener(move |this, _, window, cx| this.fetch_models(&own, window, cx)))))
             }))
-            .child(well(Input::new(&agent.model).aria_label(format!("{} model", short_label(&id)))).pr(px(3.)).child(list))
+            .child(well(Input::new(&agent.model).aria_label(format!("{} model", short_label(&id)))).pr(px(2.)).child(list))
             .when(config.mode == ConnectionMode::Api && id != ProviderId::Ollama, |this| this.child(small(price_note(&id, &config.model))));
 
         let levels = effort_levels(&id, &config.mode, &config.model, agy);
@@ -641,7 +639,7 @@ impl RoomWindow {
             let own = id.clone();
             field()
                 .child(label(shown).when(saved && !clears, |this| {
-                    this.child(link(SharedString::from(name("clear")), "Clear").text_size(px(13.)).on_click(cx.listener(move |this, _, window, cx| {
+                    this.child(link(SharedString::from(name("clear")), "Clear").text_size(SMALL).on_click(cx.listener(move |this, _, window, cx| {
                         let Some(agent) = this.prefs.as_mut().and_then(|prefs| prefs.fields(&own)) else { return };
                         agent.clear = true;
                         agent.key.clone().update(cx, |state, cx| state.set_value("", window, cx));
@@ -655,7 +653,7 @@ impl RoomWindow {
         } else {
             field().child(label("Ollama address".into())).child(well(Input::new(&agent.address).aria_label("Ollama address")))
         };
-        div().flex().flex_wrap().gap_y(px(12.)).mx(px(-5.5)).mt(px(14.)).child(field().child(label("Role".into())).child(role)).child(model).child(field().child(label("Effort".into())).child(effort_field)).child(last)
+        div().flex().flex_wrap().gap_y(px(12.)).mx(px(-4.)).mt(px(12.)).child(field().child(label("Role".into())).child(role)).child(model).child(field().child(label("Effort".into())).child(effort_field)).child(last)
     }
 
     fn collaboration_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {

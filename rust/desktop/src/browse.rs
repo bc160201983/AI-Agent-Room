@@ -2,7 +2,7 @@
 
 use crate::format::folder_name;
 use crate::glyphs as glyph;
-use crate::icons::icon;
+use crate::icons::{icon, tile};
 use crate::menu::small;
 use crate::setup::well;
 use crate::theme::*;
@@ -25,7 +25,7 @@ pub struct Dragged(pub PathBuf);
 
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px(px(10.)).py(px(5.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(7.)).bg(c(RAISED)).text_size(px(13.)).text_color(c(TEXT)).child(self.0.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        div().px(px(8.)).py(px(4.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_PART).bg(c(RAISED)).text_size(SMALL).text_color(c(TEXT)).child(self.0.file_name().unwrap_or_default().to_string_lossy().into_owned())
     }
 }
 
@@ -205,10 +205,10 @@ impl RoomWindow {
                         .child(pressable(("match", at), format!("{path}, line {line}")).flex_1().min_w_0().truncate().text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).tooltip(tip(path.clone())).child(format!("{path} · {line}")).on_click(cx.listener(move |this, _, window, cx| this.open_file(&path, Some((line, line)), window, cx))))
                         .child(self.add_button(format!("add-match-{at}"), &hit.path, cx)),
                 )
-                .child(div().truncate().text_size(px(12.5)).text_color(c(FAINT)).child(hit.preview.trim().to_owned()))
+                .child(div().truncate().text_size(SMALL).text_color(c(FAINT)).child(hit.preview.trim().to_owned()))
         };
         div()
-            .child(div().py(px(3.)).text_size(px(12.5)).text_color(c(MUTED)).child(format!("{count} {}{}", if count == 1 { "match" } else { "matches" }, if found.truncated { " · Partial results" } else { "" })))
+            .child(div().py(px(2.)).text_size(SMALL).text_color(c(MUTED)).child(format!("{count} {}{}", if count == 1 { "match" } else { "matches" }, if found.truncated { " · Partial results" } else { "" })))
             .children(found.matches.iter().enumerate().map(row))
             .when(more, |this| {
                 let button = small("more-matches", "Continue search", false).mt(px(4.)).child(if busy { "Searching…" } else { "Continue search" });
@@ -225,16 +225,16 @@ impl RoomWindow {
             .flex()
             .items_center()
             .gap(px(6.))
-            .min_h(px(27.))
+            .min_h(px(24.))
             .pl(px(depth as f32 * 10. + 4.))
             .pr(px(2.))
-            .rounded(px(6.))
+            .rounded(R_SIGN)
             .text_color(c(SOFT))
-            .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)));
+            .hover(|s| s.bg(c(TINT)).text_color(c(TEXT)));
         if folder {
             return row
                 .aria_expanded(open)
-                .child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 13.0, FAINT))
+                .child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 14.0, FAINT))
                 .child(icon(if open { glyph::FOLDER_OPEN } else { glyph::FOLDER }, 14.0, FAINT))
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .on_click(cx.listener(move |this, _, window, cx| this.unfold(path.clone(), window, cx)));
@@ -252,8 +252,8 @@ impl RoomWindow {
     pub fn render_files(&self, cx: &Context<Self>) -> Div {
         let browse = &self.browse;
         let typed = !browse.query.read(cx).value().is_empty();
-        let faint = |text: String| div().py(px(4.)).text_size(px(12.5)).line_height(px(18.)).text_color(c(MUTED)).child(text);
-        let search = well(Input::new(&browse.query).aria_label("Search files").prefix(icon(glyph::SEARCH, 14.0, MUTED))).h(px(30.)).mb(px(5.)).when(typed, |this| {
+        let faint = |text: String| div().py(px(4.)).text_size(SMALL).line_height(px(17.)).text_color(c(MUTED)).child(text);
+        let search = well(Input::new(&browse.query).aria_label("Search files").prefix(icon(glyph::SEARCH, 14.0, MUTED))).h(px(28.)).mb(px(4.)).when(typed, |this| {
             this.child(small_button("clear-search", glyph::X, 14.0, "Clear search").on_click(cx.listener(|this, _, window, cx| {
                 this.browse.query.update(cx, |state, cx| state.set_value("", window, cx));
                 this.forget_search(cx);
@@ -274,7 +274,7 @@ impl RoomWindow {
                 Row::More { count, depth } => faint(format!("{count} more. Search to find them.")).pl(px(depth as f32 * 10. + 24.)).into_any_element(),
             }))
         };
-        div().pl(px(10.)).pr(px(4.)).pt(px(4.)).pb(px(6.)).text_size(px(13.)).child(search).child(body)
+        div().pl(px(8.)).pr(px(4.)).pt(px(4.)).pb(px(6.)).text_size(SMALL).child(search).child(body)
     }
 
     // --- The room's name
@@ -304,16 +304,16 @@ impl RoomWindow {
     }
 
     pub fn render_renaming(&self, state: &Entity<InputState>, cx: &Context<Self>) -> Div {
-        div().flex().items_center().gap(px(4.)).h(px(31.)).child(div().flex_1().min_w_0().child(well(Input::new(state).aria_label("Name")).h(px(30.)))).child(small_button("save-name", glyph::CHECK, 14.0, "Save name").on_click(cx.listener(|this, _, window, cx| this.renamed(true, window, cx))))
+        div().flex().items_center().gap(px(4.)).h(px(28.)).child(div().flex_1().min_w_0().child(well(Input::new(state).aria_label("Name")).h(px(28.)))).child(small_button("save-name", glyph::CHECK, 14.0, "Save name").on_click(cx.listener(|this, _, window, cx| this.renamed(true, window, cx))))
     }
 
     /// The project's row in the side bar. It opens the files, or the folder chooser without a project.
     pub fn render_project(&self, folder: Option<&str>, cx: &Context<Self>) -> Stateful<Div> {
         let open = self.browse.open;
         let label = if folder.is_some() { "Project files" } else { "Open project" };
-        let row = named(div().id("folder"), &label.into()).role(Role::Button).aria_label(label).tab_index(0).focus_visible(ring).cursor_pointer().flex().items_center().gap(px(10.)).w_full().h(px(31.)).px(px(10.)).rounded(px(7.)).text_color(c(SOFT)).hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)));
+        let row = named(div().id("folder"), &label.into()).role(Role::Button).aria_label(label).tab_index(0).focus_visible(ring).cursor_pointer().flex().items_center().gap(px(8.)).w_full().h(px(28.)).pl(px(6.)).pr(px(8.)).rounded(R_PART).text_color(c(SOFT)).hover(|s| s.bg(c(TINT)).text_color(c(TEXT)));
         let Some(path) = folder else {
-            return row.tooltip(tip("Choose the folder the agents work in")).on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))).child(icon(glyph::FOLDER_PLUS, 16.0, FAINT)).child("Open project");
+            return row.tooltip(tip("Choose the folder the agents work in")).on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))).child(tile(glyph::FOLDER_PLUS, ORANGE, 20.0)).child("Open project");
         };
         row.aria_expanded(open)
             .tooltip(tip(path.to_owned()))
@@ -322,9 +322,9 @@ impl RoomWindow {
                 this.look_at_files(window, cx);
                 cx.notify();
             }))
-            .child(icon(glyph::FOLDER_OPEN, 15.0, FAINT))
+            .child(tile(glyph::FOLDER_OPEN, ORANGE, 20.0))
             .child(div().flex_1().min_w_0().truncate().child(folder_name(path).to_owned()))
-            .child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 15.0, FAINT))
+            .child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 14.0, FAINT))
     }
 }
 

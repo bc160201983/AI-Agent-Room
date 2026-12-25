@@ -59,7 +59,7 @@ fn summary(steps: &[WorkStep]) -> String {
 
 /// The list that hangs from a hairline under a quiet line.
 fn hanging(id: String) -> Stateful<Div> {
-    div().id(SharedString::from(id)).mt(px(4.)).ml(px(7.)).pl(px(17.)).py(px(1.)).border_l_1().border_color(c(EDGE)).max_h(px(330.)).overflow_y_scroll()
+    div().id(SharedString::from(id)).mt(px(4.)).ml(px(6.)).pl(px(16.)).py(px(1.)).border_l_1().border_color(c(EDGE)).max_h(px(330.)).overflow_y_scroll()
 }
 
 impl RoomWindow {
@@ -69,10 +69,10 @@ impl RoomWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .min_h(px(26.))
-            .ml(px(-3.))
-            .pl(px(3.))
-            .text_size(px(13.5))
+            .min_h(px(24.))
+            .ml(px(-2.))
+            .pl(px(2.))
+            .text_size(BASE)
             .text_color(c(MUTED))
             .hover(|s| s.text_color(c(TEXT)))
             .on_click(self.flip(key, cx))
@@ -101,7 +101,7 @@ impl RoomWindow {
                         hanging(key)
                             .when(hidden > 0, |this| {
                                 let text = if all { "Show recent activity".to_owned() } else if hidden == 1 { "Show 1 earlier action".into() } else { format!("Show {hidden} earlier actions") };
-                                this.child(pressable(SharedString::from(format!("earlier-{}", message.id)), text.clone()).my(px(3.)).text_size(px(13.)).text_color(c(MUTED)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(all_key, cx)).child(text))
+                                this.child(pressable(SharedString::from(format!("earlier-{}", message.id)), text.clone()).my(px(2.)).text_size(SMALL).text_color(c(MUTED)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(all_key, cx)).child(text))
                             })
                             .children(shown.into_iter().map(|step| self.work_row(&message.id, step, change(step), named, live, cx))),
                     )
@@ -155,15 +155,15 @@ impl RoomWindow {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .min_h(px(29.))
-                    .text_size(px(13.5))
-                    .when(named, |this| this.child(div().w(px(86.)).flex_none().flex().items_center().gap(px(8.)).text_size(px(13.)).text_color(c(MUTED)).child(mark(&step.provider_id, 14.0)).child(short_label(&step.provider_id).to_owned())))
+                    .min_h(px(26.))
+                    .text_size(BASE)
+                    .when(named, |this| this.child(div().w(px(86.)).flex_none().flex().items_center().gap(px(8.)).text_size(SMALL).text_color(c(MUTED)).child(mark(&step.provider_id, 14.0)).child(short_label(&step.provider_id).to_owned())))
                     .child(
                         div()
                             .id(SharedString::from(format!("row-{key}")))
                             .flex()
                             .items_center()
-                            .gap(px(9.))
+                            .gap(px(8.))
                             .flex_1()
                             .min_w_0()
                             .text_color(c(SOFT))
@@ -172,7 +172,7 @@ impl RoomWindow {
                             .when_some(picture.filter(|_| !more), |this, address| this.role(Role::Button).aria_label(format!("Open {}", one_line(&title))).tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.text_color(c(TEXT))).on_click(cx.listener(move |this, _, window, cx| this.follow(&address, window, cx))))
                             .child(icon(work_icon(&step.kind), 14.0, FAINT))
                             .child(div().flex_none().child(verb))
-                            .child(div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).text_color(c(TEXT)).child(short(&one_line(&title))))
+                            .child(div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(TEXT)).child(short(&one_line(&title))))
                             .when(more, |this| this.child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 12.0, FAINT))),
                     )
                     .child(
@@ -182,10 +182,10 @@ impl RoomWindow {
                             .gap(px(8.))
                             .flex_none()
                             .max_w(relative(0.34))
-                            .text_size(px(13.))
+                            .text_size(SMALL)
                             .text_color(c(colour))
                             .child(div().min_w_0().truncate().child(one_line(&result)))
-                            .child(if running && !asks { spinner(12.0, self.beat).into_any_element() } else { icon(if done && !waiting { glyph::CHECK } else { glyph::CIRCLE_ALERT }, 13.0, sign).into_any_element() }),
+                            .child(if running && !asks { spinner(12.0, self.beat).into_any_element() } else { icon(if done && !waiting { glyph::CHECK } else { glyph::CIRCLE_ALERT }, 14.0, sign).into_any_element() }),
                     ),
             )
             .when_some(output.filter(|_| open), |this, output| {
@@ -195,23 +195,23 @@ impl RoomWindow {
                         .id(SharedString::from(format!("scroll-{key}")))
                         .max_h(px(240.))
                         .overflow_y_scroll()
-                        .mt(px(3.))
-                        .mb(px(9.))
+                        .mt(px(2.))
+                        .mb(px(8.))
                         .ml(px(indent))
                         .px(px(12.))
-                        .py(px(10.))
-                        .rounded(px(8.))
+                        .py(px(8.))
+                        .rounded(R_PART)
                         .bg(c(WELL))
                         .font_family(mono(cx)).font_weight(CODE)
-                        .text_size(px(12.5))
-                        .line_height(px(20.))
+                        .text_size(SMALL)
+                        .line_height(px(19.))
                         .text_color(c(SOFT))
                         .child(SelectableText::new(SharedString::from(id), format!("$ {title}\n{output}"))),
                 )
             })
             .when(open && !locations.is_empty(), |this| {
                 this.child(
-                    div().ml(px(indent)).pt(px(2.)).pb(px(8.)).flex().flex_col().gap(px(4.)).font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).text_color(c(SOFT)).children(locations.iter().map(|place| div().child(format!("{}:{}", place.file_path, *place.line)))),
+                    div().ml(px(indent)).pt(px(2.)).pb(px(8.)).flex().flex_col().gap(px(4.)).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(SOFT)).children(locations.iter().map(|place| div().child(format!("{}:{}", place.file_path, *place.line)))),
                 )
             })
     }
@@ -245,7 +245,7 @@ impl RoomWindow {
                 this.child(
                     hanging(key)
                         .children(plan.steps.iter().map(|step| plan_row(step, done_only, live, self.beat)))
-                        .when(more > 0.0, |this| this.child(div().pl(px(24.)).pt(px(4.)).text_size(px(13.)).text_color(c(MUTED)).child(if more == 1.0 { "1 more step not shown".to_owned() } else { format!("{more} more steps not shown") }))),
+                        .when(more > 0.0, |this| this.child(div().pl(px(24.)).pt(px(4.)).text_size(SMALL).text_color(c(MUTED)).child(if more == 1.0 { "1 more step not shown".to_owned() } else { format!("{more} more steps not shown") }))),
                 )
             })
     }
@@ -256,7 +256,7 @@ fn plan_row(step: &PlanStep, done_only: bool, live: bool, beat: usize) -> Div {
     // Say what the agent last reported. A step it never finished stays unfinished after the run.
     let (glyph, label, sign, words) = match &step.status {
         PlanStatus::Pending => (glyph::CIRCLE, if done_only { "Not done" } else { "To do" }, FAINT, SOFT),
-        PlanStatus::InProgress if live => (glyph::CIRCLE_DOT, "In progress", LIVE, TEXT),
+        PlanStatus::InProgress if live => (glyph::CIRCLE_DOT, "In progress", FOCUS, TEXT),
         PlanStatus::InProgress => (glyph::CIRCLE_DOT, "Not finished", ASK, SOFT),
         PlanStatus::Completed => (glyph::CIRCLE_CHECK, "Done", LIVE, MUTED),
         PlanStatus::Cancelled => (glyph::CIRCLE_SLASH, "Cancelled", FAINT, FAINT),
@@ -268,13 +268,13 @@ fn plan_row(step: &PlanStep, done_only: bool, live: bool, beat: usize) -> Div {
     div()
         .flex()
         .items_start()
-        .gap(px(10.))
+        .gap(px(8.))
         .py(px(4.))
-        .text_size(px(13.5))
-        .line_height(px(20.))
-        .child(div().mt(px(3.)).child(if working { spinner(14.0, beat).into_any_element() } else { icon(glyph, 14.0, sign).into_any_element() }))
+        .text_size(BASE)
+        .line_height(px(19.))
+        .child(div().mt(px(2.)).child(if working { spinner(14.0, beat).into_any_element() } else { icon(glyph, 14.0, sign).into_any_element() }))
         .child(div().flex_1().min_w_0().text_color(c(words)).when(cancelled, |this| this.line_through()).child(step.text.clone()))
-        .when(flagged, |this| this.child(div().flex_none().text_size(px(13.)).text_color(c(if cancelled { MUTED } else { sign })).child(label.to_owned())))
+        .when(flagged, |this| this.child(div().flex_none().text_size(SMALL).text_color(c(if cancelled { MUTED } else { sign })).child(label.to_owned())))
 }
 
 #[cfg(test)]

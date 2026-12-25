@@ -111,6 +111,8 @@ pub struct RoomWindow {
     pub drawer: bool,
     pub fits: Fits,
     pub widths: Widths,
+    /// Light, dark or like the computer.
+    pub look: Look,
     /// The edge that is being dragged.
     pub moving: Option<Edge>,
     pub panel: Option<Panel>,
@@ -204,7 +206,9 @@ impl RoomWindow {
         focus.focus(window, cx);
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| view.update(cx, |this, cx| this.closing(window, cx)).unwrap_or(true));
+        cx.observe_window_appearance(window, |this, window, cx| paint(this.look, window.appearance(), cx)).detach();
         let mut this = Self {
+            look: crate::fit::saved_look(&folder),
             folder,
             brain,
             engine: None,
@@ -670,8 +674,8 @@ impl RoomWindow {
             .p(px(32.))
             .text_color(c(SOFT))
             .child(logo(25.0))
-            .child(div().text_size(px(16.)).child("AI Agent Room"))
-            .child(div().max_w(px(560.)).text_center().line_height(px(21.)).child(words))
+            .child(div().text_size(TITLE).child("AI Agent Room"))
+            .child(div().max_w(px(560.)).text_center().line_height(px(20.)).child(words))
             .when(self.problem.is_some(), |this| this.child(button("try-again", "Try again", true).child("Try again").on_click(cx.listener(|this, _, window, cx| this.load(window, cx)))))
             .into_any_element()
     }
@@ -764,32 +768,32 @@ impl RoomWindow {
         self.set_panel(if self.panel.is_some() { None } else { Some(first) }, cx);
     }
 
-    fn toast(&self, text: String, cx: &Context<Self>) -> Stateful<Div> {
-        pressable("toast", text.clone())
+    /// A few words under the top line, where they cover neither the message box nor a button.
+    fn toast(&self, text: String, cx: &Context<Self>) -> Div {
+        let shown = pressable("toast", text.clone())
             .role(Role::Status)
-            .absolute()
-            .right(px(20.))
-            .bottom(px(22.))
+            .occlude()
+            .min_w_0()
             .max_w(px(420.))
             .flex()
             .items_center()
-            .gap(px(11.))
-            .px(px(14.))
-            .py(px(12.))
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(10.))
+            .rounded(R_CARD)
             .bg(c(RAISED))
-            .shadow_lg()
-            .text_size(px(13.5))
-            .line_height(px(20.))
-            .child(icon(glyph::CIRCLE_ALERT, 17.0, MUTED))
+            .shadow(float())
+            .line_height(px(19.))
+            .child(icon(glyph::CIRCLE_ALERT, 16.0, FOCUS))
             .child(div().flex_1().min_w_0().child(text))
-            .child(icon(glyph::X, 15.0, MUTED))
+            .child(icon(glyph::X, 14.0, MUTED))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toast = None;
                 cx.notify();
-            }))
+            }));
+        div().absolute().top(px(TOP + 8.)).left(px(16.)).right(px(16.)).flex().justify_center().child(shown)
     }
 
     /// Asks before closing the window while agents work.
@@ -847,13 +851,7 @@ impl RoomWindow {
         self.docked = Self::with_plan(room, &self.working, &lines);
         let above = self.render_above(room, &lines, cx);
         let docked = above.is_some();
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(self.render_header(room, cx))
+        page()
             .when(room.workstream.as_ref().is_some_and(|s| !s.goal.is_empty()) && self.panel.is_none(), |this| this.child(self.render_goal(room, window, cx)))
             .children(self.origin(room, cx))
             .when_some(self.notice.clone(), |this, text| this.child(self.notice(text, cx)))
@@ -874,12 +872,12 @@ impl Render for RoomWindow {
             .size_full()
             .flex()
             .overflow_hidden()
-            .bg(c(CANVAS))
+            .bg(c(RAIL))
             .text_color(c(TEXT))
-            .text_size(px(14.))
+            .text_size(BASE)
             .font_family(font);
         if self.rooms.is_empty() || self.problem.is_some() {
-            return shell.child(self.startup(cx));
+            return shell.child(crate::frame::handle(div().absolute().top_0().left_0().right_0().h(px(TOP)))).child(self.startup(cx)).children(self.window_buttons(window));
         }
         let shell = shell
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Edge>, _, cx| {
@@ -903,19 +901,29 @@ impl Render for RoomWindow {
         let room = self.room();
         let away = !self.room_shows();
         self.fit(window);
+        let top = if self.github.open.is_some() { self.project_header(cx).into_any_element() } else if away { self.remote_header(cx).into_any_element() } else { self.render_header(&room, cx).into_any_element() };
         let main = if self.fits.alone { None } else { Some(if self.github.open.is_some() { self.render_github(window, cx) } else if away { self.render_remote(window, cx) } else { self.render_room(&room, window, cx) }) };
+        let panel = self.panel.filter(|_| !away).map(|open| self.render_panel(open, &room, window, cx));
         shell
             .when(self.fits.bar, |this| this.child(self.render_sidebar(&room, cx)))
-            .children(main)
-            .when_some(self.panel.filter(|_| !away), |this, open| this.child(self.render_panel(open, &room, window, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(top)
+                    .child(div().flex_1().min_h_0().flex().gap(px(GAP)).pr(px(GAP)).pb(px(GAP)).when(!self.fits.bar, |this| this.pl(px(GAP))).children(main).children(panel)),
+            )
             .when(self.fits.bar, |this| this.child(self.edge(Edge::Bar, cx)))
             .when(self.fits.panel > 0.0 && !self.fits.alone, |this| this.child(self.edge(Edge::Panel, cx)))
             .when(self.drawer, |this| {
-                this.child(div().id("drawer-cover").absolute().inset_0().occlude().bg(rgba(0x08080a99)).on_click(cx.listener(|this, _, window, cx| {
+                this.child(div().id("drawer-cover").absolute().inset_0().occlude().bg(c(SHADE)).on_click(cx.listener(|this, _, window, cx| {
                     this.hide_bar(cx);
                     this.focus_prompt(window, cx);
                 })))
-                .child(div().absolute().top_0().left_0().bottom_0().occlude().shadow_lg().child(self.render_sidebar(&room, cx)))
+                .child(div().absolute().top_0().left_0().bottom_0().occlude().bg(c(RAIL)).shadow(float()).child(self.render_sidebar(&room, cx)))
                 .child(self.edge(Edge::Bar, cx))
             })
             .when(self.setup.is_some(), |this| this.child(self.render_setup(window, cx)))
@@ -925,31 +933,37 @@ impl Render for RoomWindow {
             .children(self.picture.as_ref().map(|picture| self.render_picture(picture, window, cx)))
             .when(self.leaving, |this| this.child(self.leaving(cx)))
             .when_some(self.toast.clone(), |this, (_, text)| this.child(self.toast(text, cx)))
+            .children(self.window_buttons(window))
     }
+}
+
+/// One of the cards the window is made of: the room, or whatever is in its place.
+pub fn page() -> Div {
+    div().flex_1().min_w_0().h_full().flex().flex_col().bg(c(CANVAS)).border_1().border_color(c(EDGE)).rounded(R_CARD).shadow(lift()).overflow_hidden()
 }
 
 /// A line over the conversation.
 pub fn notice_bar(glyph: Glyph, color: u32) -> Div {
-    div().flex().items_center().gap(px(11.)).flex_none().min_h(px(44.)).py(px(6.)).pl(px(24.)).pr(px(14.)).border_b_1().border_color(c(LINE)).bg(c(CARD)).text_color(c(SOFT)).text_size(px(13.5)).child(icon(glyph, 17.0, color))
+    div().flex().items_center().gap(px(8.)).flex_none().min_h(px(36.)).py(px(4.)).pl(px(16.)).pr(px(8.)).border_b_1().border_color(c(LINE)).text_color(c(SOFT)).line_height(px(18.)).child(icon(glyph, 16.0, color))
 }
 
 /// Covers the window behind a dialog.
 pub fn backdrop(id: &'static str, keys: &FocusHandle) -> impl IntoElement + ParentElement + Styled + StatefulInteractiveElement + FluentBuilder + use<> {
-    div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x08080ac2)).focus_trap(id, keys)
+    div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(c(SHADE)).focus_trap(id, keys)
 }
 
 /// A card that asks something. Its buttons are added below the words.
 pub fn question(title: impl Into<SharedString>, words: String) -> Div {
     div()
-        .w(px(440.))
-        .p(px(22.))
+        .w(px(400.))
+        .p(px(20.))
         .border_1()
         .border_color(c(EDGE_STRONG))
-        .rounded(px(14.))
-        .bg(c(CARD))
-        .shadow_lg()
-        .child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title.into()))
-        .child(div().mt(px(8.)).text_size(px(14.)).line_height(px(21.)).text_color(c(MUTED)).child(words))
+        .rounded(R_SHEET)
+        .bg(c(RAISED))
+        .shadow(float())
+        .child(div().text_size(TITLE).font_weight(FontWeight::MEDIUM).child(title.into()))
+        .child(div().mt(px(6.)).line_height(px(19.)).text_color(c(MUTED)).child(words))
 }
 
 /// Looks again at what is under the pointer once something opened over it. Otherwise the tooltip of the button that
@@ -988,17 +1002,17 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
 
 pub fn icon_button(id: impl Into<ElementId>, glyph: Glyph, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
-    pressable(id, label.clone()).group("icon-button").size(px(32.)).flex_none().flex().items_center().justify_center().rounded(px(7.)).hover(|s| s.bg(c(HOVER))).tooltip(tip(label)).child(icon(glyph, 17.0, MUTED).group_hover("icon-button", |s| s.text_color(c(TEXT))))
+    pressable(id, label.clone()).group("icon-button").size(px(28.)).flex_none().flex().items_center().justify_center().rounded(R_PART).hover(|s| s.bg(c(HOVER))).tooltip(tip(label)).child(icon(glyph, 16.0, MUTED).group_hover("icon-button", |s| s.text_color(c(TEXT))))
 }
 
 pub fn small_button(id: impl Into<ElementId>, glyph: Glyph, size: f32, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
-    pressable(id, label.clone()).size(px(27.)).flex_none().flex().items_center().justify_center().rounded(px(6.)).hover(|s| s.bg(c(HOVER))).tooltip(tip(label)).child(icon(glyph, size, MUTED))
+    pressable(id, label.clone()).size(px(24.)).flex_none().flex().items_center().justify_center().rounded(R_SIGN).hover(|s| s.bg(c(HOVER))).tooltip(tip(label)).child(icon(glyph, size, MUTED))
 }
 
 /// A heading, small and grey, over a part of a panel.
 pub fn heading(text: impl Into<SharedString>) -> Div {
-    div().flex().items_baseline().gap(px(9.)).mb(px(4.)).text_size(px(13.5)).text_color(c(MUTED)).child(text.into())
+    div().flex().items_baseline().gap(px(8.)).mb(px(4.)).text_size(SMALL).font_weight(FontWeight::MEDIUM).text_color(c(MUTED)).child(text.into())
 }
 
 pub fn mono(cx: &App) -> SharedString {

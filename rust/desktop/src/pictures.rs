@@ -158,7 +158,7 @@ impl RoomWindow {
             .overflow_hidden()
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(14.))
+            .rounded(R_SHEET)
             .bg(c(CARD))
             .child(
                 div()
@@ -166,28 +166,28 @@ impl RoomWindow {
                     .flex_none()
                     .items_center()
                     .gap(px(12.))
-                    .pl(px(18.))
-                    .pr(px(14.))
+                    .pl(px(16.))
+                    .pr(px(12.))
                     .py(px(12.))
                     .border_b_1()
                     .border_color(c(LINE))
-                    .child(icon(glyph::IMAGE, 20.0, MUTED))
+                    .child(icon(glyph::IMAGE, 16.0, MUTED))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                            .child(div().id("picture-path").truncate().text_size(px(12.)).text_color(c(MUTED)).tooltip(tip(full.clone())).child(format!("{} · {full}", picture.size))),
+                            .child(div().id("picture-path").truncate().text_size(SMALL).text_color(c(MUTED)).tooltip(tip(full.clone())).child(format!("{} · {full}", picture.size))),
                     )
                     .child({
                         let path = path.clone();
-                        pressable("open-outside", "Open in your picture viewer").flex_none().h(px(32.)).px(px(12.)).flex().items_center().rounded(px(8.)).text_size(px(13.)).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).child("Open in your picture viewer").on_click(move |_, _, cx| cx.open_with_system(&path))
+                        pressable("open-outside", "Open in your picture viewer").flex_none().h(px(28.)).px(px(12.)).flex().items_center().rounded(R_PART).text_size(SMALL).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).child("Open in your picture viewer").on_click(move |_, _, cx| cx.open_with_system(&path))
                     })
                     .child(icon_button("close-picture", glyph::X, "Close · Esc").on_click(cx.listener(|this, _, _, cx| this.close_picture(cx)))),
             )
             // The cache belongs to this view, so a picture that changed on disk is read again the next time.
             .child(
-                div().image_cache(retain_all("picture-cache")).flex().items_center().justify_center().p(px(18.)).child(
+                div().image_cache(retain_all("picture-cache")).flex().items_center().justify_center().p(px(16.)).child(
                     img(path)
                         .max_w(view.width * 0.9 - px(38.))
                         .max_h(view.height * 0.9 - px(98.))
@@ -204,7 +204,7 @@ impl RoomWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x08080ac2))
+            .bg(c(SHADE))
             .on_click(cx.listener(|this, _, _, cx| this.close_picture(cx)))
             .child(card.on_click(|_, _, cx| cx.stop_propagation()))
     }

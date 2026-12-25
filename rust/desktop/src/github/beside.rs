@@ -23,24 +23,18 @@ impl RoomWindow {
         let (_, repo) = self.github.room.as_ref().filter(|(room, _)| *room == self.room().id)?;
         let words = repo.as_ref().map_or_else(|| "Connect this room to GitHub".into(), |repo| format!("{repo} on GitHub"));
         let name = match repo {
-            Some(repo) if self.fits.main >= 800.0 => Some(title_of(repo)),
-            None if self.fits.main >= 900.0 => Some("Connect to GitHub".into()),
+            Some(repo) if self.fits.top() >= 900.0 => Some(title_of(repo)),
+            None if self.fits.top() >= 1000.0 => Some("Connect to GitHub".into()),
             _ => None,
         };
         Some(
             pressable("header-github", words.clone())
                 .group("mark")
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .min_w(px(15.))
-                .h(px(32.))
+                .map(crate::topbar::fact)
                 .max_w(relative(0.2))
-                .text_size(px(13.5))
-                .hover(|s| s.text_color(c(TEXT)))
                 .tooltip(tip(words))
                 .on_click(cx.listener(|this, _, window, cx| this.open_beside(window, cx)))
-                .child(icon(glyph::GITHUB, 15.0, if repo.is_some() { MUTED } else { FAINT }).flex_none().group_hover("mark", |s| s.text_color(c(TEXT))))
+                .child(icon(glyph::GITHUB, 14.0, if repo.is_some() { MUTED } else { FAINT }).flex_none().group_hover("mark", |s| s.text_color(c(TEXT))))
                 .children(name.map(|name| div().min_w_0().truncate().child(name))),
         )
     }
@@ -59,13 +53,14 @@ impl RoomWindow {
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(8.))
                 .w_full()
-                .h(px(31.))
-                .px(px(10.))
-                .rounded(px(7.))
+                .h(px(28.))
+                .pl(px(6.))
+                .pr(px(8.))
+                .rounded(R_PART)
                 .text_color(c(SOFT))
-                .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)))
+                .hover(|s| s.bg(c(TINT)).text_color(c(TEXT)))
                 .tooltip(tip(about))
                 .on_click(cx.listener(|this, _, window, cx| {
                     if !this.room_shows() {
@@ -74,7 +69,7 @@ impl RoomWindow {
                     this.drawer = false;
                     this.open_beside(window, cx);
                 }))
-                .child(icon(glyph::GITHUB, 15.0, FAINT))
+                .child(crate::icons::tile(glyph::GITHUB, GREY, 20.0))
                 .child(div().flex_1().min_w_0().truncate().child(name)),
         )
     }
@@ -133,13 +128,13 @@ impl RoomWindow {
 
     pub fn github_panel(&mut self, cx: &mut Context<Self>) -> Div {
         let id = self.room().id.clone();
-        let looking = || div().flex().items_center().gap(px(9.)).text_color(c(MUTED)).child(spinner(14.0, self.beat)).child("Looking on GitHub…");
+        let looking = || div().flex().items_center().gap(px(8.)).text_color(c(MUTED)).child(spinner(14.0, self.beat)).child("Looking on GitHub…");
         let Some(repo) = self.repo_here() else {
             return if self.github.room.as_ref().is_some_and(|(room, _)| *room == id) { self.connect_panel(cx) } else { looking() };
         };
         let beside = match self.github.beside.as_ref().filter(|(room, _)| *room == id).map(|(_, beside)| beside.clone()) {
             None => return looking(),
-            Some(Err(problem)) => return div().child(div().text_size(px(13.5)).line_height(px(21.)).text_color(c(ASKS)).child(problem)).child(div().flex().mt(px(10.)).child(small("beside-again", "Try again", false).child("Try again").on_click(cx.listener(|this, _, window, cx| this.read_beside(window, cx))))),
+            Some(Err(problem)) => return div().child(div().text_size(BASE).line_height(px(20.)).text_color(c(ASKS)).child(problem)).child(div().flex().mt(px(8.)).child(small("beside-again", "Try again", false).child("Try again").on_click(cx.listener(|this, _, window, cx| this.read_beside(window, cx))))),
             Some(Ok(beside)) => beside,
         };
         let by_hand = beside.by_hand;
@@ -166,12 +161,12 @@ impl RoomWindow {
             .flex()
             .flex_col()
             .gap(px(20.))
-            .text_size(px(13.5))
+            .text_size(BASE)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(8.))
                     .child(icon(glyph::GITHUB, 16.0, MUTED))
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(title_of(&repo)))
                     .when(self.github.looking, |this| this.child(spinner(13.0, self.beat)))
@@ -188,7 +183,7 @@ impl RoomWindow {
                         .border_t_1()
                         .border_color(c(LINE))
                         .child(aside(if folder { "You connected this room yourself. Its folder isn’t a copy of the project, so no pull request can come from here." } else { "You connected this room yourself. It has no folder, so no pull request can come from here." }))
-                        .child(div().flex().ml(px(-10.)).mt(px(4.)).child(self.disconnect(cx))),
+                        .child(div().flex().ml(px(-8.)).mt(px(4.)).child(self.disconnect(cx))),
                 )
             })
     }
@@ -205,34 +200,34 @@ impl RoomWindow {
             this.create_project(Some(room), None, window, cx);
         });
         let part = div()
-            .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child("Connect this room to GitHub"))
-            .child(aside("Choose the project this room works on. Its open issues then show here, and you can give one to the agents. Nothing changes on GitHub.").mt(px(3.)).mb(px(12.)))
+            .child(div().text_size(READ).font_weight(FontWeight::MEDIUM).child("Connect this room to GitHub"))
+            .child(aside("Choose the project this room works on. Its open issues then show here, and you can give one to the agents. Nothing changes on GitHub.").mt(px(2.)).mb(px(12.)))
             .children(lines.iter().enumerate().map(|(at, line)| {
                 let repo = line.repo.clone();
                 pressable(("connect", at), format!("Connect to {repo}"))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .py(px(9.))
+                    .gap(px(8.))
+                    .py(px(8.))
                     .border_t_1()
                     .border_color(c(LINE))
                     .text_color(c(SOFT))
                     .hover(|s| s.text_color(c(TEXT)))
-                    .child(icon(glyph::GITHUB, 15.0, MUTED))
+                    .child(icon(glyph::GITHUB, 14.0, MUTED))
                     .child(div().flex_1().min_w_0().truncate().child(repo.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.connect_room(Some(repo.clone()), window, cx)))
             }))
             .child(if lines.is_empty() {
                 div().flex().child(small("connect-other", "Choose a project", false).child(icon(glyph::GITHUB, 14.0, TEXT)).child("Choose a project").on_click(choose))
             } else {
-                div().flex().pt(px(6.)).border_t_1().border_color(c(LINE)).child(quiet("connect-other", "Another project…").ml(px(-10.)).on_click(choose))
+                div().flex().pt(px(6.)).border_t_1().border_color(c(LINE)).child(quiet("connect-other", "Another project…").ml(px(-8.)).on_click(choose))
             });
         let folder = self.has_folder();
         part.child(
             div()
-                .mt(px(18.))
+                .mt(px(16.))
                 .child(div().font_weight(FontWeight::MEDIUM).child("Not on GitHub yet?"))
-                .child(aside(if folder { "Create a repository for it. You see what goes there first, and choose who can see it." } else { "Create a repository for it, and choose who can see it." }).mt(px(3.)).mb(px(10.)))
+                .child(aside(if folder { "Create a repository for it. You see what goes there first, and choose who can see it." } else { "Create a repository for it, and choose who can see it." }).mt(px(2.)).mb(px(8.)))
                 .child(div().flex().child(small("connect-new", "Create a new repository", false).child(icon(glyph::PLUS, 14.0, SOFT)).child("Create a new repository").on_click(create))),
         )
     }
@@ -246,7 +241,7 @@ impl RoomWindow {
         let into = repo.to_owned();
         div()
             .child(aside("Nothing from this folder is on GitHub yet."))
-            .child(div().flex().mt(px(10.)).child(small("send-first", "Send this folder to GitHub", false).child("Send this folder to GitHub").on_click(cx.listener(move |this, _, window, cx| {
+            .child(div().flex().mt(px(8.)).child(small("send-first", "Send this folder to GitHub", false).child("Send this folder to GitHub").on_click(cx.listener(move |this, _, window, cx| {
                 let room = this.room().id.clone();
                 this.create_project(Some(room), Some(into.clone()), window, cx);
             }))))
@@ -270,15 +265,15 @@ impl RoomWindow {
     fn beside_pull(&self, room: &str, beside: &Beside, cx: &Context<Self>) -> Div {
         let part = div().child(heading("Pull request"));
         let branch = beside.branch.clone().unwrap_or_default();
-        let code = |text: &str| div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).text_color(c(MUTED)).child(text.to_owned());
-        let way = div().flex().items_center().gap(px(7.)).mt(px(4.)).child(icon(glyph::GIT_BRANCH, 13.0, FAINT)).child(code(&branch)).child(aside("into")).child(code(&beside.base).flex_none());
+        let code = |text: &str| div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(MUTED)).child(text.to_owned());
+        let way = div().flex().items_center().gap(px(6.)).mt(px(4.)).child(icon(glyph::GIT_BRANCH, 14.0, FAINT)).child(code(&branch)).child(aside("into")).child(code(&beside.base).flex_none());
         if let Some((_, title, text, new)) = self.github.offer.as_ref().filter(|(of, ..)| of == room) {
             let sending = self.sending("newPull");
             let (repo, new, title_field, text_field) = (beside.repo.clone(), new.clone(), title.clone(), text.clone());
             return part
                 .child(way)
-                .child(div().mt(px(10.)).child(well(Input::new(title).aria_label("Title of the pull request"))))
-                .child(div().mt(px(8.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(text).appearance(false).bordered(false).aria_label("Text of the pull request").text_size(px(13.5)).line_height(px(20.))))
+                .child(div().mt(px(8.)).child(well(Input::new(title).aria_label("Title of the pull request"))))
+                .child(div().mt(px(8.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_PART).bg(c(WELL)).child(Textarea::new(text).appearance(false).bordered(false).aria_label("Text of the pull request").text_size(BASE).line_height(px(19.))))
                 .child(aside(match beside.uncommitted {
                     0 => "The branch is sent to GitHub, where everyone who can see the project can read it.".into(),
                     count => format!("{} committed first. Then the branch is sent to GitHub, where everyone who can see the project can read it.", plural(count as u64, "changed file is", "changed files are")),
@@ -288,12 +283,12 @@ impl RoomWindow {
                         .flex()
                         .justify_end()
                         .gap(px(6.))
-                        .mt(px(10.))
+                        .mt(px(8.))
                         .child(quiet("drop-offer", "Cancel").on_click(cx.listener(|this, _, _, cx| {
                             this.github.offer = None;
                             cx.notify();
                         })))
-                        .child(small("send-offer", "Make pull request", true).min_h(px(30.)).when(sending, |this| this.opacity(0.5)).child(if sending { "Making it…" } else { "Make pull request" }).on_click(cx.listener(move |this, _, window, cx| {
+                        .child(small("send-offer", "Make pull request", true).min_h(px(28.)).when(sending, |this| this.opacity(0.5)).child(if sending { "Making it…" } else { "Make pull request" }).on_click(cx.listener(move |this, _, window, cx| {
                             let new = agent_room_engine::github::NewPull { title: title_field.read(cx).value().trim().to_owned(), text: text_field.read(cx).value().trim().to_owned(), ..new.clone() };
                             this.on_github(&repo, Act::NewPull(new), "Pull request made.", window, cx, |this, _, window, cx| {
                                 this.github.offer = None;
@@ -304,11 +299,11 @@ impl RoomWindow {
         }
         let make = beside.can_make.then(|| {
             let room = room.to_owned();
-            div().flex().mt(px(10.)).child(small("offer-pull", "Make a pull request", false).min_h(px(30.)).child(icon(glyph::GIT_PULL_REQUEST, 14.0, TEXT)).child("Make a pull request").on_click(cx.listener(move |this, _, window, cx| this.offer_pull(room.clone(), window, cx))))
+            div().flex().mt(px(8.)).child(small("offer-pull", "Make a pull request", false).min_h(px(28.)).child(icon(glyph::GIT_PULL_REQUEST, 14.0, TEXT)).child("Make a pull request").on_click(cx.listener(move |this, _, window, cx| this.offer_pull(room.clone(), window, cx))))
         });
         let Some(pull) = &beside.pull else {
             return if make.is_some() {
-                part.child(way).when(beside.uncommitted > 0, |this| this.child(aside(plural(beside.uncommitted as u64, "changed file isn’t committed yet", "changed files aren’t committed yet")).mt(px(3.)))).children(make)
+                part.child(way).when(beside.uncommitted > 0, |this| this.child(aside(plural(beside.uncommitted as u64, "changed file isn’t committed yet", "changed files aren’t committed yet")).mt(px(2.)))).children(make)
             } else {
                 part.when(!branch.is_empty() && branch != beside.base, |this| this.child(way)).child(aside(if branch == beside.base { format!("The work is on {} itself. A pull request needs a branch of its own, which you choose when you start a workstream.", beside.base) } else if branch.is_empty() { "Nothing to compare yet. It needs the work on a branch of its own, in a folder that is connected to GitHub.".into() } else { format!("Nothing is different from {} yet. When something has changed on this branch, you make the pull request here.", beside.base) }).mt(px(2.)))
             };
@@ -323,11 +318,11 @@ impl RoomWindow {
         };
         let fact = |glyph: Glyph, color: u32, text: String| div().flex().items_center().gap(px(8.)).min_h(px(24.)).child(icon(glyph, 14.0, color)).child(div().min_w_0().child(text));
         part.child(
-            pressable("beside-pull", format!("Pull request {number}")).flex().flex_wrap().gap_x(px(6.)).line_height(px(20.)).hover(|s| s.text_color(c(0xffffff))).child(div().min_w_0().child(pull.line.title.clone())).child(div().text_color(c(FAINT)).child(format!("#{number}"))).on_click(cx.listener(move |this, _, window, cx| this.open_project_at(&repo, Some(number), true, window, cx))),
+            pressable("beside-pull", format!("Pull request {number}")).flex().flex_wrap().gap_x(px(6.)).line_height(px(19.)).hover(|s| s.text_color(c(BLUE_INK))).child(div().min_w_0().child(pull.line.title.clone())).child(div().text_color(c(FAINT)).child(format!("#{number}"))).on_click(cx.listener(move |this, _, window, cx| this.open_project_at(&repo, Some(number), true, window, cx))),
         )
         .child(way)
         .child(div().mt(px(8.)).child(fact(if pull.line.merged { glyph::GIT_MERGE } else { glyph::GIT_PULL_REQUEST }, color, if about.is_empty() { state.into() } else { format!("{state}. {about}.") })).children(checks.map(|(text, color, glyph)| fact(glyph, color, text.into()))).child(div().flex().items_center().gap(px(8.)).min_h(px(24.)).child(icon(glyph::FILE_DIFF, 14.0, MUTED)).child(plural(pull.count, "changed file", "changed files")).child(counts(pull.added, pull.removed))))
-        .when(pull.line.open && !beside.ways.is_empty(), |this| this.child(div().flex().mt(px(10.)).child(self.merge_button(&beside.repo, pull, &beside.ways, cx))))
+        .when(pull.line.open && !beside.ways.is_empty(), |this| this.child(div().flex().mt(px(8.)).child(self.merge_button(&beside.repo, pull, &beside.ways, cx))))
         .children(make)
     }
 
@@ -337,9 +332,9 @@ impl RoomWindow {
             let (number, repo) = (issue.line.number, beside.repo.clone());
             return div()
                 .child(heading("Issue"))
-                .child(pressable("beside-issue", format!("Issue {number}")).flex().flex_wrap().gap_x(px(6.)).line_height(px(20.)).hover(|s| s.text_color(c(0xffffff))).child(div().min_w_0().child(issue.line.title.clone())).child(div().text_color(c(FAINT)).child(format!("#{number}"))).on_click(cx.listener(move |this, _, window, cx| this.open_project_at(&repo, Some(number), false, window, cx))))
-                .child(div().flex().flex_wrap().gap(px(6.)).mt(px(8.)).child(if issue.line.open { chip("Open", LIVE) } else { chip("Closed", SOFT) }).children(issue.line.labels.iter().map(label_chip)).when(issue.line.comments > 0, |this| this.child(chip(plural(issue.line.comments, "comment", "comments"), SOFT))))
-                .child(div().flex().gap(px(6.)).mt(px(10.)).child(plain("issue-to-message", "Add to the message").min_h(px(28.)).border_color(c(EDGE_STRONG)).text_color(c(TEXT)).hover(|s| s.bg(c(HOVER))).child("Add to the message").on_click(cx.listener(move |this, _, window, cx| this.issue_to_message(number, false, window, cx)))).child(quiet("other-issue", "Another issue").tooltip(tip("Shows the open issues again. Nothing changes on GitHub.")).on_click(cx.listener(|this, _, window, cx| this.other_issue(window, cx)))));
+                .child(pressable("beside-issue", format!("Issue {number}")).flex().flex_wrap().gap_x(px(6.)).line_height(px(19.)).hover(|s| s.text_color(c(BLUE_INK))).child(div().min_w_0().child(issue.line.title.clone())).child(div().text_color(c(FAINT)).child(format!("#{number}"))).on_click(cx.listener(move |this, _, window, cx| this.open_project_at(&repo, Some(number), false, window, cx))))
+                .child(div().flex().flex_wrap().gap(px(6.)).mt(px(8.)).child(if issue.line.open { chip("Open", GREEN) } else { chip("Closed", VIOLET) }).children(issue.line.labels.iter().map(label_chip)).when(issue.line.comments > 0, |this| this.child(chip(plural(issue.line.comments, "comment", "comments"), GREY))))
+                .child(div().flex().gap(px(6.)).mt(px(8.)).child(plain("issue-to-message", "Add to the message").min_h(px(24.)).border_color(c(EDGE_STRONG)).text_color(c(TEXT)).hover(|s| s.bg(c(HOVER))).child("Add to the message").on_click(cx.listener(move |this, _, window, cx| this.issue_to_message(number, false, window, cx)))).child(quiet("other-issue", "Another issue").tooltip(tip("Shows the open issues again. Nothing changes on GitHub.")).on_click(cx.listener(|this, _, window, cx| this.other_issue(window, cx)))));
         }
         let open = &beside.open;
         let all = self.flipped(&format!("issues:{}", room.id));
@@ -350,9 +345,9 @@ impl RoomWindow {
             .child(aside(if open.is_empty() { "There are none." } else { "Choose one to put it in your message. The room then works on it." }).mb(px(4.)))
             .children(open.iter().take(shown).map(|issue| {
                 let number = issue.number;
-                pressable(("offered", number as usize), format!("Use issue {number}")).flex().gap(px(9.)).py(px(7.)).border_t_1().border_color(c(LINE)).hover(|s| s.text_color(c(0xffffff))).tooltip(tip("Put it in the message")).child(div().w(px(34.)).flex_none().text_color(c(FAINT)).child(format!("#{number}"))).child(div().flex_1().min_w_0().line_height(px(19.)).child(issue.title.clone())).on_click(cx.listener(move |this, _, window, cx| this.issue_to_message(number, true, window, cx)))
+                pressable(("offered", number as usize), format!("Use issue {number}")).flex().gap(px(8.)).py(px(6.)).border_t_1().border_color(c(LINE)).hover(|s| s.text_color(c(BLUE_INK))).tooltip(tip("Put it in the message")).child(div().w(px(34.)).flex_none().text_color(c(FAINT)).child(format!("#{number}"))).child(div().flex_1().min_w_0().line_height(px(18.)).child(issue.title.clone())).on_click(cx.listener(move |this, _, window, cx| this.issue_to_message(number, true, window, cx)))
             }))
-            .when(more > 0, |this| this.child(quiet("more-issues", format!("Show {more} more")).ml(px(-10.)).on_click(self.flip(format!("issues:{}", room.id), cx))))
+            .when(more > 0, |this| this.child(quiet("more-issues", format!("Show {more} more")).ml(px(-8.)).on_click(self.flip(format!("issues:{}", room.id), cx))))
     }
 
     /// Puts an issue into the message box, for the user to look over and send.

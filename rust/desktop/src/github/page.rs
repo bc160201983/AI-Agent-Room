@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::format::{folder_name, grouped};
-use crate::menu::{Item, Menu, rule, sheet};
+use crate::icons::tile;
+use crate::menu::{Item, Menu, rule, sheet, tab};
 use crate::sidebar::{row, section};
 use crate::window::{icon_button, named, notice_bar, small_button, tip};
 
@@ -234,19 +235,19 @@ impl RoomWindow {
     // --- Drawing
 
     pub fn projects_heading(&self, cx: &Context<Self>) -> Div {
-        section("GitHub").child(div().flex_1()).child(small_button("add-project", glyph::PLUS, 17.0, "Add a GitHub project").on_click(cx.listener(|this, _, window, cx| this.follow_project(window, cx))))
+        section("GitHub").child(div().flex_1()).child(small_button("add-project", glyph::PLUS, 14.0, "Add a GitHub project").on_click(cx.listener(|this, _, window, cx| this.follow_project(window, cx))))
     }
 
     /// The projects in the side bar, with their open issues.
     pub fn project_rows(&self, cx: &Context<Self>) -> Div {
         let github = &self.github;
-        let look = |id: SharedString, label: String| named(row().id(id), &label.clone().into()).role(Role::Button).aria_label(label).tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)));
+        let look = |id: SharedString, label: String| named(row().id(id), &label.clone().into()).role(Role::Button).aria_label(label).tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(c(TINT)).text_color(c(TEXT)));
         div()
             .flex()
             .flex_col()
             .gap(px(1.))
             .when(github.lines.is_empty(), |this| {
-                this.child(look("first-project".into(), "Add a project".into()).tooltip(tip("See and answer issues, merge pull requests and publish releases here")).on_click(cx.listener(|this, _, window, cx| this.follow_project(window, cx))).child(icon(glyph::GITHUB, 15.0, FAINT)).child("Add a project"))
+                this.child(look("first-project".into(), "Add a project".into()).tooltip(tip("See and answer issues, merge pull requests and publish releases here")).on_click(cx.listener(|this, _, window, cx| this.follow_project(window, cx))).child(tile(glyph::GITHUB, GREY, 20.0)).child("Add a project"))
             })
             .children(github.lines.iter().map(|line| {
                 let current = github.open.as_ref().is_some_and(|project| project.repo == line.repo);
@@ -260,17 +261,17 @@ impl RoomWindow {
                     .when(current, |this| this.bg(c(HOVER)).text_color(c(TEXT)))
                     .tooltip(tip(words))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_project(&repo, window, cx)))
-                    .child(if line.problem.is_some() { icon(glyph::CIRCLE_ALERT, 15.0, ASK) } else { icon(glyph::GITHUB, 15.0, FAINT) })
+                    .child(if line.problem.is_some() { tile(glyph::CIRCLE_ALERT, AMBER, 20.0) } else { tile(glyph::GITHUB, GREY, 20.0) })
                     .child(div().flex_1().min_w_0().truncate().child(line.name.clone()))
-                    .when(line.news > 0 && !current, |this| this.child(div().size(px(6.)).flex_none().rounded_full().bg(c(PAPER))))
-                    .map(|this| if line.loading && line.issues.is_none() { this.child(spinner(13.0, self.beat)) } else { this.children(line.issues.map(|count| div().flex_none().text_size(px(12.5)).text_color(c(MUTED)).child(count.to_string()))) })
+                    .when(line.news > 0 && !current, |this| this.child(div().size(px(6.)).flex_none().rounded_full().bg(c(ACCENT))))
+                    .map(|this| if line.loading && line.issues.is_none() { this.child(spinner(13.0, self.beat)) } else { this.children(line.issues.map(|count| div().flex_none().text_size(SMALL).text_color(c(MUTED)).child(count.to_string()))) })
             }))
     }
 
     pub fn render_github(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(project) = &self.github.open else { return div() };
         let (tab, page) = (project.tab, project.page.clone());
-        let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(self.project_header(cx)).child(self.project_tabs(cx));
+        let main = crate::window::page().child(self.project_tabs(cx));
         let Some(page) = page else { return main.child(waiting("Opening the project…", self.beat)) };
         let main = main.children(page.line.problem.clone().map(|problem| notice_bar(glyph::CIRCLE_ALERT, ASK).child(div().flex_1().min_w_0().child(if page.overview.is_some() { format!("{problem} What you see may be out of date.") } else { problem }))));
         if page.overview.is_none() {
@@ -283,48 +284,35 @@ impl RoomWindow {
         })
     }
 
-    fn project_header(&self, cx: &Context<Self>) -> Div {
+    pub fn project_header(&self, cx: &Context<Self>) -> Div {
         let Some(project) = &self.github.open else { return div() };
         let page = project.page.as_deref();
         let overview = page.and_then(|page| page.overview.clone());
         let folder = page.and_then(|page| page.line.folder.clone());
         let loading = page.is_some_and(|page| page.line.loading);
         let url = overview.as_ref().map_or_else(|| format!("https://github.com/{}", project.repo), |overview| overview.url.clone());
-        let refresh = if loading { div().size(px(32.)).flex_none().flex().items_center().justify_center().child(spinner(15.0, self.beat)).into_any_element() } else {
+        let refresh = if loading { div().size(px(28.)).flex_none().flex().items_center().justify_center().child(spinner(14.0, self.beat)).into_any_element() } else {
             icon_button("refresh-project", glyph::REFRESH_CW, "Look on GitHub again").on_click(cx.listener(|this, _, window, cx| {
                 this.on_page(Act::Refresh, "", window, cx, |_, _, _, _| {});
                 this.read_shown(window, cx);
             })).into_any_element()
         };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .flex_none()
-            .h(px(52.))
-            .pl(px(if self.fits.bar { 24. } else { 12. }))
-            .pr(px(14.))
-            .border_b_1()
-            .border_color(c(LINE))
-            .text_color(c(MUTED))
-            .when(!self.fits.bar, |this| this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, crate::here("Show the sidebar · Ctrl B")).on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
-            .child(div().id("project-name").min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).tooltip(tip(project.repo.clone())).child(title_of(&project.repo)))
+        self.top_line(cx)
             .child(
                 pressable("project-folder", "Folder of this project")
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
+                    .map(crate::topbar::fact)
+                    .flex_shrink(1.)
                     .min_w_0()
                     .max_w(relative(0.3))
-                    .text_size(px(13.5))
-                    .hover(|s| s.text_color(c(TEXT)))
                     .tooltip(tip(folder.clone().unwrap_or_else(|| "Choose the folder on this computer where agents work on this project".into())))
                     .on_click(cx.listener(|this, _, window, cx| this.choose_project_folder(window, cx)))
-                    .child(icon(glyph::FOLDER_OPEN, 15.0, MUTED))
+                    .child(icon(glyph::FOLDER_OPEN, 14.0, MUTED))
                     .child(div().min_w_0().truncate().child(folder.as_deref().map_or("Choose its folder", folder_name).to_owned())),
             )
-            .child(div().flex_1())
-            .children(overview.filter(|_| self.fits.main >= 640.0).map(|overview| aside(format!("{} stars, {} forks", grouped(overview.stars as f64), grouped(overview.forks as f64))).flex_none()))
+            .child(crate::topbar::slash())
+            .child(crate::topbar::named_page("project-name", tile(glyph::GITHUB, GREY, 20.0), title_of(&project.repo).into(), project.repo.clone()))
+            .child(crate::frame::handle(div().flex_1().h_full()))
+            .children(overview.filter(|_| self.fits.top() >= 640.0).map(|overview| aside(format!("{} stars, {} forks", grouped(overview.stars as f64), grouped(overview.forks as f64))).flex_none()))
             .child(
                 div()
                     .flex()
@@ -350,31 +338,24 @@ impl RoomWindow {
             (Tab::Pulls, "Pull requests", glyph::GIT_PULL_REQUEST, overview.as_ref().map(|overview| overview.pull_count)),
             (Tab::Releases, "Releases", glyph::TAG, None),
         ]
-        .map(|(tab, label, glyph, count)| {
-            let on = project.tab == tab;
-            pressable(label, label)
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(31.))
-                .px(px(11.))
-                .rounded(px(7.))
-                .text_color(c(if on { TEXT } else { MUTED }))
-                .when(on, |this| this.bg(c(HOVER)).font_weight(FontWeight::MEDIUM))
-                .hover(|s| s.text_color(c(TEXT)))
+        .map(|(which, label, glyph, count)| {
+            let on = project.tab == which;
+            tab(label, label, on)
+                .h(px(40.))
+                .px(px(8.))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.leave_sorting(window, cx);
-                    this.go_to(tab, window, cx);
+                    this.go_to(which, window, cx);
                 }))
-                .child(icon(glyph, 15.0, if on { TEXT } else { FAINT }))
+                .child(icon(glyph, 16.0, if on { TEXT } else { MUTED }))
                 .child(label)
-                .children(count.map(|count| div().text_size(px(12.5)).font_weight(FontWeight::NORMAL).text_color(c(MUTED)).child(count.to_string())))
+                .children(count.map(|count| div().text_size(TINY).px(px(4.)).rounded(R_SIGN).bg(c(HOVER)).text_color(c(SOFT)).child(count.to_string())))
         });
         let (ready, may) = (overview.is_some(), overview.as_ref().is_some_and(|overview| overview.may_write));
         let make = |label: &'static str, what: Making| {
-            small(label, label, false).min_h(px(30.)).text_size(px(13.)).child(icon(glyph::PLUS, 14.0, TEXT)).child(label).on_click(cx.listener(move |this, _, window, cx| this.start_making(what, window, cx)))
+            small(label, label, false).min_h(px(28.)).text_size(SMALL).child(icon(glyph::PLUS, 14.0, TEXT)).child(label).on_click(cx.listener(move |this, _, window, cx| this.start_making(what, window, cx)))
         };
-        div().flex().items_center().flex_wrap().gap(px(4.)).flex_none().min_h(px(46.)).py(px(7.)).pl(px(16.)).pr(px(18.)).border_b_1().border_color(c(LINE)).text_size(px(14.)).children(tabs).child(div().flex_1()).when(ready, |this| match project.tab {
+        div().flex().items_center().flex_wrap().gap(px(4.)).flex_none().min_h(px(40.)).pl(px(8.)).pr(px(12.)).border_b_1().border_color(c(LINE)).text_size(BASE).children(tabs).child(div().flex_1()).when(ready, |this| match project.tab {
             Tab::Issues if project.sorting => this.child(aside("The agent only reads here. It can’t change GitHub or run commands.").min_w_0()),
             Tab::Issues => this.when(may, |this| this.child(self.sort_button(cx)).child(div().w(px(4.)))).child(make("New issue", Making::Issue)),
             Tab::Pulls => this.child(make("New pull request", Making::Pull)),
@@ -431,8 +412,8 @@ impl RoomWindow {
             .border_r_1()
             .border_color(c(LINE))
             .child(
-                div().flex().flex_none().flex_wrap().items_center().gap(px(8.)).px(px(14.)).pt(px(12.)).pb(px(8.))
-                    .child(div().flex_1().min_w(px(if self.fits.main < 900.0 { 240. } else { 150. })).child(well(Input::new(&project.fields.search).aria_label("Search").prefix(icon(glyph::SEARCH, 14.0, FAINT))).h(px(34.)).border_color(c(EDGE))))
+                div().flex().flex_none().flex_wrap().items_center().gap(px(8.)).px(px(12.)).pt(px(12.)).pb(px(8.))
+                    .child(div().flex_1().min_w(px(if self.fits.main < 900.0 { 240. } else { 150. })).child(well(Input::new(&project.fields.search).aria_label("Search").prefix(icon(glyph::SEARCH, 14.0, FAINT))).h(px(30.)).border_color(c(EDGE))))
                     .child(self.menu(Menu::GitHub("which"), Anchor::TopRight, picker("which", word(which)), move |_, _, cx| {
                         sheet(180.).children([Which::Open, Which::Closed, Which::All].map(|one| Item::new(word(one), word(one)).chosen(one == which).on(cx, move |this, window, cx| {
                             if let Some(project) = &mut this.github.open {
@@ -453,8 +434,8 @@ impl RoomWindow {
                 div().flex_1().min_h_0().child(
                     div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("list-{}-{:?}", project.repo, project.tab))).child(
                         div().pb(px(12.)).children(rows)
-                            .when(looking, |this| this.child(waiting("Searching on GitHub…", self.beat).h(px(60.))))
-                            .when(empty && !looking, |this| this.child(aside(if typed { "Nothing here has these words.".into() } else { none }).px(px(22.)).py(px(12.))))
+                            .when(looking, |this| this.child(waiting("Searching on GitHub…", self.beat).h(px(52.))))
+                            .when(empty && !looking, |this| this.child(aside(if typed { "Nothing here has these words.".into() } else { none }).px(px(20.)).py(px(12.))))
                             .when(more, |this| this.child(quiet("search-github", "Search all of GitHub’s text for this").mx(px(12.)).mt(px(4.)).on_click(cx.listener(|this, _, window, cx| this.look_on_github(window, cx))))),
                     ),
                 ),

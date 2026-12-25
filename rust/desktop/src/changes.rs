@@ -2,7 +2,7 @@
 
 use crate::format::{capitalized, date_time};
 use crate::glyphs as glyph;
-use crate::icons::{icon, mark};
+use crate::icons::{icon, mark, sign};
 use crate::menu::small;
 use crate::theme::*;
 use crate::window::{RoomWindow, mono, pressable, tip};
@@ -19,9 +19,9 @@ const LINE_HEIGHT: f32 = 22.0;
 /// The colours of a line: its edge, its background and its text.
 fn line_colors(line: &str) -> (Hsla, Hsla, u32) {
     if line.starts_with('+') && !line.starts_with("+++") {
-        (c(LIVE), rgba(0x4fd6a117).into(), 0xc4f3df)
+        (c(LIVE), c(PLUS), ON_PLUS)
     } else if line.starts_with('-') && !line.starts_with("---") {
-        (c(BAD), rgba(0xf0837714).into(), 0xf3bcb5)
+        (c(BAD), c(MINUS), ON_MINUS)
     } else {
         (transparent_black(), transparent_black(), if line.starts_with("@@") { FAINT } else { SOFT })
     }
@@ -50,11 +50,13 @@ fn checked(change: &DiffProposal) -> &str {
     change.verification.as_ref().map_or("untested", |v| v.status.as_str())
 }
 
-fn status_color(status: &ProposalStatus) -> u32 {
+/// Whether a change waits, is in the project or was left out, as a small sign.
+fn status_sign(status: &ProposalStatus) -> Div {
+    let word = capitalized(status.as_str());
     match status {
-        ProposalStatus::Applied => LIVE,
-        ProposalStatus::Pending => ASK,
-        _ => MUTED,
+        ProposalStatus::Applied => sign(word, GREEN),
+        ProposalStatus::Pending => sign(word, AMBER),
+        _ => sign(word, GREY),
     }
 }
 
@@ -63,9 +65,9 @@ fn size(change: &DiffProposal, cx: &App) -> Div {
     div()
         .flex()
         .flex_none()
-        .gap(px(7.))
+        .gap(px(6.))
         .font_family(mono(cx)).font_weight(CODE)
-        .text_size(px(12.5))
+        .text_size(SMALL)
         .when(added > 0, |this| this.child(div().text_color(c(LIVE)).child(format!("+{added}"))))
         .when(removed > 0, |this| this.child(div().text_color(c(BAD)).child(format!("−{removed}"))))
 }
@@ -90,12 +92,12 @@ fn longest(lines: &[SharedString]) -> Option<usize> {
 pub fn diff_lines(id: String, lines: Rc<Vec<SharedString>>, height: f32, cx: &App) -> Div {
     let longest = longest(&lines);
     let shown = (lines.len() as f32 * LINE_HEIGHT).min(height);
-    div().py(px(9.)).bg(c(CANVAS)).font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).line_height(px(LINE_HEIGHT)).child(
+    div().py(px(8.)).bg(c(CANVAS)).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).line_height(px(LINE_HEIGHT)).child(
         uniform_list(SharedString::from(id), lines.len(), move |range, _, _| {
             range
                 .map(|at| {
                     let (edge, back, text) = line_colors(&lines[at]);
-                    div().h(px(LINE_HEIGHT)).min_w_full().pl(px(12.)).pr(px(14.)).border_l_2().border_color(edge).bg(back).text_color(c(text)).whitespace_nowrap().child(lines[at].clone())
+                    div().h(px(LINE_HEIGHT)).min_w_full().pl(px(12.)).pr(px(12.)).border_l_2().border_color(edge).bg(back).text_color(c(text)).whitespace_nowrap().child(lines[at].clone())
                 })
                 .collect::<Vec<_>>()
         })
@@ -164,34 +166,32 @@ impl RoomWindow {
             ChangeKind::Delete => (glyph::FILE_X_2, Some(("Delete", BAD))),
             ChangeKind::Rename => (glyph::FOLDER_INPUT, Some(("Rename", MUTED))),
         };
-        let applied = change.status == ProposalStatus::Applied;
-        let color = status_color(&change.status);
-        let line = |asks: bool| div().px(px(13.)).py(px(7.)).border_t_1().border_color(c(EDGE)).text_size(px(13.)).line_height(px(19.5)).text_color(c(if asks { ASKS } else { MUTED }));
+        let line = |asks: bool| div().px(px(12.)).py(px(6.)).border_t_1().border_color(c(EDGE)).text_size(SMALL).line_height(px(19.)).text_color(c(if asks { ASKS } else { MUTED }));
         let label = if open { "Hide diff" } else { "Show diff" };
         let buttons = self.change_buttons(room, change, "card", cx);
-        let mut card = div().border_1().border_color(c(EDGE)).rounded(px(10.)).bg(c(CARD)).overflow_hidden().text_size(px(13.5)).child(
+        let mut card = div().border_1().border_color(c(EDGE)).rounded(R_CARD).bg(c(CARD)).overflow_hidden().text_size(BASE).child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_x(px(9.))
-                .min_h(px(40.))
+                .gap_x(px(8.))
+                .min_h(px(36.))
                 .py(px(4.))
-                .pl(px(13.))
-                .pr(px(7.))
+                .pl(px(12.))
+                .pr(px(6.))
                 // In a narrow room the buttons go under the name.
                 .child(
                     div()
                         .flex()
                         .flex_1()
                         .min_w(px(150.))
-                        .min_h(px(30.))
+                        .min_h(px(28.))
                         .items_center()
-                        .gap(px(9.))
+                        .gap(px(8.))
                         .child(icon(glyph, 16.0, MUTED).flex_none())
                         .when(named, |this| this.child(div().flex().flex_none().items_center().gap(px(6.)).text_color(c(SOFT)).child(mark(&change.proposed_by, 15.0)).child(short_label(&change.proposed_by).to_owned())))
                         .when_some(kind, |this, (text, color)| this.child(div().flex_none().text_color(c(color)).child(text)))
-                        .child(div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).child(change_label(change).to_string()))
+                        .child(div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).child(change_label(change).to_string()))
                         .child(size(change, cx)),
                 )
                 .child(
@@ -199,10 +199,10 @@ impl RoomWindow {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(9.))
-                        .child(div().flex().flex_none().items_center().gap(px(5.)).text_size(px(13.)).text_color(c(color)).when(applied, |this| this.child(icon(glyph::CHECK, 14.0, LIVE))).child(capitalized(change.status.as_str())))
+                        .gap(px(8.))
+                        .child(status_sign(&change.status))
                         .child(
-                            pressable(SharedString::from(key.clone()), label).aria_expanded(open).flex_none().px(px(10.)).py(px(4.)).rounded(px(7.)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(label),
+                            pressable(SharedString::from(key.clone()), label).aria_expanded(open).flex_none().px(px(8.)).py(px(4.)).rounded(R_PART).text_size(SMALL).font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(label),
                         )
                         .children(buttons),
                 ),
@@ -235,12 +235,12 @@ impl RoomWindow {
             return div()
                 .px(px(16.))
                 .py(px(16.))
-                .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("No file edits yet"))
-                .child(div().mt(px(6.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(format!("When an agent changes a file or suggests a change, every line shows here. You can test it, or take it back.{locked}")));
+                .child(div().text_size(BASE).font_weight(FontWeight::MEDIUM).child("No file edits yet"))
+                .child(div().mt(px(6.)).text_size(BASE).line_height(px(19.)).text_color(c(MUTED)).child(format!("When an agent changes a file or suggests a change, every line shows here. You can test it, or take it back.{locked}")));
         }
         let last = room.diff_proposals.len() - 1;
         let rows: Vec<_> = room.diff_proposals.iter().enumerate().map(|(at, change)| self.change_row(room, change, at == 0, at == last, cx)).collect();
-        div().text_size(px(13.5)).children(rows)
+        div().text_size(BASE).children(rows)
     }
 
     fn change_row(&mut self, room: &Room, change: &DiffProposal, first: bool, last: bool, cx: &mut Context<Self>) -> Div {
@@ -248,23 +248,23 @@ impl RoomWindow {
         let open = self.flipped(&key);
         let applied = change.status == ProposalStatus::Applied;
         let check = change.verification.as_ref().filter(|_| applied);
-        let says = |color: u32, text: String| div().text_color(c(color)).line_height(px(20.)).child(text);
+        let says = |color: u32, text: String| div().text_color(c(color)).line_height(px(19.)).child(text);
         let label = change_label(change).to_string();
         let buttons = self.change_buttons(room, change, "panel", cx);
         div()
             .pt(px(if first { 0. } else { 14. }))
-            .pb(px(14.))
+            .pb(px(12.))
             .when(!last, |this| this.border_b_1().border_color(c(LINE)))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(8.))
                     .mb(px(4.))
-                    .child(div().id(SharedString::from(format!("name-{key}"))).min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).tooltip(tip(label.clone())).child(label))
+                    .child(div().id(SharedString::from(format!("name-{key}"))).min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).tooltip(tip(label.clone())).child(label))
                     .child(size(change, cx))
                     .child(div().flex_1())
-                    .child(div().flex_none().text_size(px(13.)).text_color(c(status_color(&change.status))).child(capitalized(change.status.as_str()))),
+                    .child(status_sign(&change.status)),
             )
             .child(says(MUTED, format!("{}: {}", short_label(&change.proposed_by), change.explanation)))
             .children(if applied { Some(says(MUTED, format!("Verification · {}", checked(change)))) } else { change.review_note.clone().map(|note| says(MUTED, note)) })
@@ -272,16 +272,16 @@ impl RoomWindow {
             .children(check.and_then(|v| Some(format!("Last check · {} · {}", v.command.as_ref()?, date_time(*v.timestamp)))).map(|text| says(MUTED, text)))
             .children(proposal_folder_issue(room.workspace_path.as_deref(), change).map(|issue| says(ASKS, issue)))
             .child(
-                pressable(SharedString::from(key.clone()), "View diff").aria_expanded(open).flex().items_center().gap(px(6.)).mt(px(4.)).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 13.0, FAINT)).child("View diff"),
+                pressable(SharedString::from(key.clone()), "View diff").aria_expanded(open).flex().items_center().gap(px(6.)).mt(px(4.)).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 14.0, FAINT)).child("View diff"),
             )
-            .children((!buttons.is_empty()).then(|| div().flex().flex_wrap().gap(px(6.)).mt(px(9.)).children(buttons)))
-            .when(open, |this| this.child(div().mt(px(8.)).border_1().border_color(c(EDGE)).rounded(px(8.)).overflow_hidden().child(self.diff(format!("diff-{key}"), change, 242.0, cx))))
+            .children((!buttons.is_empty()).then(|| div().flex().flex_wrap().gap(px(6.)).mt(px(8.)).children(buttons)))
+            .when(open, |this| this.child(div().mt(px(8.)).border_1().border_color(c(EDGE)).rounded(R_PART).overflow_hidden().child(self.diff(format!("diff-{key}"), change, 242.0, cx))))
     }
 }
 
 /// What a panel says when it has nothing to show.
 pub fn empty(text: String) -> Div {
-    div().px(px(16.)).py(px(26.)).text_center().line_height(px(22.)).text_color(c(MUTED)).child(text)
+    div().px(px(16.)).py(px(24.)).text_center().line_height(px(20.)).text_color(c(MUTED)).child(text)
 }
 
 #[cfg(test)]
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn colours_only_changed_lines() {
         let text = |line| line_colors(line).2;
-        assert_eq!(["+a", "+++ b", "-a", "--- b", "@@ -1 +1 @@", " a", ""].map(text), [0xc4f3df, SOFT, 0xf3bcb5, SOFT, FAINT, SOFT, SOFT]);
+        assert_eq!(["+a", "+++ b", "-a", "--- b", "@@ -1 +1 @@", " a", ""].map(text), [ON_PLUS, SOFT, ON_MINUS, SOFT, FAINT, SOFT, SOFT]);
     }
 
     #[test]

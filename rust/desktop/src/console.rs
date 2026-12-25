@@ -312,50 +312,50 @@ impl RoomWindow {
         let empty = Log::default();
         let log = self.live.logs.get(&room.id).unwrap_or(&empty);
         let written = !self.fields.command.state.read(cx).value().trim().is_empty();
-        let faint = |text: &'static str| div().text_size(px(13.)).line_height(px(19.5)).text_color(c(MUTED)).child(text);
+        let faint = |text: &'static str| div().text_size(SMALL).line_height(px(19.)).text_color(c(MUTED)).child(text);
         let auto = self.settings.auto_run_test_after_build;
         let run = if log.running {
-            button("stop-terminal", "Stop the command", false).min_h(px(33.)).child(icon(glyph::SQUARE, 13.0, TEXT)).child("Stop").on_click(cx.listener(|this, _, window, cx| {
+            button("stop-terminal", "Stop the command", false).min_h(px(28.)).child(icon(glyph::SQUARE, 14.0, TEXT)).child("Stop").on_click(cx.listener(|this, _, window, cx| {
                 let id = this.room().id.clone();
                 this.work(window, cx, move |engine| Ok(engine.stop_terminal(&id)), |_, _, _, _| {});
             }))
         } else {
             let usable = !blocked && written;
-            button("run-terminal", "Run the command", false).min_h(px(33.)).child(icon(glyph::PLAY, 13.0, TEXT)).child("Run").when(!usable, |this| this.opacity(0.45)).when(usable, |this| this.on_click(cx.listener(|this, _, window, cx| this.run_terminal(window, cx))))
+            button("run-terminal", "Run the command", false).min_h(px(28.)).child(icon(glyph::PLAY, 14.0, TEXT)).child("Run").when(!usable, |this| this.opacity(0.45)).when(usable, |this| this.on_click(cx.listener(|this, _, window, cx| this.run_terminal(window, cx))))
         };
-        let toggle = named(div().id("auto-verify"), &"Verify applied Pipeline changes".into()).role(Role::Switch).aria_label("Verify applied Pipeline changes before final review").flex().items_center().justify_between().gap(px(14.)).mt(px(5.)).line_height(px(20.)).text_color(c(SOFT)).child(div().flex_1().min_w_0().child("Verify applied Pipeline changes before final review")).child(switch(auto, blocked));
+        let toggle = named(div().id("auto-verify"), &"Verify applied Pipeline changes".into()).role(Role::Switch).aria_label("Verify applied Pipeline changes before final review").flex().items_center().justify_between().gap(px(12.)).mt(px(4.)).line_height(px(19.)).text_color(c(SOFT)).child(div().flex_1().min_w_0().child("Verify applied Pipeline changes before final review")).child(switch(auto, blocked));
         let has_output = !log.text.trim().is_empty();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(9.))
+            .gap(px(8.))
             .child("Build or test command")
             .when(blocked, |this| this.child(faint("Open a project that agents can change to run commands.").text_color(c(ASKS))))
-            .child(div().flex().items_center().gap(px(7.)).child(div().flex_1().min_w_0().child(well(Input::new(&self.fields.command.state).aria_label("Build or test command").font_family(mono(cx))).h(px(33.)))).child(run))
+            .child(div().flex().items_center().gap(px(6.)).child(div().flex_1().min_w_0().child(well(Input::new(&self.fields.command.state).aria_label("Build or test command").font_family(mono(cx))).h(px(28.)))).child(run))
             .child(if blocked { toggle } else { toggle.tab_index(0).focus_visible(ring).cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.change_settings(window, cx, |settings| settings.auto_run_test_after_build ^= true))) })
             .child(faint(if self.settings.auto_escalate_terminal { "Repeated failures bring in the War Room. Change this in Settings." } else { "Repeated failures do not bring in the War Room. Change this in Settings." }))
             .child(
-                div().id("terminal-log").mt(px(5.)).flex_1().min_h(px(160.)).px(px(13.)).py(px(11.)).rounded(px(8.)).bg(c(WELL)).overflow_y_scroll().track_scroll(&self.fields.log).font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).line_height(px(20.)).text_color(c(SOFT))
+                div().id("terminal-log").mt(px(4.)).flex_1().min_h(px(160.)).px(px(12.)).py(px(8.)).rounded(R_PART).bg(c(WELL)).overflow_y_scroll().track_scroll(&self.fields.log).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).line_height(px(19.)).text_color(c(SOFT))
                     .child(if log.text.is_empty() { "Run a build or test command to see its output here.".into_any_element() } else { SelectableText::new("terminal-text", log.text.trim_start_matches('\n').to_owned()).into_any_element() }),
             )
             .child(
                 div().flex().items_center().justify_between().gap(px(8.))
-                    .child(small("clear-terminal", "Clear", false).border_color(gpui_kit::transparent_black()).text_color(c(MUTED)).child(icon(glyph::TRASH_2, 13.0, MUTED)).child("Clear").tooltip(tip("Clears the output shown for this room.")).on_click(cx.listener(|this, _, _, cx| {
+                    .child(small("clear-terminal", "Clear", false).border_color(gpui_kit::transparent_black()).text_color(c(MUTED)).child(icon(glyph::TRASH_2, 14.0, MUTED)).child("Clear").tooltip(tip("Clears the output shown for this room.")).on_click(cx.listener(|this, _, _, cx| {
                         let id = this.room().id.clone();
                         this.live.logs.entry(id).or_default().text.clear();
                         cx.notify();
                     })))
-                    .child(small("send-terminal", "Send output to room", false).child(icon(glyph::SEND, 13.0, TEXT)).child("Send output to room").tooltip(tip("Asks the agents to find the cause of the errors in the latest output and suggest a fix.")).when(!has_output, |this| this.opacity(0.45)).when(has_output, |this| this.on_click(cx.listener(|this, _, window, cx| this.send_log(window, cx))))),
+                    .child(small("send-terminal", "Send output to room", false).child(icon(glyph::SEND, 14.0, TEXT)).child("Send output to room").tooltip(tip("Asks the agents to find the cause of the errors in the latest output and suggest a fix.")).when(!has_output, |this| this.opacity(0.45)).when(has_output, |this| this.on_click(cx.listener(|this, _, window, cx| this.send_log(window, cx))))),
             )
     }
 
     // --- Memory
 
     pub fn memory_panel(&self, room: &Room, cx: &Context<Self>) -> Div {
-        let words = |text: String| div().text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(text);
+        let words = |text: String| div().text_size(BASE).line_height(px(19.)).text_color(c(MUTED)).child(text);
         let area = |field: &Field<TextareaMode>, label: &'static str| {
-            div().mt(px(4.)).px(px(1.)).py(px(8.)).border_1().border_color(c(EDGE)).rounded(px(7.)).bg(c(WELL)).child(Textarea::new(&field.state).appearance(false).bordered(false).aria_label(label).text_size(px(14.)).line_height(px(21.)).py_0())
+            div().mt(px(4.)).px(px(1.)).py(px(8.)).border_1().border_color(c(EDGE)).rounded(R_PART).bg(c(WELL)).child(Textarea::new(&field.state).appearance(false).bordered(false).aria_label(label).text_size(BASE).line_height(px(20.)).py_0())
         };
         let writable = room.workspace_path.is_some() && !room.read_only_workspace;
         let mut memory = room.memory.clone();
@@ -364,10 +364,10 @@ impl RoomWindow {
             let state = &self.fields.additions[at];
             let typed = !state.read(cx).value().trim().is_empty();
             div()
-                .child(heading(list.title).when(!list.hint.is_empty(), |this| this.child(div().text_size(px(13.)).text_color(c(FAINT)).child(list.hint))))
+                .child(heading(list.title).when(!list.hint.is_empty(), |this| this.child(div().text_size(SMALL).text_color(c(FAINT)).child(list.hint))))
                 .children(items.into_iter().enumerate().map(|(row, text)| {
                     let (gone, change) = (text.clone(), list.items);
-                    div().flex().items_start().gap(px(6.)).py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(20.3))
+                    div().flex().items_start().gap(px(6.)).py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(19.))
                         .child(div().flex_1().min_w_0().text_color(c(list.color)).when(list.struck, |this| this.line_through()).child(text.clone()))
                         .child(small_button(SharedString::from(format!("remove-{at}-{row}")), glyph::X, 13.0, "Remove").on_click(cx.listener(move |this, _, window, cx| {
                             let gone = gone.clone();
@@ -381,18 +381,18 @@ impl RoomWindow {
                         })))
                 }))
                 .child(
-                    div().flex().items_center().gap(px(4.)).mt(px(3.)).min_h(px(32.)).child(icon(glyph::PLUS, 15.0, FAINT))
-                        .child(div().flex_1().min_w_0().child(Input::new(state).appearance(false).bordered(false).aria_label(list.title).text_size(px(14.))))
+                    div().flex().items_center().gap(px(4.)).mt(px(2.)).min_h(px(28.)).child(icon(glyph::PLUS, 14.0, FAINT))
+                        .child(div().flex_1().min_w_0().child(Input::new(state).appearance(false).bordered(false).aria_label(list.title).text_size(BASE)))
                         .when(typed, |this| this.child(small(SharedString::from(format!("add-{at}")), format!("{} to {}", list.button, list.title), false).child(list.button).on_click(cx.listener(move |this, _, window, cx| this.add_to_memory(at, window, cx))))),
                 )
         }).collect();
         div()
             .flex()
             .flex_col()
-            .gap(px(22.))
+            .gap(px(20.))
             .child(
                 div().flex().items_center().justify_between().gap(px(12.)).child(words("Every agent here reads this.".into())).when(writable, |this| {
-                    this.child(small("export-memory", "Save .md", false).child(icon(glyph::SAVE, 13.0, TEXT)).child("Save .md").tooltip(tip("Saves this memory to .ai-agent-room/TASK_STATE.md inside your project folder.")).on_click(cx.listener(|this, _, window, cx| {
+                    this.child(small("export-memory", "Save .md", false).child(icon(glyph::SAVE, 14.0, TEXT)).child("Save .md").tooltip(tip("Saves this memory to .ai-agent-room/TASK_STATE.md inside your project folder.")).on_click(cx.listener(|this, _, window, cx| {
                         this.keep_fields(window, cx);
                         let id = this.room().id.clone();
                         this.work(window, cx, move |engine| engine.export_memory(&id), |this, path, window, cx| {
@@ -404,7 +404,7 @@ impl RoomWindow {
             )
             .child(div().child(heading("Current goal")).child(area(&self.fields.goal, "Current goal")))
             .when(!room.memory.rolling_brief.is_empty(), |this| {
-                this.child(div().child(heading("Conversation summary").child(link("clear-brief", "Clear").text_size(px(13.)).text_color(c(MUTED)).on_click(cx.listener(|this, _, window, cx| this.change_memory(this.room().id.clone(), |memory| memory.rolling_brief.clear(), window, cx))))).child(area(&self.fields.brief, "Conversation summary")))
+                this.child(div().child(heading("Conversation summary").child(link("clear-brief", "Clear").text_size(SMALL).text_color(c(MUTED)).on_click(cx.listener(|this, _, window, cx| this.change_memory(this.room().id.clone(), |memory| memory.rolling_brief.clear(), window, cx))))).child(area(&self.fields.brief, "Conversation summary")))
             })
             .children(lists)
             .child(
@@ -413,7 +413,7 @@ impl RoomWindow {
                     .when(room.memory.files_changed.is_empty(), |this| this.child(words("No files modified yet.".into())))
                     .children(room.memory.files_changed.iter().enumerate().map(|(at, file)| {
                         let path = file.to_string();
-                        crate::window::pressable(("changed-file", at), path.clone()).py(px(6.)).border_b_1().border_color(c(LINE)).font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).line_height(px(20.3)).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).child(path.clone()).on_click(cx.listener(move |this, _, window, cx| this.open_file(&path, None, window, cx)))
+                        crate::window::pressable(("changed-file", at), path.clone()).py(px(6.)).border_b_1().border_color(c(LINE)).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).line_height(px(19.)).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).child(path.clone()).on_click(cx.listener(move |this, _, window, cx| this.open_file(&path, None, window, cx)))
                     })),
             )
     }

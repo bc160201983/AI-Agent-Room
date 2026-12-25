@@ -301,28 +301,28 @@ impl RoomWindow {
                     .cursor_pointer()
                     .flex()
                     .items_start()
-                    .gap(px(11.))
-                    .px(px(10.))
-                    .py(px(9.))
-                    .rounded(px(8.))
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(8.))
+                    .rounded(R_PART)
                     .hover(|s| s.bg(c(EDGE)))
                     .child(div().pt(px(2.)).child(icon(glyph, 16.0, color)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_size(px(13.5)).line_height(px(19.)).when(!item.read, |this| this.font_weight(FontWeight::MEDIUM)).child(item.title.clone()))
-                            .when(!item.body.is_empty(), |this| this.child(div().text_size(px(13.)).line_height(px(18.5)).text_color(c(MUTED)).child(item.body.clone())))
-                            .child(div().text_size(px(12.5)).text_color(c(FAINT)).child(ago(*item.created_at, now))),
+                            .child(div().text_size(BASE).line_height(px(18.)).when(!item.read, |this| this.font_weight(FontWeight::MEDIUM)).child(item.title.clone()))
+                            .when(!item.body.is_empty(), |this| this.child(div().text_size(SMALL).line_height(px(17.)).text_color(c(MUTED)).child(item.body.clone())))
+                            .child(div().text_size(SMALL).text_color(c(FAINT)).child(ago(*item.created_at, now))),
                     )
-                    .when(!item.read, |this| this.child(div().mt(px(6.)).size(px(6.)).flex_none().rounded_full().bg(c(PAPER))))
+                    .when(!item.read, |this| this.child(div().mt(px(6.)).size(px(6.)).flex_none().rounded_full().bg(c(ACCENT))))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_alert(&one, window, cx)))
             }).collect();
             let empty = rows.is_empty();
             sheet(372.)
                 .child(
-                    div().flex().items_center().justify_between().px(px(10.)).pt(px(7.)).pb(px(6.)).child(div().font_weight(FontWeight::MEDIUM).child("Notifications")).when(!empty, |this| {
-                        this.child(crate::settings::link("clear-alerts", "Clear all").text_size(px(13.)).on_click(cx.listener(|this, _, _, cx| {
+                    div().flex().items_center().justify_between().px(px(8.)).pt(px(6.)).pb(px(6.)).child(div().font_weight(FontWeight::MEDIUM).child("Notifications")).when(!empty, |this| {
+                        this.child(crate::settings::link("clear-alerts", "Clear all").text_size(SMALL).on_click(cx.listener(|this, _, _, cx| {
                             this.alerts.items.clear();
                             this.keep_alerts(cx);
                         })))

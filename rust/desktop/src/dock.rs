@@ -35,7 +35,7 @@ impl RoomWindow {
         self.note_ask(ask.as_ref(), cx);
         let docked: Vec<&RoomMessage> = room.messages.iter().filter(|m| self.docked.contains(&m.id)).collect();
         let writer = if let [only] = docked[..] { only.provider_id.as_ref() } else { None };
-        let plans: Vec<Div> = current_plans(&docked).into_iter().map(|plan| self.plan("now", plan, docked.len() > 1 || Some(&plan.provider_id) != writer, true, cx).px(px(13.)).py(px(7.)).border_b_1().border_color(c(EDGE))).collect();
+        let plans: Vec<Div> = current_plans(&docked).into_iter().map(|plan| self.plan("now", plan, docked.len() > 1 || Some(&plan.provider_id) != writer, true, cx).px(px(12.)).py(px(6.)).border_b_1().border_color(c(EDGE))).collect();
         // One agent's request already shows under this line, so the line gives way to it.
         let only_asks = lines.len() == 1 && lines[0].text == AWAITING_APPROVAL && ask.is_some();
         let live = (!lines.is_empty() && !only_asks).then(|| self.live_line(room, lines, cx));
@@ -51,7 +51,7 @@ impl RoomWindow {
             .border_1()
             .border_b_0()
             .border_color(c(EDGE))
-            .rounded_t(px(12.))
+            .rounded_t(R_CARD)
             .bg(c(CARD))
             .children(plans)
             .children(live)
@@ -81,21 +81,21 @@ impl RoomWindow {
         let head = &lines[0];
         let others = lines.len() - 1;
         let run = self.live.runs.get(&room.id);
-        let time = |text: String| div().flex_none().text_size(px(13.)).child(text);
+        let time = |text: String| div().flex_none().text_size(SMALL).child(text);
         div()
             .child(
                 pressable("live-line", if open { "Hide what each agent is doing" } else { "Show what each agent is doing" })
                     .aria_expanded(open)
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .min_h(px(43.))
-                    .pl(px(9.))
-                    .pr(px(13.))
+                    .gap(px(8.))
+                    .min_h(px(36.))
+                    .pl(px(8.))
+                    .pr(px(12.))
                     .text_color(c(if head.text == AWAITING_APPROVAL { ASK } else { MUTED }))
-                    .hover(|s| s.bg(rgba(0xffffff05)))
+                    .hover(|s| s.bg(c(TINT)))
                     .on_click(self.flip(key, cx))
-                    .child(mark_tile(Some(&head.agent), 16.0).size(px(27.)).rounded(px(7.)))
+                    .child(mark_tile(Some(&head.agent), 24.0))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(short_label(&head.agent).to_owned()))
                     .child(div().flex_1().min_w_0().truncate().child(one_line(&head.text)))
                     .when(others > 0, |this| this.child(div().flex_none().mr(px(6.)).child(if others == 1 { "+1 agent".to_owned() } else { format!("+{others} agents") })))
@@ -110,7 +110,7 @@ impl RoomWindow {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .min_h(px(27.))
+                        .min_h(px(24.))
                         .tooltip(tip(line.text.clone()))
                         .child(mark(&line.agent, 13.0))
                         .child(div().flex_none().text_color(c(SOFT)).child(short_label(&line.agent).to_owned()))
@@ -120,9 +120,9 @@ impl RoomWindow {
                 // The run's status, unless an agent's line already says it.
                 let total = run.map(|run| {
                     let status = if lines.iter().any(|line| line.text == run.status) { String::new() } else { run.status.clone() };
-                    div().flex().items_center().gap(px(8.)).min_h(px(27.)).child(div().flex_1().min_w_0().truncate().child(status)).child(time(format!("Working for {}", since(run.start))))
+                    div().flex().items_center().gap(px(8.)).min_h(px(24.)).child(div().flex_1().min_w_0().truncate().child(status)).child(time(format!("Working for {}", since(run.start))))
                 });
-                this.child(div().flex().flex_col().px(px(14.)).pt(px(5.)).pb(px(9.)).border_t_1().border_color(c(EDGE)).text_size(px(13.5)).text_color(c(MUTED)).children(rows).children(total))
+                this.child(div().flex().flex_col().px(px(12.)).pt(px(4.)).pb(px(8.)).border_t_1().border_color(c(EDGE)).text_size(BASE).text_color(c(MUTED)).children(rows).children(total))
             })
     }
 
@@ -135,7 +135,7 @@ impl RoomWindow {
                 this.focus_prompt(window, cx);
             })
         };
-        let quiet = |id: &'static str, label: &'static str| button(id, label, false).min_h(px(31.)).border_color(transparent_black()).text_size(px(13.5)).child(label);
+        let quiet = |id: &'static str, label: &'static str| button(id, label, false).min_h(px(28.)).border_color(transparent_black()).text_size(BASE).child(label);
         // What later commands may do is set on the PC that runs them.
         let here = self.remote.is_none();
         let place = if room.workstream.is_some() { "Sets this workstream to Full access. Change it beside the message box." } else { "Turn it off below the message box." };
@@ -143,15 +143,15 @@ impl RoomWindow {
             .id("approval")
             .role(Role::Group)
             .aria_label("Command waiting for approval")
-            .p(px(9.))
-            .pb(px(10.))
+            .p(px(8.))
+            .pb(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .text_color(c(MUTED))
-                    .child(mark_tile(Some(&ask.provider_id), 16.0).size(px(27.)).rounded(px(7.)))
+                    .child(mark_tile(Some(&ask.provider_id), 24.0))
                     .child(div().font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(short_label(&ask.provider_id).to_owned()))
                     .child("wants to run a command"),
             )
@@ -160,26 +160,26 @@ impl RoomWindow {
                     .id(SharedString::from(format!("command-{}", ask.id)))
                     .mt(px(8.))
                     .px(px(12.))
-                    .py(px(9.))
+                    .py(px(8.))
                     .max_h(px(168.))
                     .overflow_y_scroll()
-                    .rounded(px(8.))
+                    .rounded(R_PART)
                     .bg(c(WELL))
                     .font_family(mono(cx))
                     .font_weight(CODE)
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .text_size(SMALL)
+                    .line_height(px(19.))
                     .text_color(c(ASKS))
                     .child(visible_command(&ask.command)),
             )
-            .children(command_size(&ask.command).map(|size| div().mt(px(6.)).mx(px(4.)).text_size(px(13.)).text_color(c(MUTED)).child(size)))
+            .children(command_size(&ask.command).map(|size| div().mt(px(6.)).mx(px(4.)).text_size(SMALL).text_color(c(MUTED)).child(size)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .mt(px(9.))
-                    .child(div().id("runs-in").flex_1().min_w_0().pl(px(4.)).truncate().text_size(px(13.)).text_color(c(MUTED)).tooltip(tip(ask.folder.clone())).child(format!("Runs in {}", ask.folder)))
+                    .mt(px(8.))
+                    .child(div().id("runs-in").flex_1().min_w_0().pl(px(4.)).truncate().text_size(SMALL).text_color(c(MUTED)).tooltip(tip(ask.folder.clone())).child(format!("Runs in {}", ask.folder)))
                     .child(quiet("decline", "Decline").map(|this| if ready { this.on_click(answer(false)) } else { this.opacity(0.45) }))
                     .children(here.then(|| {
                         let (id, command) = (ask.id.clone(), ask.command.trim().to_owned());
@@ -213,12 +213,12 @@ impl RoomWindow {
                     ))
                     .child(
                         plain("approve", "Run command")
-                            .min_h(px(31.))
-                            .border_color(c(ASK))
-                            .bg(c(ASK))
-                            .text_color(c(0x1f1503))
-                            .text_size(px(13.5))
-                            .hover(|s| s.bg(c(0xffcb70)))
+                            .min_h(px(28.))
+                            .border_color(c(ASK_FILL))
+                            .bg(c(ASK_FILL))
+                            .text_color(c(ON_ASK))
+                            .text_size(BASE)
+                            .hover(|s| s.border_color(c(ASK_FILL_HOVER)).bg(c(ASK_FILL_HOVER)))
                             .child("Run command")
                             .map(|this| if ready { this.on_click(answer(true)) } else { this.opacity(0.45) }),
                     ),
@@ -230,14 +230,14 @@ impl RoomWindow {
         div()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .min_h(px(44.))
-            .pl(px(9.))
-            .pr(px(7.))
-            .child(div().size(px(27.)).flex_none().flex().items_center().justify_center().border_1().border_color(c(EDGE)).rounded(px(7.)).bg(c(RAISED)).child(icon(glyph::PAUSE, 14.0, SOFT)))
+            .gap(px(8.))
+            .min_h(px(40.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .child(div().size(px(27.)).flex_none().flex().items_center().justify_center().border_1().border_color(c(EDGE)).rounded(R_PART).bg(c(RAISED)).child(icon(glyph::PAUSE, 14.0, SOFT)))
             .child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Stopped"))
             .child(div().flex_1().min_w_0().truncate().text_color(c(MUTED)).child(format!("{done} of {} done. Continue picks up where it left off.", crate::format::plural(room.tasks().len(), "task", "tasks"))))
-            .child(button("continue", "Continue", true).child(icon(glyph::PLAY, 14.0, INK)).child("Continue").on_click(cx.listener(|this, _, window, cx| {
+            .child(button("continue", "Continue", true).child(icon(glyph::PLAY, 14.0, ON_ACCENT)).child("Continue").on_click(cx.listener(|this, _, window, cx| {
                 this.carry_on(window, cx);
                 this.focus_prompt(window, cx);
             })))

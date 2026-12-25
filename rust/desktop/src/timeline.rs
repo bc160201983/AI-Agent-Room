@@ -66,26 +66,26 @@ fn began(room: &Room) -> Option<usize> {
 /// A line across the conversation with a few words in it.
 fn divider(content: impl IntoElement) -> Div {
     let line = || div().h(px(1.)).flex_1().bg(c(EDGE));
-    div().flex().items_center().gap(px(12.)).py(px(4.)).text_size(px(13.)).text_color(c(MUTED)).child(line()).child(content).child(line())
+    div().flex().items_center().gap(px(12.)).py(px(4.)).text_size(SMALL).text_color(c(MUTED)).child(line()).child(content).child(line())
 }
 
 fn note(glyph: Glyph, color: u32, text: impl IntoElement) -> Div {
-    div().flex().items_center().gap(px(9.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(icon(glyph, 14.0, color)).child(div().flex_1().min_w_0().child(text))
+    div().flex().items_center().gap(px(8.)).text_size(BASE).line_height(px(19.)).text_color(c(MUTED)).child(icon(glyph, 14.0, color)).child(div().flex_1().min_w_0().child(text))
 }
 
 fn said(text: SelectableText) -> Div {
-    div().min_w_0().max_w(px(560.)).px(px(16.)).py(px(10.)).rounded(px(15.)).bg(c(LINE)).text_size(px(15.)).line_height(px(22.5)).child(text)
+    div().min_w_0().max_w(px(560.)).px(px(12.)).py(px(8.)).rounded(R_SHEET).bg(c(HOVER)).text_size(READ).line_height(px(20.)).child(text)
 }
 
 /// A line in a card that says why something stopped or what waits.
 fn card_line(id: &'static str) -> Stateful<Div> {
-    div().id(id).flex().items_center().gap(px(11.)).px(px(13.)).py(px(8.)).border_1().border_color(c(EDGE)).rounded(px(10.)).bg(c(CARD)).text_size(px(13.5)).line_height(px(20.)).text_color(c(SOFT))
+    div().id(id).flex().items_center().gap(px(8.)).px(px(12.)).py(px(8.)).border_1().border_color(c(EDGE)).rounded(R_CARD).bg(c(CARD)).text_size(BASE).line_height(px(19.)).text_color(c(SOFT))
 }
 
 impl RoomWindow {
     pub fn render_timeline(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.follow_find(room, window, cx);
-        let (count, began) = (room.messages.len(), began(room));
+        let began = began(room);
         let in_room = !room.is_workstream();
         let draw = cx.processor(move |this: &mut Self, at: usize, _, cx| {
             let room = this.shown();
@@ -98,10 +98,10 @@ impl RoomWindow {
                 .flex()
                 .justify_center()
                 .px(px(GUTTER))
-                .pt(px(if at == 0 { 18. } else { 0. }))
-                .pb(px(if at + 1 == count { 26. } else { 28. }))
+                .pt(px(if at == 0 { 20. } else { 0. }))
+                .pb(px(24.))
                 .child(
-                    div().w_full().max_w(px(column)).min_w_0().flex().flex_col().gap(px(28.))
+                    div().w_full().max_w(px(column)).min_w_0().flex().flex_col().gap(px(24.))
                         .when(began == Some(at), |this| {
                             this.child(divider(div().flex().items_center().gap(px(8.)).child(icon(glyph::WORKFLOW, 14.0, MUTED)).child(if in_room { "The orchestrator was switched on. It reads the chat above as background" } else { "Became a workstream. The orchestrator reads the chat above as background" })))
                         })
@@ -114,7 +114,7 @@ impl RoomWindow {
             .flex_1()
             .min_h_0()
             // The find bar must not cover what it finds.
-            .when(self.find.is_some(), |this| this.pt(px(56.)))
+            .when(self.find.is_some(), |this| this.pt(px(48.)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| if this.selection.take().is_some() { cx.notify() }))
             .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| if event.button == MouseButton::Left { this.selection_made(event.position, window, cx) }))
             .child(
@@ -137,7 +137,7 @@ impl RoomWindow {
             return div()
                 .child(divider(pressable(SharedString::from(key.clone()), text.clone()).aria_expanded(open).flex().items_center().gap(px(8.)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(icon(glyph::MINIMIZE_2, 14.0, MUTED)).child(text)))
                 .when(open, |this| {
-                    this.child(div().mt(px(8.)).mx_auto().max_w(px(672.)).p(px(12.)).border_1().border_color(c(EDGE)).rounded(px(12.)).bg(c(CARD)).text_size(px(13.)).line_height(px(20.)).text_color(c(SOFT)).children(about.map(|text| div().mb(px(9.)).text_color(c(MUTED)).child(text))).child(SelectableText::new(SharedString::from(format!("text-{key}")), brief)))
+                    this.child(div().mt(px(8.)).mx_auto().max_w(px(672.)).p(px(12.)).border_1().border_color(c(EDGE)).rounded(R_CARD).bg(c(CARD)).text_size(SMALL).line_height(px(19.)).text_color(c(SOFT)).children(about.map(|text| div().mb(px(8.)).text_color(c(MUTED)).child(text))).child(SelectableText::new(SharedString::from(format!("text-{key}")), brief)))
                 })
                 .into_any_element();
         }
@@ -149,10 +149,10 @@ impl RoomWindow {
                     .flex_col()
                     .items_end()
                     .child(said(self.marked_text(format!("said-{}", message.id), message.content.clone())))
-                    .when(!files.is_empty(), |this| this.child(div().flex().items_center().gap(px(6.)).max_w(relative(0.85)).mt(px(6.)).text_size(px(12.5)).text_color(c(MUTED)).child(icon(glyph::PAPERCLIP, 13.0, MUTED)).child(div().min_w_0().truncate().child(files))))
+                    .when(!files.is_empty(), |this| this.child(div().flex().items_center().gap(px(6.)).max_w(relative(0.85)).mt(px(6.)).text_size(SMALL).text_color(c(MUTED)).child(icon(glyph::PAPERCLIP, 14.0, MUTED)).child(div().min_w_0().truncate().child(files))))
                     .into_any_element()
             }
-            MessageRole::System => note(glyph::CIRCLE_ALERT, 0xf3a198, self.marked_text(format!("system-{}", message.id), message.content.clone())).text_color(c(0xf3a198)).into_any_element(),
+            MessageRole::System => note(glyph::CIRCLE_ALERT, PROBLEM, self.marked_text(format!("system-{}", message.id), message.content.clone())).text_color(c(PROBLEM)).into_any_element(),
             _ => self.reply(room, message, cx).into_any_element(),
         }
     }
@@ -170,7 +170,7 @@ impl RoomWindow {
         let live = self.working.contains(&message.id);
         // What the agent is writing right now. It becomes part of the reply when the agent has finished that part.
         let writing = self.live.runs.get(&room.id).filter(|_| live).and_then(|run| run.texts.get(&message.id)).filter(|text| !text.is_empty() && **text != message.content).cloned();
-        let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(10.));
+        let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(8.));
         if !group {
             body = body.child(self.reply_heading(message, &name, cx));
         }
@@ -193,30 +193,30 @@ impl RoomWindow {
             body = body.children(self.render_work(room, message, &changes, false, cx));
             for sent in message.notes.iter().flatten() {
                 body = body.child(
-                    div().flex().flex_col().items_end().child(said(SelectableText::new(SharedString::from(format!("note-{}", sent.id)), sent.text.clone()))).child(div().mt(px(6.)).text_size(px(12.5)).text_color(c(MUTED)).child(format!("Sent while {name} worked"))),
+                    div().flex().flex_col().items_end().child(said(SelectableText::new(SharedString::from(format!("note-{}", sent.id)), sent.text.clone()))).child(div().mt(px(6.)).text_size(SMALL).text_color(c(MUTED)).child(format!("Sent while {name} worked"))),
                 );
             }
             if !message.content.is_empty() {
                 let text = self.answer_text(&message.id, &message.content);
-                body = body.child(self.marked_answer(format!("answer-{}", message.id), text, 15.0, cx));
+                body = body.child(self.marked_answer(format!("answer-{}", message.id), text, 14.0, cx));
             }
             if let Some(writing) = &writing {
                 let text = self.answer_text(&format!("live-{}", message.id), writing);
-                body = body.child(answer(SharedString::from(format!("live-{}", message.id)), text, 15.0, cx));
+                body = body.child(answer(SharedString::from(format!("live-{}", message.id)), text, 14.0, cx));
             } else if message.content.is_empty() && changes.is_empty() && (live || !finished) {
                 body = body.child(div().text_color(c(MUTED)).child(if live { "Waiting for response…" } else { "Stopped before a response arrived." }));
             }
         }
         if let Some(reason) = stop_reason(message).filter(|_| !live) {
             let last = room.messages.last().is_some_and(|m| m.id == message.id);
-            let more = (last && !busy).then(|| button("go-on", "Continue", true).min_h(px(30.)).child(icon(glyph::PLAY, 13.0, INK)).child("Continue").on_click(cx.listener(|this, _, window, cx| this.carry_on(window, cx))));
+            let more = (last && !busy).then(|| button("go-on", "Continue", true).min_h(px(28.)).child(icon(glyph::PLAY, 14.0, ON_ACCENT)).child("Continue").on_click(cx.listener(|this, _, window, cx| this.carry_on(window, cx))));
             body = body.child(card_line("step-limit").child(icon(glyph::CIRCLE_STOP, 16.0, ASK)).child(div().flex_1().min_w_0().child(reason)).children(more));
         }
         if !group && waiting.len() > 1 && self.remote.is_none() {
             let reviewer = if flagged > 0 { format!(" The reviewer asked for changes to {flagged}.") } else { String::new() };
             let ids: Vec<String> = waiting.iter().map(|p| p.id.clone()).collect();
             let label = format!("Apply all {}", ids.len());
-            let all = button(SharedString::from(format!("apply-all-{}", message.id)), label.clone(), true).min_h(px(30.)).child(icon(glyph::CHECK, 13.0, INK)).child(label);
+            let all = button(SharedString::from(format!("apply-all-{}", message.id)), label.clone(), true).min_h(px(28.)).child(icon(glyph::CHECK, 14.0, ON_ACCENT)).child(label);
             let all = if room.read_only_workspace { all.opacity(0.45).tooltip(tip("The project is read only.")) } else { all.on_click(cx.listener(move |this, _, window, cx| this.with_changes(ids.clone(), "Change applied", agent_room_engine::Engine::apply_change, window, cx))) };
             body = body.child(card_line("waiting").child(div().flex_1().min_w_0().child(format!("{} changes are waiting for you.{reviewer}", waiting.len()))).child(all));
         }
@@ -236,14 +236,14 @@ impl RoomWindow {
             body = body.child(self.turn_actions(message, busy, cx));
         }
         // An agent's mark sits in the margin, so every reply shares one text edge.
-        div().flex().gap(px(14.)).when(!group, |this| this.child(mark_tile(message.provider_id.as_ref(), 18.0))).child(body)
+        div().flex().gap(px(12.)).when(!group, |this| this.child(mark_tile(message.provider_id.as_ref(), 26.0))).child(body)
     }
 
     /// What can be done with an answer: ask another agent about it, let another one go on, or call everyone.
     fn turn_actions(&self, message: &RoomMessage, busy: bool, cx: &Context<Self>) -> Div {
         let others: Vec<ProviderId> = self.connected().into_iter().map(|a| a.id.clone()).filter(|id| Some(id) != message.provider_id.as_ref()).collect();
         let look = |id: &str, glyph: Glyph, label: &'static str, about: &'static str| {
-            pressable(SharedString::from(format!("{id}-{}", message.id)), label).flex().items_center().gap(px(7.)).min_h(px(28.)).px(px(9.)).rounded(px(7.)).text_size(px(13.)).text_color(c(MUTED)).tooltip(tip(about)).child(icon(glyph, 14.0, MUTED)).child(label).when(busy, |this| this.opacity(0.45).cursor_default()).when(!busy, |this| this.hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))))
+            pressable(SharedString::from(format!("{id}-{}", message.id)), label).flex().items_center().gap(px(6.)).min_h(px(24.)).px(px(8.)).rounded(R_PART).text_size(SMALL).text_color(c(MUTED)).tooltip(tip(about)).child(icon(glyph, 14.0, MUTED)).child(label).when(busy, |this| this.opacity(0.45).cursor_default()).when(!busy, |this| this.hover(|s| s.bg(c(HOVER)).text_color(c(TEXT))))
         };
         let choose = |which: Menu, trigger: Stateful<Div>, verb: &'static str, act: fn(&mut Self, String, ProviderId, &mut Window, &mut Context<Self>)| {
             if busy {
@@ -278,7 +278,7 @@ impl RoomWindow {
             .flex_wrap()
             .items_center()
             .gap(px(2.))
-            .ml(px(-9.))
+            .ml(px(-8.))
             .child(opinion)
             .child(hand_off)
             .when(!others.is_empty(), |this| this.child(if busy { rescue } else { rescue.on_click(cx.listener(move |this, _, window, cx| this.call_everyone(Some(id.clone()), window, cx))) }))
@@ -292,16 +292,16 @@ impl RoomWindow {
             (None, role) => role.as_ref().map(|role| crate::format::capitalized(&role.to_string())).unwrap_or_default(),
         };
         let model = message.model.as_deref().filter(|m| !m.is_empty() && !m.starts_with("default"));
-        let quiet = || div().min_w_0().truncate().text_size(px(13.5)).text_color(c(MUTED));
+        let quiet = || div().min_w_0().truncate().text_size(BASE).text_color(c(MUTED));
         div()
             .id(SharedString::from(format!("heading-{}", message.id)))
             .group("heading")
             .flex()
             .items_center()
-            .gap(px(9.))
-            .min_h(px(32.))
-            .mb(px(-7.))
-            .child(div().flex_none().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(name.to_owned()))
+            .gap(px(8.))
+            .min_h(px(28.))
+            .mb(px(-6.))
+            .child(div().flex_none().text_size(READ).font_weight(FontWeight::MEDIUM).child(name.to_owned()))
             .when(!by.is_empty(), |this| this.child(quiet().child(by)))
             .when_some(model, |this, model| this.child(quiet().child(model.to_owned())))
             .child(div().flex_1())
@@ -313,7 +313,7 @@ impl RoomWindow {
                 let id = message.id.clone();
                 this.child(crate::window::small_button(SharedString::from(format!("fork-{id}")), glyph::GIT_FORK, 14.0, "Fork from here").opacity(0.0).group_hover("heading", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(move |this, _, window, cx| this.fork(Some(id.clone()), window, cx))))
             })
-            .when(!short.is_empty(), |this| this.child(div().id(SharedString::from(format!("facts-{}", message.id))).flex_none().text_size(px(13.5)).text_color(c(MUTED)).tooltip(tip(full)).child(short)))
+            .when(!short.is_empty(), |this| this.child(div().id(SharedString::from(format!("facts-{}", message.id))).flex_none().text_size(BASE).text_color(c(MUTED)).tooltip(tip(full)).child(short)))
     }
 
     fn consultation(&mut self, consultation: &ConsultationEvent, cx: &Context<Self>) -> Div {
@@ -326,9 +326,9 @@ impl RoomWindow {
         div()
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(12.))
+            .rounded(R_CARD)
             .overflow_hidden()
-            .text_size(px(13.))
+            .text_size(SMALL)
             .child(
                 pressable(SharedString::from(key.clone()), title.clone())
                     .aria_expanded(open)
@@ -344,7 +344,7 @@ impl RoomWindow {
                     .child(icon(glyph::MESSAGE_SQUARE, 14.0, MUTED))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(title))
                     .child(div().flex_1().min_w_0().truncate().child(consultation.reason.clone()))
-                    .child(div().flex_none().text_size(px(12.)).text_color(c(FAINT)).child(format!("{} tokens", grouped(*consultation.tokens.input + *consultation.tokens.output)))),
+                    .child(div().flex_none().text_size(SMALL).text_color(c(FAINT)).child(format!("{} tokens", grouped(*consultation.tokens.input + *consultation.tokens.output)))),
             )
             .when(open, |this| {
                 this.child(
@@ -352,14 +352,14 @@ impl RoomWindow {
                         .flex()
                         .flex_col()
                         .gap(px(12.))
-                        .px(px(14.))
-                        .pt(px(10.))
+                        .px(px(12.))
+                        .pt(px(8.))
                         .pb(px(12.))
                         .border_t_1()
                         .border_color(c(EDGE))
-                        .child(div().line_height(px(20.)).text_color(c(MUTED)).child(format!("Question: {question}")))
+                        .child(div().line_height(px(19.)).text_color(c(MUTED)).child(format!("Question: {question}")))
                         .child(div().flex().items_center().gap(px(8.)).font_weight(FontWeight::MEDIUM).child(mark(&consultation.to_provider, 15.0)).child(format!("{to} replied")))
-                        .child(answer(SharedString::from(format!("text-{key}")), text, 14.0, cx)),
+                        .child(answer(SharedString::from(format!("text-{key}")), text, 13.0, cx)),
                 )
             })
     }

@@ -137,7 +137,7 @@ impl RoomWindow {
     pub fn render_create(&self, create: &Create, window: &Window, cx: &Context<Self>) -> AnyElement {
         let title = if create.into.is_some() { "Send this folder to GitHub" } else { "Create a repository on GitHub" };
         let making = self.sending(JOB);
-        let told = |problem: String| div().text_size(px(13.5)).line_height(px(20.)).text_color(c(ASKS)).child(problem);
+        let told = |problem: String| div().text_size(BASE).line_height(px(19.)).text_color(c(ASKS)).child(problem);
         let Some(first) = &create.first else {
             return dialog(500., title, cx)
                 .child(match create.problem.clone() {
@@ -154,9 +154,9 @@ impl RoomWindow {
                 pressable(label, label)
                     .role(Role::RadioButton)
                     .flex()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .py(px(4.))
-                    .child(div().pt(px(3.)).child(tick(create.public == public, true)))
+                    .child(div().pt(px(2.)).child(tick(create.public == public, true)))
                     .child(div().flex_1().min_w_0().text_color(c(SOFT)).child(label).child(aside(about)))
                     .when(!making, |this| this.on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(Dialog::Create(create)) = &mut this.dialog {
@@ -180,26 +180,26 @@ impl RoomWindow {
         };
         let more = first.left_out.len().saturating_sub(NAMED);
         let goes = field("What goes there")
-            .children(first.folder.clone().map(|folder| div().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).text_color(c(MUTED)).mb(px(4.)).child(folder)))
+            .children(first.folder.clone().map(|folder| div().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(MUTED)).mb(px(4.)).child(folder)))
             .child(div().text_color(c(SOFT)).child(what_goes(first)))
             .when(first.part, |this| this.child(aside("This room’s folder is only a part of the project. All of the project goes.").mt(px(4.))))
             .when(first.waiting > 0, |this| this.child(aside(format!("{} committed yet, so {} on this PC for now.", plural(first.waiting as u64, "changed file isn’t", "changed files aren’t"), if first.waiting == 1 { "it stays" } else { "they stay" })).mt(px(4.))))
             .when(!first.left_out.is_empty(), |this| {
-                this.child(aside("These stay on this PC. The app adds them to .gitignore.").mt(px(10.)).mb(px(5.)))
+                this.child(aside("These stay on this PC. The app adds them to .gitignore.").mt(px(8.)).mb(px(4.)))
                     .child(card().children(first.left_out.iter().take(NAMED).enumerate().map(|(at, one)| {
                         div()
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .min_h(px(32.))
+                            .min_h(px(28.))
                             .px(px(12.))
                             .when(at > 0, |this| this.border_t_1().border_color(c(LINE)))
-                            .child(div().flex_1().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).text_color(c(SOFT)).child(one.name.clone()))
-                            .child(div().flex_none().text_size(px(12.5)).text_color(c(MUTED)).child(why_not(one.why)))
+                            .child(div().flex_1().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(SOFT)).child(one.name.clone()))
+                            .child(div().flex_none().text_size(SMALL).text_color(c(MUTED)).child(why_not(one.why)))
                     })))
-                    .when(more > 0, |this| this.child(aside(format!("And {}.", plural(more as u64, "more", "more"))).mt(px(5.))))
+                    .when(more > 0, |this| this.child(aside(format!("And {}.", plural(more as u64, "more", "more"))).mt(px(4.))))
             })
-            .when(create.public && first.folder.is_some(), |this| this.child(aside("The app knows files with passwords by their names. It doesn’t look for passwords inside other files.").mt(px(10.))));
+            .when(create.public && first.folder.is_some(), |this| this.child(aside("The app knows files with passwords by their names. It doesn’t look for passwords inside other files.").mt(px(8.))));
         let label = match (create.into.is_some(), making) {
             (true, false) => "Send",
             (true, true) => "Sending…",
@@ -217,20 +217,20 @@ impl RoomWindow {
                         .overflow_y_scrollbar()
                         .child(
                             match &create.into {
-                                Some(repo) => div().flex().flex_col().gap(px(18.)).child(aside(format!("{repo} is still empty. This sends the project there, for everyone who can see it."))),
-                                None => form(div().flex().flex_col().gap(px(18.))),
+                                Some(repo) => div().flex().flex_col().gap(px(16.)).child(aside(format!("{repo} is still empty. This sends the project there, for everyone who can see it."))),
+                                None => form(div().flex().flex_col().gap(px(16.))),
                             }
                             .child(goes),
                         ),
                 ),
             )
-            .children(create.problem.clone().map(|problem| told(problem).mt(px(14.))))
+            .children(create.problem.clone().map(|problem| told(problem).mt(px(12.))))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .mt(px(18.))
+                    .mt(px(16.))
                     .child(button("no-repository", "Cancel", false).child(if making { "Close" } else { "Cancel" }).on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))))
                     .child(button("make-repository", label, true).child(label).when(!ready, |this| this.opacity(0.5)).when(ready, |this| this.on_click(cx.listener(|this, _, window, cx| this.make_repository(window, cx))))),
             )

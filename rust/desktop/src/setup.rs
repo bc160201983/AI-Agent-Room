@@ -2,11 +2,11 @@
 
 use crate::composer::{autonomy_glyph, autonomy_rows, autonomy_title, has_agy};
 use crate::glyphs as glyph;
-use crate::icons::{Glyph, icon, mark, spinner};
+use crate::icons::{Glyph, icon, mark, spinner, tile};
 use crate::inspector::Panel;
 use crate::live::Back;
 use crate::composer::Draft;
-use crate::menu::{Item, Menu, button, sheet, small, switch, tick, title};
+use crate::menu::{Item, Menu, button, sheet, small, switch, tab, tick, title};
 use crate::rules::{Page, RuleFields};
 use crate::theme::*;
 use crate::window::{RoomWindow, backdrop, icon_button, pressable, tip};
@@ -136,6 +136,16 @@ impl Setup {
     }
 }
 
+fn template_hue(id: &WorkstreamTemplate) -> Hue {
+    match id {
+        WorkstreamTemplate::Quality => GREEN,
+        WorkstreamTemplate::Project => VIOLET,
+        WorkstreamTemplate::Research => ORANGE,
+        WorkstreamTemplate::Custom => GREY,
+        _ => BLUE,
+    }
+}
+
 fn template_glyph(id: &WorkstreamTemplate) -> Glyph {
     match id {
         WorkstreamTemplate::Quality => glyph::SHIELD_CHECK,
@@ -147,20 +157,20 @@ fn template_glyph(id: &WorkstreamTemplate) -> Glyph {
 }
 
 pub fn hint(text: impl Into<SharedString>) -> Div {
-    div().mt(px(7.)).text_size(px(13.)).line_height(px(19.)).text_color(c(MUTED)).child(text.into())
+    div().mt(px(6.)).text_size(SMALL).line_height(px(18.)).text_color(c(MUTED)).child(text.into())
 }
 
 pub fn field(label: &'static str) -> Div {
-    div().min_w_0().text_size(px(14.)).child(div().mb(px(7.)).child(label))
+    div().min_w_0().text_size(BASE).child(div().mb(px(6.)).child(label))
 }
 
 /// A box that looks like a text field and opens something.
 pub fn select(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div().id(id).role(Role::Button).aria_label(label.into()).tab_index(0).focus_visible(ring).w_full().flex().items_center().gap(px(10.)).h(px(36.)).px(px(11.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).text_size(px(14.)).cursor_pointer().hover(|s| s.border_color(c(0x4d4d55)))
+    div().id(id).role(Role::Button).aria_label(label.into()).tab_index(0).focus_visible(ring).w_full().flex().items_center().gap(px(8.)).h(px(32.)).px(px(8.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_PART).bg(c(WELL)).text_size(BASE).cursor_pointer().hover(|s| s.border_color(c(FOCUS)))
 }
 
 pub fn well(input: Input) -> Div {
-    div().h(px(36.)).flex().items_center().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(input.appearance(false).bordered(false).text_size(px(14.)))
+    div().h(px(32.)).flex().items_center().border_1().border_color(c(EDGE_STRONG)).rounded(R_PART).bg(c(WELL)).child(input.appearance(false).bordered(false).text_size(BASE))
 }
 
 /// Asks at the foot of a form whether to close it without what was written in it.
@@ -170,12 +180,12 @@ pub fn leave_row(words: &'static str, stay: fn(&mut RoomWindow, &mut Window, &mu
         .flex_none()
         .items_center()
         .gap(px(8.))
-        .min_h(px(48.))
-        .pl(px(26.))
-        .pr(px(19.))
+        .min_h(px(44.))
+        .pl(px(24.))
+        .pr(px(16.))
         .border_t_1()
         .border_color(c(LINE))
-        .text_size(px(13.5))
+        .text_size(BASE)
         .text_color(c(ASKS))
         .child(div().flex_1().min_w_0().child(words))
         .child(small("keep-editing", "Keep editing", false).child("Keep editing").on_click(cx.listener(move |this, _, window, cx| stay(this, window, cx))))
@@ -437,14 +447,14 @@ impl RoomWindow {
         let body = if choosing { self.templates(setup, from, cx).into_any_element() } else {
             let tabs = [(Page::Team, "Team"), (Page::Rules, "Rules"), (Page::Checks, "Benchmark and commands")].map(|(page, name)| {
                 let on = setup.page == page;
-                pressable(name, name).h(px(36.)).flex().items_center().border_b_1().border_color(if on { c(TEXT) } else { transparent_black() }).text_size(px(14.)).text_color(c(if on { TEXT } else { MUTED })).hover(|s| s.text_color(c(TEXT))).on_click(cx.listener(move |this, _, _, cx| this.pick(cx, |setup| setup.page = page))).child(name)
+                tab(name, name, on).on_click(cx.listener(move |this, _, _, cx| this.pick(cx, |setup| setup.page = page))).child(name)
             });
             let page = match setup.page {
                 Page::Team => self.details(setup, changing, cx),
                 Page::Rules => self.rules_page(setup, cx),
                 Page::Checks => self.checks_page(setup, cx),
             };
-            div().child(div().flex().gap(px(20.)).mx(px(26.)).mb(px(14.)).border_b_1().border_color(c(LINE)).children(tabs)).child(page).into_any_element()
+            div().child(div().flex().gap(px(20.)).mx(px(24.)).mb(px(12.)).border_b_1().border_color(c(LINE)).children(tabs)).child(page).into_any_element()
         };
         let busy = changing && self.live.busy(&self.room().id);
         let foot = div()
@@ -452,24 +462,24 @@ impl RoomWindow {
             .flex_none()
             .items_center()
             .gap(px(8.))
-            .min_h(px(62.))
-            .pl(px(26.))
-            .pr(px(19.))
+            .min_h(px(52.))
+            .pl(px(24.))
+            .pr(px(16.))
             .border_t_1()
             .border_color(c(LINE))
             .when(!choosing && !changing, |this| {
-                this.child(button("setup-back", "Back", false).ml(px(-14.)).min_h(px(35.)).border_color(transparent_black()).text_size(px(14.)).text_color(c(SOFT)).child(icon(glyph::ARROW_LEFT, 15.0, SOFT)).child("Back").on_click(cx.listener(|this, _, _, cx| this.pick(cx, |setup| setup.choosing = true))))
+                this.child(button("setup-back", "Back", false).ml(px(-12.)).min_h(px(32.)).border_color(transparent_black()).text_size(BASE).text_color(c(SOFT)).child(icon(glyph::ARROW_LEFT, 14.0, SOFT)).child("Back").on_click(cx.listener(|this, _, _, cx| this.pick(cx, |setup| setup.choosing = true))))
             })
-            .when(busy, |this| this.child(div().flex_1().min_w_0().text_size(px(13.5)).text_color(c(MUTED)).child("Changes apply from the next step. A task already underway finishes with its agent.")))
+            .when(busy, |this| this.child(div().flex_1().min_w_0().text_size(BASE).text_color(c(MUTED)).child("Changes apply from the next step. A task already underway finishes with its agent.")))
             .when(!busy, |this| this.child(div().flex_1()))
-            .when(changing, |this| this.child(button("setup-cancel", "Cancel", false).min_h(px(35.)).px(px(15.)).text_size(px(14.)).child("Cancel").on_click(cx.listener(|this, _, window, cx| this.close_setup(window, cx)))))
+            .when(changing, |this| this.child(button("setup-cancel", "Cancel", false).min_h(px(32.)).px(px(12.)).text_size(BASE).child("Cancel").on_click(cx.listener(|this, _, window, cx| this.close_setup(window, cx)))))
             .child(
                 button("setup-go", action, true)
-                    .min_h(px(35.))
-                    .px(px(15.))
-                    .text_size(px(14.))
+                    .min_h(px(32.))
+                    .px(px(12.))
+                    .text_size(BASE)
                     .when(setup.saving, |this| this.child(spinner(15.0, self.beat)))
-                    .when(!setup.saving && !choosing && !changing, |this| this.child(icon(glyph::PLAY, 14.0, INK)))
+                    .when(!setup.saving && !choosing && !changing, |this| this.child(icon(glyph::PLAY, 14.0, ON_ACCENT)))
                     .child(action)
                     .on_click(cx.listener(move |this, _, window, cx| if choosing { this.next_step(window, cx) } else { this.save_setup(window, cx) })),
             );
@@ -484,14 +494,14 @@ impl RoomWindow {
             .max_h(view.height * 0.92)
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(14.))
+            .rounded(R_SHEET)
             .bg(c(CARD))
-            .shadow_lg()
+            .shadow(float())
             .child(
-                div().flex().flex_none().items_center().justify_between().pt(px(17.)).pr(px(17.)).pb(px(11.)).pl(px(26.)).child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(heading)).child(icon_button("close-setup", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.leave_setup(window, cx)))),
+                div().flex().flex_none().items_center().justify_between().pt(px(16.)).pr(px(16.)).pb(px(8.)).pl(px(24.)).child(div().text_size(TITLE).font_weight(FontWeight::MEDIUM).child(heading)).child(icon_button("close-setup", glyph::X, "Close").on_click(cx.listener(|this, _, window, cx| this.leave_setup(window, cx)))),
             )
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().id(SharedString::from(format!("setup-body-{choosing}-{:?}", setup.page))).child(body))
-            .children(setup.error.clone().map(|error| div().flex_none().px(px(26.)).pb(px(14.)).text_size(px(13.5)).text_color(c(0xf3a198)).child(error)))
+            .children(setup.error.clone().map(|error| div().flex_none().px(px(24.)).pb(px(12.)).text_size(BASE).text_color(c(PROBLEM)).child(error)))
             .when(setup.leaving, |this| {
                 let words = if changing { "Your changes are not saved." } else { "What you wrote here is not saved. Close anyway?" };
                 this.child(leave_row(words, |this, _, cx| this.pick(cx, |_| {}), Self::close_setup, cx))
@@ -503,26 +513,26 @@ impl RoomWindow {
     fn templates(&self, setup: &Setup, from: bool, cx: &Context<Self>) -> Div {
         let more = if from { " This room’s conversation stays, and the orchestrator reads it as background." } else { "" };
         div()
-            .child(div().px(px(26.)).text_size(px(14.)).line_height(px(21.5)).text_color(c(MUTED)).child(format!("Give a goal to an orchestrator. It plans the tasks, hands them to the agents you allow and checks each result.{more}")))
-            .child(div().flex().flex_col().mt(px(12.)).px(px(14.)).pt(px(2.)).pb(px(12.)).children(TEMPLATES.iter().map(|t| {
+            .child(div().px(px(24.)).text_size(BASE).line_height(px(20.)).text_color(c(MUTED)).child(format!("Give a goal to an orchestrator. It plans the tasks, hands them to the agents you allow and checks each result.{more}")))
+            .child(div().flex().flex_col().mt(px(12.)).px(px(12.)).pt(px(2.)).pb(px(12.)).children(TEMPLATES.iter().map(|t| {
                 let on = t.id == setup.template;
                 pressable(t.title, t.title)
                     .role(Role::RadioButton)
                     .flex()
-                    .gap(px(14.))
+                    .gap(px(12.))
                     .px(px(12.))
-                    .py(px(11.))
-                    .rounded(px(9.))
+                    .py(px(8.))
+                    .rounded(R_PART)
                     .when(on, |this| this.bg(c(HOVER)))
-                    .when(!on, |this| this.hover(|s| s.bg(rgba(0xffffff06))))
+                    .when(!on, |this| this.hover(|s| s.bg(c(TINT))))
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.pick(cx, |setup| setup.template = t.id.clone());
                         if event.click_count() > 1 {
                             this.next_step(window, cx);
                         }
                     }))
-                    .child(icon(template_glyph(&t.id), 18.0, if on { TEXT } else { MUTED }).mt(px(2.)))
-                    .child(div().flex_1().min_w_0().child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(t.title)).child(div().mt(px(1.)).text_size(px(13.5)).line_height(px(19.5)).text_color(c(MUTED)).child(t.desc)))
+                    .child(tile(template_glyph(&t.id), template_hue(&t.id), 28.0).rounded(R_PART).mt(px(4.)))
+                    .child(div().flex_1().min_w_0().child(div().text_size(BASE).font_weight(FontWeight::MEDIUM).child(t.title)).child(div().mt(px(1.)).text_size(BASE).line_height(px(19.)).text_color(c(MUTED)).child(t.desc)))
             })))
     }
 
@@ -530,8 +540,8 @@ impl RoomWindow {
         let (committed, locked) = (setup.committed(), setup.read_only);
         // Side by side, or under each other in a small window.
         let small = self.fits.window < 760.0;
-        let column = || div().map(|this| if small { this.w_full().flex_none() } else { this.flex_1().min_w_0() }).flex().flex_col().gap(px(19.));
-        let goal = field("Goal").child(div().border_1().border_color(c(EDGE_STRONG)).rounded(px(8.)).bg(c(WELL)).child(Textarea::new(&setup.goal).appearance(false).bordered(false).aria_label("Goal").text_size(px(14.)).line_height(px(21.))));
+        let column = || div().map(|this| if small { this.w_full().flex_none() } else { this.flex_1().min_w_0() }).flex().flex_col().gap(px(16.));
+        let goal = field("Goal").child(div().border_1().border_color(c(EDGE_STRONG)).rounded(R_PART).bg(c(WELL)).child(Textarea::new(&setup.goal).appearance(false).bordered(false).aria_label("Goal").text_size(BASE).line_height(px(20.))));
         let folder = field("Where it runs")
             .child(
                 select("setup-folder", setup.folder.as_ref().map_or_else(|| "Choose the folder".to_owned(), |folder| format!("Folder, {folder}")))
@@ -550,8 +560,8 @@ impl RoomWindow {
                     .role(Role::Switch)
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .min_h(px(36.))
+                    .gap(px(8.))
+                    .min_h(px(32.))
                     .mt(px(6.))
                     .px(px(2.))
                     .child(icon(if locked { glyph::LOCK_KEYHOLE } else { glyph::LOCK_KEYHOLE_OPEN }, 16.0, if locked { ASK } else { MUTED }))
@@ -573,7 +583,7 @@ impl RoomWindow {
             )
         }));
         let level = setup.autonomy.clone();
-        let trigger = select("setup-autonomy", format!("Autonomy, {}", autonomy_title(&level))).child(icon(autonomy_glyph(&level), 16.0, MUTED)).child(div().flex_1().child(autonomy_title(&level))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select("setup-autonomy", format!("Autonomy, {}", autonomy_title(&level))).child(icon(autonomy_glyph(&level), 16.0, MUTED)).child(div().flex_1().child(autonomy_title(&level))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
         let about = AUTONOMY_LEVELS.iter().find(|l| l.id == level).map_or("", |l| l.desc);
         let autonomy = field("Autonomy").child(self.menu(Menu::Setup("autonomy"), Anchor::TopLeft, trigger, move |_, _, cx| autonomy_rows(&level, |this, level, _, cx| this.pick(cx, |setup| setup.autonomy = level), cx), cx).trigger_style(StyleRefinement::default().w_full())).child(hint(if locked { format!("No commands run while the project is read only. {LATER}") } else { about.into() }));
         let same = setup.same;
@@ -587,7 +597,7 @@ impl RoomWindow {
         let right = column()
             .child(self.model_field("Orchestrator", "Plans the work and checks the results.", &setup.orchestrator, |setup| &mut setup.orchestrator, cx))
             .child(
-                pressable("same-model", "Use the same model for the agent").role(Role::CheckBox).flex().items_center().gap(px(10.)).mt(px(-7.)).text_size(px(14.)).text_color(c(SOFT)).child(tick(same, false)).child("Use the same model for the agent").on_click(cx.listener(|this, _, _, cx| {
+                pressable("same-model", "Use the same model for the agent").role(Role::CheckBox).flex().items_center().gap(px(8.)).mt(px(-6.)).text_size(BASE).text_color(c(SOFT)).child(tick(same, false)).child("Use the same model for the agent").on_click(cx.listener(|this, _, _, cx| {
                     this.pick(cx, |setup| {
                         setup.same = !setup.same;
                         setup.agent = setup.orchestrator.clone();
@@ -597,7 +607,7 @@ impl RoomWindow {
             .when(!same, |this| this.child(self.model_field("Agent", "Does the tasks.", &setup.agent, |setup| &mut setup.agent, cx)))
             .child(self.helpers(setup, cx))
             .child(self.at_once(setup, cx));
-        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(26.)).pt(px(6.)).pb(px(22.)).child(left).child(right)
+        div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(24.)).pt(px(6.)).pb(px(20.)).child(left).child(right)
     }
 
     fn branches(&self, setup: &Setup, cx: &Context<Self>) -> Div {
@@ -607,7 +617,7 @@ impl RoomWindow {
         let rows = [(BranchMode::Current, current), (BranchMode::Local, "New local branch".into()), (BranchMode::GitHub, "New branch on GitHub".into())].map(|(mode, label)| {
             let on = setup.branch == mode;
             let possible = mode == BranchMode::Current || (committed && (mode != BranchMode::GitHub || git.origin.is_some()));
-            let row = pressable(SharedString::from(format!("branch-{mode}")), label.clone()).role(Role::RadioButton).flex().items_center().gap(px(10.)).min_h(px(28.)).text_color(c(if possible { SOFT } else { FAINT })).child(tick(on, true)).child(label);
+            let row = pressable(SharedString::from(format!("branch-{mode}")), label.clone()).role(Role::RadioButton).flex().items_center().gap(px(8.)).min_h(px(24.)).text_color(c(if possible { SOFT } else { FAINT })).child(tick(on, true)).child(label);
             if possible {
                 row.on_click(cx.listener(move |this, _, window, cx| {
                     let mode = mode.clone();
@@ -642,13 +652,13 @@ impl RoomWindow {
                 .role(Role::Switch)
                 .flex()
                 .items_center()
-                .gap(px(11.))
-                .min_h(px(42.))
-                .px(px(11.))
+                .gap(px(8.))
+                .min_h(px(36.))
+                .px(px(8.))
                 .when(at > 0, |this| this.border_t_1().border_color(c(EDGE)))
                 .child(mark(&agent.id, 17.0).when(!on, |this| this.opacity(0.45)))
                 .child(div().flex_none().child(name))
-                .child(div().flex_1().min_w_0().flex().justify_end().text_size(px(13.)).text_color(c(MUTED)).child(div().truncate().child(if first { format!("Main agent, {model}") } else { model })))
+                .child(div().flex_1().min_w_0().flex().justify_end().text_size(SMALL).text_color(c(MUTED)).child(div().truncate().child(if first { format!("Main agent, {model}") } else { model })))
                 .child(switch(on, first));
             if first {
                 return row.cursor_default();
@@ -658,14 +668,14 @@ impl RoomWindow {
                 this.pick(cx, |setup| if on { setup.helpers.retain(|h| h.provider_id != choice.provider_id) } else { setup.helpers.push(choice) });
             }))
         });
-        field("Agents that can take tasks").child(div().border_1().border_color(c(EDGE)).rounded(px(9.)).children(rows)).child(hint("The orchestrator picks an agent for each task. The others use the model set for them in Settings."))
+        field("Agents that can take tasks").child(div().border_1().border_color(c(EDGE)).rounded(R_PART).children(rows)).child(hint("The orchestrator picks an agent for each task. The others use the model set for them in Settings."))
     }
 
     fn at_once(&self, setup: &Setup, cx: &Context<Self>) -> Div {
         let together = setup.together();
         let count = if together { setup.parallel } else { 1 };
         let words = |n: u32| if n == 1 { "One at a time".to_owned() } else { format!("{n} at once") };
-        let trigger = select("setup-parallel", format!("Agents at once, {}", words(count))).child(div().flex_1().child(words(count))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select("setup-parallel", format!("Agents at once, {}", words(count))).child(div().flex_1().child(words(count))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
         let choice = if together {
             self.menu(Menu::Setup("parallel"), Anchor::TopLeft, trigger, move |_, _, cx| {
                 sheet(292.).children((1..=MAX_PARALLEL).map(|n| Item::new(("at-once", n as usize), words(n)).chosen(n == count).on(cx, move |this, _, cx| this.pick(cx, |setup| setup.parallel = n)))).into_any_element()
@@ -690,7 +700,7 @@ impl RoomWindow {
         let connected = self.connected().iter().any(|a| a.id == value.provider_id);
         let name = if connected { model_name(value) } else { format!("{} (not connected)", short_label(&value.provider_id)) };
         let (menu, effort_menu) = if label == "Agent" { ("agent", "agent-effort") } else { ("orchestrator", "orchestrator-effort") };
-        let trigger = select(menu, format!("{label}, {name}")).child(mark(&value.provider_id, 16.0)).child(div().flex_1().min_w_0().truncate().child(name)).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select(menu, format!("{label}, {name}")).child(mark(&value.provider_id, 16.0)).child(div().flex_1().min_w_0().truncate().child(name)).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
         let current = value.clone();
         let model = self.menu(Menu::Setup(menu), Anchor::TopLeft, trigger, move |this, _, cx| {
             let Some(team) = this.team.clone() else { return div().into_any_element() };
@@ -713,7 +723,7 @@ impl RoomWindow {
             list.into_any_element()
         }, cx)
         .trigger_style(StyleRefinement::default().w_full());
-        let trigger = select(effort_menu, format!("{label}, {}", words(&effort))).child(div().flex_1().min_w_0().truncate().child(words(&effort))).child(icon(glyph::CHEVRON_DOWN, 13.0, FAINT));
+        let trigger = select(effort_menu, format!("{label}, {}", words(&effort))).child(div().flex_1().min_w_0().truncate().child(words(&effort))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
         let effort = if levels.len() < 2 {
             trigger.opacity(0.45).cursor_default().tooltip(tip(format!("{} has no effort setting here.", short_label(&value.provider_id)))).into_any_element()
         } else {

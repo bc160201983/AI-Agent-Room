@@ -10,9 +10,9 @@ const names = [
   'circle-x', 'code-xml', 'coins', 'columns-3', 'command', 'copy', 'crown', 'download', 'ellipsis', 'external-link', 'file', 'file-archive', 'file-code-2', 'file-diff', 'file-pen-line', 'file-plus-2', 'file-text', 'file-x-2', 'flame',
   'folder', 'folder-input', 'folder-open', 'folder-plus', 'folder-search', 'gauge', 'git-branch', 'git-fork', 'git-merge', 'git-pull-request', 'git-pull-request-closed', 'github', 'image', 'import', 'keyboard', 'layers', 'list-plus', 'list-todo', 'lock-keyhole',
   'lock-keyhole-open', 'maximize-2', 'message-circle-question', 'message-square', 'message-square-share', 'message-square-text', 'messages-square', 'minimize-2',
-  'monitor', 'notebook-text', 'panel-left', 'panel-right', 'paperclip', 'pause', 'pencil', 'play', 'plus', 'quote', 'refresh-cw', 'rotate-ccw', 'rotate-cw', 'save', 'scale',
+  'minus', 'monitor', 'moon', 'notebook-text', 'panel-left', 'panel-right', 'paperclip', 'pause', 'pencil', 'play', 'plus', 'quote', 'refresh-cw', 'rotate-ccw', 'rotate-cw', 'save', 'scale',
   'scan-search', 'search', 'send', 'settings-2', 'shield', 'shield-alert', 'shield-check', 'shield-half', 'shield-off', 'slash',
-  'sliders-horizontal', 'smartphone', 'sparkles', 'square', 'square-terminal', 'tag', 'telescope', 'terminal', 'trash-2', 'triangle-alert', 'user-cog', 'users', 'waypoints', 'workflow', 'x', 'zap',
+  'sliders-horizontal', 'smartphone', 'sparkles', 'square', 'square-pen', 'square-terminal', 'sun', 'tag', 'telescope', 'terminal', 'trash-2', 'triangle-alert', 'user-cog', 'users', 'waypoints', 'workflow', 'x', 'zap',
 ];
 const root = process.argv[2] ?? '.';
 const lucide = path.join(path.dirname(createRequire(path.resolve(root, 'package.json')).resolve('lucide-react/package.json')), 'dist/esm/icons');

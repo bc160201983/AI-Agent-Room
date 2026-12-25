@@ -70,24 +70,24 @@ pub struct Usage {
 }
 
 fn faint(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(13.)).line_height(px(19.5)).text_color(c(MUTED)).child(text.into())
+    div().text_size(SMALL).line_height(px(19.)).text_color(c(MUTED)).child(text.into())
 }
 
 /// A name on the left and a value on the right, with a hairline under it.
 fn row(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
-    div().flex().justify_between().gap(px(12.)).py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(20.)).child(div().text_color(c(MUTED)).child(name.into())).child(div().min_w_0().text_align(TextAlign::Right).child(value.into()))
+    div().flex().justify_between().gap(px(12.)).py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(19.)).child(div().text_color(c(MUTED)).child(name.into())).child(div().min_w_0().text_align(TextAlign::Right).child(value.into()))
 }
 
 /// The money of a group: what was paid over what a plan covered.
 fn money_of(totals: &Totals) -> Div {
     let (paid, worth) = amounts(totals);
     let both = paid.is_some();
-    div().flex_none().flex().flex_col().items_end().children(paid.map(|text| div().when(!text.contains('$'), |this| this.text_color(c(FAINT))).child(text))).children(worth.map(|text| div().when(both, |this| this.text_size(px(13.))).text_color(c(SOFT)).child(text)))
+    div().flex_none().flex().flex_col().items_end().children(paid.map(|text| div().when(!text.contains('$'), |this| this.text_color(c(FAINT))).child(text))).children(worth.map(|text| div().when(both, |this| this.text_size(SMALL)).text_color(c(SOFT)).child(text)))
 }
 
 /// A line of a list: a name with its figures under it, and the money.
 fn line(name: Div, about: String, totals: &Totals) -> Div {
-    div().flex().items_start().gap(px(12.)).py(px(7.)).border_b_1().border_color(c(LINE)).line_height(px(20.)).child(div().flex_1().min_w_0().child(name).child(faint(about))).child(money_of(totals))
+    div().flex().items_start().gap(px(12.)).py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(19.)).child(div().flex_1().min_w_0().child(name).child(faint(about))).child(money_of(totals))
 }
 
 /// Tokens before and after, such as "About 41,200 → 6,300 tokens". Only what a provider reported has no "about".
@@ -225,7 +225,7 @@ impl RoomWindow {
         let place = pick("Whose use", if usage.everywhere { "All rooms" } else { here }, vec![(here.into(), !usage.everywhere), ("All rooms".into(), usage.everywhere)], |usage, at| usage.everywhere = at == 1);
         let span = pick("Since when", Span::ALL.iter().find(|s| s.0 == usage.span).map_or("", |s| s.1), Span::ALL.iter().map(|(span, name)| ((*name).into(), *span == usage.span)).collect(), |usage, at| usage.span = Span::ALL[at].0);
         let bar = div().flex().gap(px(8.)).child(div().flex_1().min_w_0().child(place)).child(div().flex_1().min_w_0().child(span));
-        let panel = div().flex().flex_col().gap(px(22.)).child(bar);
+        let panel = div().flex().flex_col().gap(px(20.)).child(bar);
         let Some(shown) = shown else { return panel.child(faint("Adding up…")).child(self.caps(cx)) };
         let figures = &shown.figures;
         let none = figures.total.requests == 0;
@@ -264,7 +264,7 @@ impl RoomWindow {
             .children(rows)
             .when(count > FEW, |this| {
                 let label = if open { "Show fewer".to_owned() } else { format!("Show all {}", grouped(count as f64)) };
-                this.child(div().flex().mt(px(9.)).child(link("usage-all", label).text_size(px(13.)).on_click(self.flip("usage:all".into(), cx))))
+                this.child(div().flex().mt(px(8.)).child(link("usage-all", label).text_size(SMALL).on_click(self.flip("usage:all".into(), cx))))
                     .when(open && count > most, |this| this.child(faint(format!("The newest {most} of {} are shown.", grouped(count as f64)))))
             })
     }
@@ -308,8 +308,8 @@ impl RoomWindow {
                 });
             }
         });
-        let state = ended(entry).map(|text| div().text_color(c(ASK)).text_size(px(13.)).child(text)).or_else(|| entry.retry().then(|| div().text_color(c(MUTED)).text_size(px(13.)).child(format!("Try {}", entry.attempt))));
-        let head = pressable(SharedString::from(key.clone()), name.clone()).aria_expanded(open).flex().items_start().gap(px(12.)).py(px(7.)).line_height(px(20.)).on_click(move |event, window, cx| {
+        let state = ended(entry).map(|text| div().text_color(c(ASK)).text_size(SMALL).child(text)).or_else(|| entry.retry().then(|| div().text_color(c(MUTED)).text_size(SMALL).child(format!("Try {}", entry.attempt))));
+        let head = pressable(SharedString::from(key.clone()), name.clone()).aria_expanded(open).flex().items_start().gap(px(12.)).py(px(6.)).line_height(px(19.)).on_click(move |event, window, cx| {
                 flip(event, window, cx);
                 read(event, window, cx);
             })
@@ -324,7 +324,7 @@ impl RoomWindow {
                 Check::Differs(why) => why.clone(),
             };
             let raw = self.usage.reports.get(&entry.id).cloned().flatten();
-            div().pb(px(10.)).text_size(px(13.))
+            div().pb(px(8.)).text_size(SMALL)
                 .child(row("Model", model(agent_room_core::ledger::plain_model(&entry.model), &entry.agent)))
                 .when_some(entry.task.as_ref(), |this, task| this.child(row("Task", self.task_name(task))))
                 .when(self.usage.everywhere, |this| this.child(row("Room", self.room_name(&entry.room))))
@@ -340,8 +340,8 @@ impl RoomWindow {
                 .when_some(entry.repeated.filter(|n| *n > 0), |this, n| this.child(row("Same as the request before", format!("About {}", grouped(n as f64)))).when_some(entry.reused, |this, reused| this.child(row("Of that, from cache", if reused >= n { "All of it".into() } else if reused > 0 { format!("At least {}%", percent(reused as f64 / n as f64)) } else { "None that is known".into() }))))
                 .when_some(entry.saved.filter(|v| *v > 0.0), |this, saved| this.child(row("Saved by the cache", capitalized(&about_usd(saved)))))
                 .child(row("Check", check))
-                .child(faint(about).mt(px(7.)))
-                .children(raw.map(|raw| div().mt(px(7.)).child(faint("What the provider reported")).child(div().id(SharedString::from(format!("raw-{}", entry.id))).mt(px(4.)).max_h(px(220.)).overflow_y_scroll().px(px(11.)).py(px(9.)).rounded(px(8.)).bg(c(WELL)).font_family(mono(cx)).font_weight(CODE).text_size(px(12.)).line_height(px(18.)).text_color(c(SOFT)).child(SelectableText::new(SharedString::from(format!("raw-text-{}", entry.id)), raw)))))
+                .child(faint(about).mt(px(6.)))
+                .children(raw.map(|raw| div().mt(px(6.)).child(faint("What the provider reported")).child(div().id(SharedString::from(format!("raw-{}", entry.id))).mt(px(4.)).max_h(px(220.)).overflow_y_scroll().px(px(8.)).py(px(8.)).rounded(R_PART).bg(c(WELL)).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).line_height(px(17.)).text_color(c(SOFT)).child(SelectableText::new(SharedString::from(format!("raw-text-{}", entry.id)), raw)))))
         });
         div().border_b_1().border_color(c(LINE)).child(head).children(body)
     }
@@ -353,8 +353,8 @@ impl RoomWindow {
         let rows = figures.shortened.iter().take(if open { 200 } else { 3 }).map(|one| {
             let made = &one.made;
             let who = made.agent.as_ref().map(|id| format!(", {}", short_label(id))).unwrap_or_default();
-            div().py(px(7.)).border_b_1().border_color(c(LINE)).line_height(px(20.))
-                .child(div().flex().justify_between().gap(px(12.)).child(div().min_w_0().child(made.way.label())).child(div().flex_none().text_color(c(FAINT)).text_size(px(13.)).child(moment(made.at))))
+            div().py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(19.))
+                .child(div().flex().justify_between().gap(px(12.)).child(div().min_w_0().child(made.way.label())).child(div().flex_none().text_color(c(FAINT)).text_size(SMALL).child(moment(made.at))))
                 .child(div().text_color(c(SOFT)).child(change(made)))
                 .child(faint(format!("{}{who}. {}", if made.automatic { "Automatic" } else { "Asked for by you" }, capitalized(&details(made, one.used.as_ref())))))
         });
@@ -362,7 +362,7 @@ impl RoomWindow {
         let sizes = if removed.is_empty() { String::new() } else { format!(", about {} tokens removed", grouped(removed.iter().sum::<u64>() as f64)) };
         div().child(heading("Compaction")).child(faint(format!("{} {}{sizes}.", grouped(count as f64), if count == 1 { "time" } else { "times" })))
             .children(rows)
-            .when(count > 3, |this| this.child(div().flex().mt(px(9.)).child(link("usage-shortened", if open { "Show fewer".to_owned() } else { format!("Show all {count}") }).text_size(px(13.)).on_click(self.flip("usage:shortened".into(), cx)))))
+            .when(count > 3, |this| this.child(div().flex().mt(px(8.)).child(link("usage-shortened", if open { "Show fewer".to_owned() } else { format!("Show all {count}") }).text_size(SMALL).on_click(self.flip("usage:shortened".into(), cx)))))
     }
 
     /// What each agent on a plan may use: its plan's own limits, and the user's.
@@ -385,37 +385,37 @@ impl RoomWindow {
                 let id = wide.clone();
                 this.change_limits(window, cx, move |limits| limits.agents.entry(id.clone()).or_default().hours = WINDOWS[at].0.into());
             }, cx);
-            let plan = standing.plan.map(|(at, windows)| div().flex().flex_col().gap(px(9.)).mt(px(8.)).children(windows.into_iter().map(|w| {
+            let plan = standing.plan.map(|(at, windows)| div().flex().flex_col().gap(px(8.)).mt(px(8.)).children(windows.into_iter().map(|w| {
                 // A window that began again since then says nothing about now.
                 let over = w.resets_at.is_some_and(|resets| (resets as f64) * 1000.0 < now_ms());
                 let share = f64::from(w.percent);
                 let state = if over { "Began again since then".to_owned() } else { format!("{}% used", w.percent) };
                 let resets = w.resets_at.filter(|_| !over).map(|at| format!("Resets {}. ", until(at as f64 * 1000.0 - now_ms()))).unwrap_or_default();
-                div().child(div().flex().justify_between().gap(px(12.)).child(capitalized(&window_label(&w.name))).child(state)).child(meter(if over { 0.0 } else { share }, color(share)).mt(px(5.))).child(faint(format!("{resets}As {name} reported at {}.", moment(at))).mt(px(4.)))
+                div().child(div().flex().justify_between().gap(px(12.)).child(capitalized(&window_label(&w.name))).child(state)).child(meter(if over { 0.0 } else { share }, color(share)).mt(px(4.))).child(faint(format!("{resets}As {name} reported at {}.", moment(at))).mt(px(4.)))
             })));
             let mine = (*limit.tokens > 0.0).then(|| {
                 let share = standing.used as f64 / *limit.tokens * 100.0;
                 let frees = standing.frees.map(|at| format!(" There is room again {}.", until(at - now_ms()))).unwrap_or_default();
                 let id = stops.clone();
-                let toggle = named(div().id(SharedString::from(format!("stop-at-{name}"))), &SharedString::from(format!("Stop {name} at the limit"))).role(Role::Switch).aria_label(format!("Stop {name} at the limit")).tab_index(0).focus_visible(ring).cursor_pointer().flex().items_center().justify_between().gap(px(14.)).mt(px(9.)).text_color(c(SOFT)).child(div().flex_1().min_w_0().child("Send nothing more at the limit")).child(switch(limit.stop, false)).on_click(cx.listener(move |this, _, window, cx| {
+                let toggle = named(div().id(SharedString::from(format!("stop-at-{name}"))), &SharedString::from(format!("Stop {name} at the limit"))).role(Role::Switch).aria_label(format!("Stop {name} at the limit")).tab_index(0).focus_visible(ring).cursor_pointer().flex().items_center().justify_between().gap(px(12.)).mt(px(8.)).text_color(c(SOFT)).child(div().flex_1().min_w_0().child("Send nothing more at the limit")).child(switch(limit.stop, false)).on_click(cx.listener(move |this, _, window, cx| {
                     let id = id.clone();
                     this.change_limits(window, cx, move |limits| limits.agents.entry(id.clone()).or_default().stop ^= true);
                 }));
-                div().mt(px(9.)).child(meter(share, color(share))).child(faint(format!("{} of {} new tokens used, {}%.{frees}", grouped(standing.used as f64), grouped(*limit.tokens), percent(share / 100.0))).mt(px(5.))).child(toggle)
+                div().mt(px(8.)).child(meter(share, color(share))).child(faint(format!("{} of {} new tokens used, {}%.{frees}", grouped(standing.used as f64), grouped(*limit.tokens), percent(share / 100.0))).mt(px(4.))).child(toggle)
             });
-            div().py(px(11.)).border_b_1().border_color(c(LINE)).line_height(px(20.))
+            div().py(px(8.)).border_b_1().border_color(c(LINE)).line_height(px(19.))
                 .child(div().flex().items_center().gap(px(8.)).child(mark(id, 15.0)).child(name.to_owned()))
                 .children(plan)
-                .child(faint("Your own limit, in new tokens").mt(px(10.)))
-                .child(div().flex().items_center().gap(px(8.)).mt(px(6.)).child(div().flex_1().min_w_0().child(well(Input::new(field.state()).aria_label(format!("{name} token limit"))).h(px(33.)))).child(div().text_color(c(MUTED)).child("in")).child(div().w(px(116.)).flex_none().child(window_picker)))
+                .child(faint("Your own limit, in new tokens").mt(px(8.)))
+                .child(div().flex().items_center().gap(px(8.)).mt(px(6.)).child(div().flex_1().min_w_0().child(well(Input::new(field.state()).aria_label(format!("{name} token limit"))).h(px(28.)))).child(div().text_color(c(MUTED)).child("in")).child(div().w(px(116.)).flex_none().child(window_picker)))
                 .children(mine)
         });
         let agents: Vec<_> = agents.collect();
         div()
             .child(heading("Limits for agents on a plan"))
             .child(faint("New tokens are input that didn’t come from a cache, and all output. Write a limit as 2,000,000, 500K or 2M. Leave it empty for none."))
-            .child(div().flex().items_center().justify_between().gap(px(12.)).mt(px(10.)).child(div().flex_1().min_w_0().child("Warn me before a limit")).child(div().w(px(116.)).flex_none().child(warn)))
-            .map(|this| if agents.is_empty() { this.child(faint("No agent here works through a plan. Paid APIs have spending caps instead.").mt(px(9.))) } else { this.children(agents) })
+            .child(div().flex().items_center().justify_between().gap(px(12.)).mt(px(8.)).child(div().flex_1().min_w_0().child("Warn me before a limit")).child(div().w(px(116.)).flex_none().child(warn)))
+            .map(|this| if agents.is_empty() { this.child(faint("No agent here works through a plan. Paid APIs have spending caps instead.").mt(px(8.))) } else { this.children(agents) })
     }
 
     /// Changes the user's limits. What counts towards them is looked up again once they are saved.
@@ -425,24 +425,24 @@ impl RoomWindow {
 
     /// Caps on what paid APIs may cost, and who stands in for whom.
     fn caps(&self, cx: &Context<Self>) -> Div {
-        let words = |text: String| div().text_size(px(13.5)).line_height(px(20.)).text_color(c(MUTED)).child(text);
-        let cap = |label: &'static str, field: &crate::console::Line| div().flex_1().min_w_0().child(words(label.into()).mb(px(7.))).child(well(Input::new(field.state()).aria_label(label)).h(px(33.)));
+        let words = |text: String| div().text_size(BASE).line_height(px(19.)).text_color(c(MUTED)).child(text);
+        let cap = |label: &'static str, field: &crate::console::Line| div().flex_1().min_w_0().child(words(label.into()).mb(px(6.))).child(well(Input::new(field.state()).aria_label(label)).h(px(28.)));
         let rows = PROVIDERS.iter().zip(&self.fields.orders).filter_map(|(id, order)| Some((self.settings.providers.get(id)?, self.costs.by_provider.get(id)?, order)));
         div()
             .flex()
             .flex_col()
-            .gap(px(22.))
+            .gap(px(20.))
             .child(
                 div()
                     .child(
                         div().flex().items_end().justify_between().gap(px(12.)).mb(px(12.))
-                            .child(div().child(words("Paid APIs since reset".into())).child(div().text_size(px(23.)).line_height(px(31.)).child(usd(*self.costs.total_cost_usd))))
-                            .child(small("reset-costs", "Reset counter", false).child(icon(glyph::ROTATE_CCW, 13.0, TEXT)).child("Reset counter").tooltip(tip("Sets what counts towards the caps back to zero. The figures above stay.")).on_click(cx.listener(|this, _, window, cx| this.work(window, cx, |engine| engine.reset_costs(), |this, costs, _, cx| {
+                            .child(div().child(words("Paid APIs since reset".into())).child(div().text_size(HEAD).line_height(px(31.)).child(usd(*self.costs.total_cost_usd))))
+                            .child(small("reset-costs", "Reset counter", false).child(icon(glyph::ROTATE_CCW, 14.0, TEXT)).child("Reset counter").tooltip(tip("Sets what counts towards the caps back to zero. The figures above stay.")).on_click(cx.listener(|this, _, window, cx| this.work(window, cx, |engine| engine.reset_costs(), |this, costs, _, cx| {
                                 this.costs = costs.into();
                                 cx.notify();
                             })))),
                     )
-                    .child(div().flex().gap(px(9.)).mb(px(10.)).child(cap("Session cap ($)", &self.fields.session_cap)).child(cap("Cap for each task ($)", &self.fields.task_cap)))
+                    .child(div().flex().gap(px(8.)).mb(px(8.)).child(cap("Session cap ($)", &self.fields.session_cap)).child(cap("Cap for each task ($)", &self.fields.task_cap)))
                     .child(words("Set 0 for no cap. Requests reserve an estimate before they start. Actual charges may differ. Models without a listed price count at a high rate, so a cap may stop a run early. Work on plans is not counted here.".into())),
             )
             .child(div().child(heading("Usage and fallback order")).children(rows.map(|(cfg, used, order)| {
@@ -450,8 +450,8 @@ impl RoomWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(13.))
-                    .py(px(9.))
+                    .gap(px(12.))
+                    .py(px(8.))
                     .border_b_1()
                     .border_color(c(LINE))
                     .child(mark(&cfg.id, 16.0))
@@ -459,10 +459,10 @@ impl RoomWindow {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().flex().items_baseline().gap(px(5.)).child(short_label(&cfg.id).to_owned()).child(div().text_size(px(12.5)).text_color(c(FAINT)).child(cfg.mode.as_str().to_uppercase())))
-                            .child(words(format!("{}, {} tokens, {}", if *used.requests == 1.0 { "1 request".to_owned() } else { format!("{} requests", grouped(*used.requests)) }, grouped(*used.input_tokens + *used.output_tokens), usd(*used.cost_usd))).text_size(px(13.))),
+                            .child(div().flex().items_baseline().gap(px(4.)).child(short_label(&cfg.id).to_owned()).child(div().text_size(SMALL).text_color(c(FAINT)).child(cfg.mode.as_str().to_uppercase())))
+                            .child(words(format!("{}, {} tokens, {}", if *used.requests == 1.0 { "1 request".to_owned() } else { format!("{} requests", grouped(*used.requests)) }, grouped(*used.input_tokens + *used.output_tokens), usd(*used.cost_usd))).text_size(SMALL)),
                     )
-                    .child(div().flex_none().flex().items_center().gap(px(10.)).text_size(px(13.5)).text_color(c(MUTED)).child("Order").child(div().w(px(46.)).child(well(Input::new(order.state()).aria_label(label)).h(px(30.)))))
+                    .child(div().flex_none().flex().items_center().gap(px(8.)).text_size(BASE).text_color(c(MUTED)).child("Order").child(div().w(px(46.)).child(well(Input::new(order.state()).aria_label(label)).h(px(28.)))))
             })))
     }
 
@@ -474,8 +474,8 @@ impl RoomWindow {
             .child(heading("Checked against the providers"))
             .child(faint(checked(&figures.audit)))
             .when(!differs.is_empty(), |this| {
-                this.child(div().flex().mt(px(6.)).child(link("usage-differs", if open { "Hide the differences" } else { "Show the differences" }).text_size(px(13.)).on_click(self.flip("usage:differs".into(), cx))))
-                    .when(open, |this| this.children(differs.iter().rev().take(50).map(|(_, why)| faint(why.clone()).py(px(5.)).border_b_1().border_color(c(LINE)))))
+                this.child(div().flex().mt(px(6.)).child(link("usage-differs", if open { "Hide the differences" } else { "Show the differences" }).text_size(SMALL).on_click(self.flip("usage:differs".into(), cx))))
+                    .when(open, |this| this.children(differs.iter().rev().take(50).map(|(_, why)| faint(why.clone()).py(px(4.)).border_b_1().border_color(c(LINE)))))
             })
             .when(figures.damaged > 0, |this| this.child(faint(format!("{} of the record could not be read and {} left out.", if figures.damaged == 1 { "1 line".to_owned() } else { format!("{} lines", figures.damaged) }, if figures.damaged == 1 { "is" } else { "are" })).text_color(c(ASKS)).mt(px(6.))))
             .when_some(figures.problem.clone(), |this, problem| this.child(faint(format!("New requests can’t be written down: {problem}")).text_color(c(ASKS)).mt(px(6.))))
@@ -484,13 +484,13 @@ impl RoomWindow {
 
 /// A limit gets a colour when it is nearly full.
 fn color(share: f64) -> u32 {
-    if share >= 95.0 { BAD } else if share >= 80.0 { ASK } else { PAPER }
+    if share >= 95.0 { BAD } else if share >= 80.0 { ASK } else { ACCENT }
 }
 
 /// What was charged, and apart from that what work on plans would have cost.
 fn spent(total: &Totals) -> Div {
     let tile = |title: &'static str, value: String, quiet: bool, notes: Vec<String>| {
-        div().py(px(10.)).border_b_1().border_color(c(LINE)).child(div().text_size(px(13.5)).text_color(c(MUTED)).child(title)).child(div().text_size(px(23.)).line_height(px(31.)).when(quiet, |this| this.text_color(c(MUTED))).child(value)).children(notes.into_iter().map(faint))
+        div().py(px(8.)).border_b_1().border_color(c(LINE)).child(div().text_size(BASE).text_color(c(MUTED)).child(title)).child(div().text_size(HEAD).line_height(px(31.)).when(quiet, |this| this.text_color(c(MUTED))).child(value)).children(notes.into_iter().map(faint))
     };
     let requests = |n: u64| if n == 1 { "1 request".to_owned() } else { format!("{} requests", grouped(n as f64)) };
     let count = |money| total.paid.get(&money).copied().unwrap_or(0);
@@ -528,19 +528,19 @@ fn spent(total: &Totals) -> Div {
 
 /// What was read and written, and what of it came from a cache.
 fn tokens(total: &Totals) -> Div {
-    let dot = |color: u32| div().size(px(8.)).flex_none().rounded(px(3.)).bg(c(color));
+    let dot = |color: u32| div().size(px(8.)).flex_none().rounded(R_MARK).bg(c(color));
     let one = |name: &'static str, sum: &Sum, swatch: Option<u32>, part: bool, aside: Option<String>| {
         let (value, note) = said(sum);
         let known = sum.known().is_some();
-        div().py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(20.))
-            .child(div().flex().items_center().gap(px(8.)).when(part, |this| this.pl(px(14.))).children(swatch.map(dot)).child(div().flex_1().min_w_0().when(part, |this| this.text_color(c(MUTED))).child(name)).children(aside.map(|text| div().text_color(c(MUTED)).child(text))).child(div().flex_none().when(!known, |this| this.text_color(c(FAINT))).child(value)))
-            .children(note.map(|text| faint(text).when(part, |this| this.pl(px(14.)))))
+        div().py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(19.))
+            .child(div().flex().items_center().gap(px(8.)).when(part, |this| this.pl(px(12.))).children(swatch.map(dot)).child(div().flex_1().min_w_0().when(part, |this| this.text_color(c(MUTED))).child(name)).children(aside.map(|text| div().text_color(c(MUTED)).child(text))).child(div().flex_none().when(!known, |this| this.text_color(c(FAINT))).child(value)))
+            .children(note.map(|text| faint(text).when(part, |this| this.pl(px(12.)))))
     };
     let (cached, written, uncached) = (total.cached.tokens, total.written.tokens, total.uncached.tokens);
-    let parts = [(cached, PAPER), (written.min(uncached), 0x8f8f98), (uncached.saturating_sub(written), 0x4b4b53)];
+    let parts = [(cached, ACCENT), (written.min(uncached), SECOND), (uncached.saturating_sub(written), THIRD)];
     let hit = total.cache_hit();
-    let bar = hit.map(|_| div().flex().gap(px(2.)).h(px(8.)).my(px(10.)).children(parts.into_iter().filter(|(n, _)| *n > 0).map(|(n, color)| {
-        let mut part = div().h_full().min_w(px(3.)).rounded(px(3.)).bg(c(color));
+    let bar = hit.map(|_| div().flex().gap(px(2.)).h(px(8.)).my(px(8.)).children(parts.into_iter().filter(|(n, _)| *n > 0).map(|(n, color)| {
+        let mut part = div().h_full().min_w(px(3.)).rounded(R_MARK).bg(c(color));
         part.style().flex_grow = Some(n as f32);
         part.style().flex_basis = Some(px(0.).into());
         part
@@ -554,9 +554,9 @@ fn tokens(total: &Totals) -> Div {
         .child(heading("Tokens"))
         .child(one("Input", &total.input, None, false, None))
         .children(bar)
-        .child(one("From cache", &total.cached, hit.map(|_| PAPER), true, share(cached)))
-        .child(one("Not from cache", &total.uncached, hit.map(|_| 0x4b4b53), true, share(uncached)))
-        .child(one("Written to cache, part of that", &total.written, hit.filter(|_| written > 0).map(|_| 0x8f8f98), true, None))
+        .child(one("From cache", &total.cached, hit.map(|_| ACCENT), true, share(cached)))
+        .child(one("Not from cache", &total.uncached, hit.map(|_| THIRD), true, share(uncached)))
+        .child(one("Written to cache, part of that", &total.written, hit.filter(|_| written > 0).map(|_| SECOND), true, None))
         .child(one("Output", &total.output, None, false, None))
         .child(one("Reasoning, part of output", &total.reasoning, None, true, None))
         .when_some(total.saved, |this, saved| this.child(row("Saved by the cache", if saved >= 0.0 { capitalized(&about_usd(saved)) } else { format!("Cost {} more so far", usd(-saved)) })))

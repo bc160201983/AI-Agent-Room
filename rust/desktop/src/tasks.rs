@@ -5,7 +5,8 @@ use crate::figures::{Sums, short};
 use crate::figures::worth;
 use crate::format::{short_date, usd};
 use crate::glyphs as glyph;
-use crate::icons::{icon, mark, state_icon};
+use crate::icons::{icon, mark, sign, state_icon};
+use crate::menu::tab;
 use crate::text::answer;
 use crate::theme::*;
 use crate::topbar::state_color;
@@ -82,7 +83,7 @@ fn ring(done: usize, total: usize) -> impl IntoElement {
             };
             arc(1.0, EDGE);
             if done > 0 {
-                arc(done as f32 / total as f32, PAPER);
+                arc(done as f32 / total as f32, ACCENT);
             }
         },
     )
@@ -112,35 +113,30 @@ impl RoomWindow {
                         div().child(heading(state_title(state).to_owned()).child(div().text_color(c(FAINT)).child(found.len().to_string()))).children(rows)
                     })
                     .collect();
-                div().flex().flex_col().gap(px(17.)).children(sections)
+                div().flex().flex_col().gap(px(16.)).children(sections)
             }
             View::Board => {
+                // As many beside each other as fit, so that a title never becomes a tower of single words.
+                let room = if self.fits.alone { self.fits.top() } else { self.fits.panel };
                 let columns: Vec<_> = groups
                     .iter()
                     .filter(|(found, state)| *state != TaskStatus::Blocked || !found.is_empty())
                     .map(|(found, state)| {
                         let cards: Vec<_> = found.iter().map(|at| self.task_card(&tasks[*at], state, cx)).collect();
                         div()
-                            .flex_1()
                             .min_w_0()
-                            .child(div().flex().items_center().gap(px(8.)).min_h(px(26.)).text_size(px(13.5)).child(state_icon(state)).child(div().flex_1().min_w_0().truncate().child(state_title(state).to_owned())).child(div().text_color(c(MUTED)).child(found.len().to_string())))
+                            .child(div().flex().items_center().gap(px(8.)).h(px(24.)).child(sign(state_title(state).to_owned(), state_hue(state))).child(div().text_size(SMALL).text_color(c(MUTED)).child(found.len().to_string())))
                             .children(cards)
                     })
                     .collect();
-                div().flex().items_start().gap(px(12.)).children(columns)
+                let beside = if room < 300.0 { 1 } else if room < 620.0 { 2 } else { columns.len() as u16 };
+                div().grid().grid_cols(beside).items_start().gap_x(px(12.)).gap_y(px(16.)).children(columns)
             }
         };
         let done = tasks.iter().filter(|t| t.status == TaskStatus::Done).count();
         let tabs = [(View::List, "List"), (View::Board, "Board"), (View::Insights, "Insights")].map(|(view, title)| {
             let on = self.view == view;
-            pressable(title, title)
-                .h(px(36.))
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(if on { c(TEXT) } else { transparent_black() })
-                .text_color(c(if on { TEXT } else { MUTED }))
-                .hover(|s| s.text_color(c(TEXT)))
+            tab(title, title, on)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.view = view;
                     cx.notify();
@@ -149,8 +145,8 @@ impl RoomWindow {
         });
         div()
             .child(self.task_goal(room, &stream.goal, done, tasks.len(), cx))
-            .child(div().flex().gap(px(18.)).mb(px(12.)).border_b_1().border_color(c(LINE)).children(tabs))
-            .when(self.view != View::Insights && !tasks.is_empty(), |this| this.child(div().mb(px(14.)).child(Input::new(&self.search).prefix(icon(glyph::SEARCH, 15.0, MUTED)).cleanable(true))))
+            .child(div().flex().gap(px(16.)).mb(px(12.)).border_b_1().border_color(c(LINE)).children(tabs))
+            .when(self.view != View::Insights && !tasks.is_empty(), |this| this.child(div().mb(px(12.)).child(Input::new(&self.search).prefix(icon(glyph::SEARCH, 14.0, MUTED)).cleanable(true))))
             .child(content)
     }
 
@@ -161,17 +157,17 @@ impl RoomWindow {
         div()
             .flex()
             .items_center()
-            .gap(px(17.))
-            .mb(px(14.))
-            .child(div().relative().size(px(42.)).flex_none().flex().items_center().justify_center().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(ring(done, total)).child(format!("{done}/{total}")))
+            .gap(px(16.))
+            .mb(px(12.))
+            .child(div().relative().size(px(42.)).flex_none().flex().items_center().justify_center().text_size(SMALL).font_weight(FontWeight::MEDIUM).child(ring(done, total)).child(format!("{done}/{total}")))
             .child(
                 pressable("task-goal", if full { "Show less" } else { "Show the full goal" })
                     .aria_expanded(full)
                     .flex_1()
                     .min_w_0()
-                    .line_height(px(19.6))
+                    .line_height(px(19.))
                     .on_click(self.flip(key, cx))
-                    .child(div().text_size(px(13.)).text_color(c(MUTED)).child("Goal"))
+                    .child(div().text_size(SMALL).text_color(c(MUTED)).child("Goal"))
                     .child(if full { div().id("task-goal-text").max_h(px(360.)).overflow_y_scroll().child(goal.to_owned()).into_any_element() } else { div().line_clamp(2).text_ellipsis().child(goal.split_whitespace().collect::<Vec<_>>().join(" ")).into_any_element() }),
             )
     }
@@ -188,27 +184,27 @@ impl RoomWindow {
         let open = self.task.as_ref() == Some(&task.id);
         let done = *state == TaskStatus::Done;
         div()
-            .mx(px(-9.))
-            .rounded(px(8.))
+            .mx(px(-8.))
+            .rounded(R_PART)
             .when(open, |this| this.bg(c(CARD)))
             .child(
                 pressable(SharedString::from(format!("task-{}", task.id)), task.title.clone())
                     .aria_expanded(open)
                     .flex()
                     .items_center()
-                    .gap(px(11.))
-                    .min_h(px(34.))
-                    .px(px(9.))
-                    .py(px(5.))
-                    .rounded(px(8.))
-                    .hover(|s| s.bg(rgba(0xffffff07)))
+                    .gap(px(8.))
+                    .min_h(px(30.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(R_PART)
+                    .hover(|s| s.bg(c(TINT)))
                     .on_click(self.open_task(task, cx))
                     .child(state_icon(state))
                     .child(div().flex_1().min_w_0().when(!open, |this| this.truncate()).when(done, |this| this.text_color(c(MUTED))).child(task.title.clone()))
-                    .child(div().flex_none().font_family(mono(cx)).font_weight(CODE).text_size(px(12.5)).text_color(c(FAINT)).child(task_name(task).to_string()))
+                    .child(div().flex_none().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(FAINT)).child(task_name(task).to_string()))
                     .children(task.agent.as_ref().map(|agent| mark(agent, 14.0).when(done, |this| this.opacity(0.55)))),
             )
-            .when(open, |this| this.child(self.task_details(task, cx).pl(px(36.)).pr(px(12.)).pb(px(12.))))
+            .when(open, |this| this.child(self.task_details(task, cx).pl(px(32.)).pr(px(12.)).pb(px(12.))))
     }
 
     fn task_card(&mut self, task: &WorkstreamTask, state: &TaskStatus, cx: &mut Context<Self>) -> Div {
@@ -216,22 +212,22 @@ impl RoomWindow {
         div()
             .mt(px(8.))
             .border_1()
-            .border_color(if *state == TaskStatus::Blocked { rgba(0xf5b84f66).into() } else { c(EDGE) })
-            .rounded(px(9.))
-            .bg(c(CARD))
+            .border_color(if *state == TaskStatus::Blocked { c(ASK_SOFT) } else { c(EDGE) })
+            .rounded(R_CARD)
+            .bg(c(RAISED))
+            .shadow(lift())
+            .hover(|s| s.border_color(c(EDGE_STRONG)))
             .child(
                 pressable(SharedString::from(format!("card-{}", task.id)), task.title.clone())
                     .aria_expanded(open)
-                    .px(px(11.))
-                    .pt(px(9.))
-                    .pb(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
                     .line_height(px(19.))
-                    .when(*state == TaskStatus::Done, |this| this.text_color(c(MUTED)))
                     .on_click(self.open_task(task, cx))
-                    .child(div().flex().items_center().justify_between().min_h(px(18.)).mb(px(4.)).font_family(mono(cx)).font_weight(CODE).text_size(px(12.)).text_color(c(FAINT)).child(task_name(task).to_string()).children(task.agent.as_ref().map(|agent| mark(agent, 14.0))))
-                    .child(task.title.clone()),
+                    .child(div().when(*state == TaskStatus::Done, |this| this.text_color(c(SOFT))).child(task.title.clone()))
+                    .child(div().flex().items_center().justify_between().min_h(px(18.)).mt(px(4.)).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(FAINT)).child(task_name(task).to_string()).children(task.agent.as_ref().map(|agent| mark(agent, 14.0)))),
             )
-            .when(open, |this| this.child(self.task_details(task, cx).px(px(11.)).pb(px(11.))))
+            .when(open, |this| this.child(self.task_details(task, cx).px(px(12.)).pb(px(12.))))
     }
 
     fn task_details(&mut self, task: &WorkstreamTask, cx: &mut Context<Self>) -> Div {
@@ -242,20 +238,20 @@ impl RoomWindow {
             let key = format!("task-{}", task.id);
             let text = self.answer_text(&key, result);
             let title = if task.status == TaskStatus::Blocked { "Why it stopped" } else { "Result" };
-            div().child(div().mt(px(9.)).font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).child(title)).child(answer(SharedString::from(format!("result-{key}")), text, 13.5, cx).text_color(c(SOFT)))
+            div().child(div().mt(px(8.)).font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).child(title)).child(answer(SharedString::from(format!("result-{key}")), text, 13.5, cx).text_color(c(SOFT)))
         });
         let nothing = result.is_none() && task.details.is_empty();
         div()
-            .text_size(px(13.5))
-            .line_height(px(21.))
+            .text_size(BASE)
+            .line_height(px(20.))
             .text_color(c(MUTED))
             .when(task.agent.is_some() || gate.is_some(), |this| {
                 this.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(11.))
-                        .text_size(px(13.))
+                        .gap(px(8.))
+                        .text_size(SMALL)
                         .children(task.agent.as_ref().map(|agent| div().flex().items_center().gap(px(6.)).child(mark(agent, 13.0)).child(short_label(agent).to_owned())))
                         .children(gate.map(|((text, failed), detail)| div().id(SharedString::from(format!("gate-{}", task.id))).text_color(c(if failed { ASK } else { LIVE })).when_some(Some(detail).filter(|d| !d.is_empty()), |this, detail| this.tooltip(tip(detail))).child(text))),
                 )
@@ -263,25 +259,34 @@ impl RoomWindow {
             .children(facts_of(task))
             .when(!task.details.is_empty(), |this| this.child(task.details.clone()))
             .children(task.proof.as_ref().filter(|p| !p.is_empty()).map(|proof| {
-                div().mt(px(9.)).child(div().font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).child("Evidence")).children(proof.iter().map(|p| {
+                div().mt(px(8.)).child(div().font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).child("Evidence")).children(proof.iter().map(|p| {
                     div().flex().items_start().gap(px(8.)).child(icon(proof_glyph(&p.kind), 13.0, LIVE).mt(px(4.))).child(div().flex_1().min_w_0().child(p.text.clone()))
                 }))
             }))
             .children(task.gate.as_ref().and_then(|g| g.review.as_ref()).filter(|r| r.verdict != Verdict::Approved).map(|review| {
-                div().mt(px(9.)).child(div().font_weight(FontWeight::MEDIUM).text_color(c(ASK)).child(format!("{} asked for changes", short_label(&review.reviewer_provider)))).child(review.comments.lines().skip(1).collect::<Vec<_>>().join("\n").trim().to_owned())
+                div().mt(px(8.)).child(div().font_weight(FontWeight::MEDIUM).text_color(c(ASK)).child(format!("{} asked for changes", short_label(&review.reviewer_provider)))).child(review.comments.lines().skip(1).collect::<Vec<_>>().join("\n").trim().to_owned())
             }))
             .children(result)
             .when(nothing, |this| this.child("No details yet."))
             .child(
                 div()
                     .flex()
-                    .gap(px(11.))
-                    .mt(px(10.))
-                    .text_size(px(13.))
+                    .gap(px(8.))
+                    .mt(px(8.))
+                    .text_size(SMALL)
                     .when(*task.cost_usd > 0.0, |this| this.child(usd(*task.cost_usd)))
                     .children(took)
                     .child(short_date(*task.finished_at.or(task.started_at).unwrap_or(task.created_at))),
             )
+    }
+}
+
+fn state_hue(state: &TaskStatus) -> Hue {
+    match state {
+        TaskStatus::Doing => BLUE,
+        TaskStatus::Blocked => AMBER,
+        TaskStatus::Done => GREEN,
+        _ => GREY,
     }
 }
 
@@ -297,7 +302,7 @@ fn facts_of(task: &WorkstreamTask) -> Option<Div> {
     if let Some(tries) = task.tries.map(|n| *n).filter(|n| *n > 0.0) {
         facts.push(if tries == 1.0 { "Tried again once".into() } else { format!("Tried again {tries} times") });
     }
-    (!facts.is_empty()).then(|| div().text_size(px(13.)).text_color(c(FAINT)).child(facts.join(" · ")))
+    (!facts.is_empty()).then(|| div().text_size(SMALL).text_color(c(FAINT)).child(facts.join(" · ")))
 }
 
 fn proof_glyph(kind: &ProofKind) -> crate::icons::Glyph {
@@ -339,20 +344,25 @@ fn insights(room: &Room, running: bool, sums: &Sums) -> Div {
     let counts = [(TaskStatus::Done, stats.done), (TaskStatus::Doing, stats.doing), (TaskStatus::Blocked, stats.blocked), (TaskStatus::Todo, stats.todo)];
     let tile = |title: &'static str, value: String, of: String| {
         div()
-            .py(px(11.))
-            .border_b_1()
-            .border_color(c(LINE))
-            .child(div().text_size(px(13.5)).text_color(c(MUTED)).child(title))
-            .child(div().flex().items_baseline().gap(px(5.)).child(div().text_size(px(23.)).line_height(px(31.)).child(value)).child(div().text_color(c(MUTED)).child(of)))
+            .min_w_0()
+            .px(px(12.))
+            .py(px(8.))
+            .border_1()
+            .border_color(c(EDGE))
+            .rounded(R_CARD)
+            .bg(c(CARD))
+            .child(div().text_size(SMALL).text_color(c(MUTED)).child(title))
+            .child(div().flex().items_baseline().gap(px(4.)).child(div().text_size(HEAD).line_height(px(28.)).font_weight(FontWeight::MEDIUM).child(value)).child(div().text_size(SMALL).text_color(c(MUTED)).child(of)))
     };
     div()
         .flex()
         .flex_col()
-        .gap(px(22.))
+        .gap(px(20.))
         .child(
             div()
                 .grid()
                 .grid_cols(2)
+                .gap(px(8.))
                 .child(tile("Tasks done", stats.done.to_string(), format!("of {}", stats.total)))
                 .child(tile("Paid APIs", usd(stats.cost_usd()), String::new()))
                 .child(tile("Time working", duration(stats.work_ms()), String::new()))
@@ -362,25 +372,25 @@ fn insights(room: &Room, running: bool, sums: &Sums) -> Div {
             this.child(
                 div()
                     .child(heading("Progress"))
-                    .child(div().flex().gap(px(3.)).h(px(8.)).children(counts.iter().filter(|(_, count)| *count > 0).map(|(state, count)| {
-                        let mut part = div().h_full().min_w(px(4.)).rounded(px(3.)).bg(c(state_color(state)));
+                    .child(div().flex().gap(px(2.)).h(px(8.)).children(counts.iter().filter(|(_, count)| *count > 0).map(|(state, count)| {
+                        let mut part = div().h_full().min_w(px(4.)).rounded(R_MARK).bg(c(state_color(state)));
                         part.style().flex_grow = Some(*count as f32);
                         part.style().flex_basis = Some(px(0.).into());
                         part
                     })))
-                    .child(div().flex().flex_wrap().gap_x(px(18.)).gap_y(px(4.)).mt(px(10.)).text_size(px(13.)).text_color(c(SOFT)).children(
-                        counts.iter().map(|(state, count)| div().flex().items_center().gap(px(7.)).child(div().size(px(8.)).rounded(px(3.)).bg(c(state_color(state)))).child(state_title(state).to_owned()).child(div().text_color(c(TEXT)).child(count.to_string()))),
+                    .child(div().flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).mt(px(8.)).text_size(SMALL).text_color(c(SOFT)).children(
+                        counts.iter().map(|(state, count)| div().flex().items_center().gap(px(6.)).child(div().size(px(8.)).rounded(R_MARK).bg(c(state_color(state)))).child(state_title(state).to_owned()).child(div().text_color(c(TEXT)).child(count.to_string()))),
                     )),
             )
         })
-        .when_some(on_plans, |this, text| this.child(div().text_size(px(13.)).line_height(px(19.5)).text_color(c(MUTED)).child(text)))
+        .when_some(on_plans, |this, text| this.child(div().text_size(SMALL).line_height(px(19.)).text_color(c(MUTED)).child(text)))
         .when(!by_task.is_empty(), |this| {
-            this.child(div().child(heading("Tokens by task")).child(div().flex().flex_col().gap(px(11.)).children(by_task.into_iter().map(|(task, used)| {
+            this.child(div().child(heading("Tokens by task")).child(div().flex().flex_col().gap(px(8.)).children(by_task.into_iter().map(|(task, used)| {
                 let share = (tokens(used) as f64 / most as f64).max(0.01) as f32;
                 let figures = [used.map(|used| short(used.input.tokens + used.output.tokens)), Some(usd(*task.cost_usd)).filter(|_| *task.cost_usd > 0.0)].into_iter().flatten().collect::<Vec<_>>().join(", ");
                 div()
-                    .child(div().flex().gap(px(12.)).mb(px(5.)).child(div().flex_1().min_w_0().truncate().child(task.title.clone())).child(div().flex_none().child(figures)))
-                    .child(div().h(px(4.)).rounded(px(2.)).bg(c(HOVER)).child(div().h_full().w(relative(share)).rounded(px(2.)).bg(c(MUTED))))
+                    .child(div().flex().gap(px(12.)).mb(px(4.)).child(div().flex_1().min_w_0().truncate().child(task.title.clone())).child(div().flex_none().child(figures)))
+                    .child(div().h(px(4.)).rounded(R_MARK).bg(c(HOVER)).child(div().h_full().w(relative(share)).rounded(R_MARK).bg(c(MUTED))))
             }))))
         })
         .children(room.workstream.as_ref().and_then(crate::rules::benchmark_history))
@@ -390,15 +400,15 @@ fn insights(room: &Room, running: bool, sums: &Sums) -> Div {
             div()
                 .flex()
                 .items_center()
-                .gap(px(18.))
-                .py(px(7.))
+                .gap(px(16.))
+                .py(px(6.))
                 .border_b_1()
                 .border_color(c(LINE))
-                .child(div().flex_1().min_w_0().child(role.title.to_string()).child(div().text_size(px(13.)).text_color(c(MUTED)).child(model_name(&role.choice).to_string())))
+                .child(div().flex_1().min_w_0().child(role.title.to_string()).child(div().text_size(SMALL).text_color(c(MUTED)).child(model_name(&role.choice).to_string())))
                 .child(div().flex_none().child(duration(role.work_ms)))
                 .child(div().flex_none().child(usd(role.cost_usd)))
         })))
-        .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(c(MUTED)).child("Costs are for paid APIs and leave out the side chat. Time includes waiting for your approval."))
+        .child(div().text_size(SMALL).line_height(px(19.)).text_color(c(MUTED)).child("Costs are for paid APIs and leave out the side chat. Time includes waiting for your approval."))
 }
 
 #[cfg(test)]

@@ -63,7 +63,7 @@ struct Cited(Range<usize>);
 
 impl LineDecorationProvider for Cited {
     fn line_decorations(&self, rows: Range<usize>, _: &App) -> Vec<LineDecoration> {
-        rows.filter(|row| self.0.contains(row)).map(|row| LineDecoration::new(row).with_background(rgba(0xf5b84f1f).into())).collect()
+        rows.filter(|row| self.0.contains(row)).map(|row| LineDecoration::new(row).with_background(c(FOUND))).collect()
     }
 }
 
@@ -295,24 +295,24 @@ impl RoomWindow {
             .items_center()
             .gap(px(8.))
             .when(!file.editing, |this| {
-                this.child(small("open-in-editor", outside.clone(), false).child(icon(glyph::EXTERNAL_LINK, 13.0, TEXT)).child(outside).on_click(cx.listener(move |this, _, window, cx| this.open_outside(Some((path.clone(), line)), window, cx))))
+                this.child(small("open-in-editor", outside.clone(), false).child(icon(glyph::EXTERNAL_LINK, 14.0, TEXT)).child(outside).on_click(cx.listener(move |this, _, window, cx| this.open_outside(Some((path.clone(), line)), window, cx))))
                     .when(file.state.is_some(), |this| {
-                        let edit = small("edit-file", "Edit", false).child(icon(glyph::PENCIL, 13.0, TEXT)).child("Edit");
+                        let edit = small("edit-file", "Edit", false).child(icon(glyph::PENCIL, 14.0, TEXT)).child("Edit");
                         this.child(if locked { edit.opacity(0.45).tooltip(tip("The project is read only. Allow file changes first.")) } else { edit.on_click(cx.listener(|this, _, window, cx| this.edit_file(window, cx))) })
-                            .child(small("attach-file", "Attach to prompt", true).child(icon(glyph::PAPERCLIP, 13.0, INK)).child("Attach to prompt").on_click(cx.listener(move |this, _, window, cx| {
+                            .child(small("attach-file", "Attach to prompt", true).child(icon(glyph::PAPERCLIP, 14.0, ON_ACCENT)).child("Attach to prompt").on_click(cx.listener(move |this, _, window, cx| {
                                 this.attach(vec![attach.0.clone()], window, cx);
                                 this.close_dialog(window, cx);
                             })))
                     })
             })
             .when(file.editing, |this| {
-                let save = small("save-file", "Save", true).child(icon(glyph::SAVE, 13.0, INK)).child(if file.saving { "Saving…" } else { "Save" }).tooltip(tip(crate::keys("S")));
+                let save = small("save-file", "Save", true).child(icon(glyph::SAVE, 14.0, ON_ACCENT)).child(if file.saving { "Saving…" } else { "Save" }).tooltip(tip(crate::keys("S")));
                 this.child(small("undo-edits", "Cancel", false).child("Cancel").on_click(cx.listener(|this, _, window, cx| this.undo_edits(window, cx))))
                     .child(if file.changed && !file.saving { save.on_click(cx.listener(|this, _, window, cx| this.save_open_file(window, cx))) } else { save.opacity(0.45) })
             });
         let most = f32::from(view.height) * 0.85 - 62.0;
         let height = if file.editing { most } else { (count as f32 * LINE_HEIGHT + 40.0).clamp(120.0, most) };
-        let line = || div().flex_none().px(px(18.)).py(px(9.)).border_b_1().border_color(c(LINE)).text_size(px(13.)).line_height(px(19.));
+        let line = || div().flex_none().px(px(16.)).py(px(8.)).border_b_1().border_color(c(LINE)).text_size(SMALL).line_height(px(18.));
         div()
             .id("file")
             .role(Role::Dialog)
@@ -325,13 +325,13 @@ impl RoomWindow {
             .overflow_hidden()
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(14.))
+            .rounded(R_SHEET)
             .bg(c(CARD))
-            .shadow_lg()
+            .shadow(float())
             .child(
-                div().flex().flex_none().items_center().gap(px(12.)).pl(px(18.)).pr(px(14.)).py(px(12.)).border_b_1().border_color(c(LINE))
-                    .child(icon(glyph::FILE_CODE_2, 20.0, MUTED))
-                    .child(div().flex_1().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(name)).child(div().id("file-path").truncate().text_size(px(12.)).text_color(c(if file.changed { ASK } else { MUTED })).tooltip(tip(file.path.clone())).child(about.join(" · "))))
+                div().flex().flex_none().items_center().gap(px(12.)).pl(px(16.)).pr(px(12.)).py(px(12.)).border_b_1().border_color(c(LINE))
+                    .child(icon(glyph::FILE_CODE_2, 16.0, MUTED))
+                    .child(div().flex_1().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(name)).child(div().id("file-path").truncate().text_size(SMALL).text_color(c(if file.changed { ASK } else { MUTED })).tooltip(tip(file.path.clone())).child(about.join(" · "))))
                     .child(buttons)
                     .child(icon_button("close-file", glyph::X, "Close · Esc").on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))),
             )
@@ -353,9 +353,9 @@ impl RoomWindow {
             })
             .when(missing, |this| this.child(line().text_color(c(ASKS)).child("The cited lines are no longer in this file.")))
             .child(match (&file.state, &file.problem) {
-                (Some(state), _) => div().flex_none().h(px(height)).py(px(8.)).bg(c(CANVAS)).font_family(mono(cx)).font_weight(CODE).child(Editor::new(state).h(px(height - 16.0)).appearance(false).bordered(false).readonly(!file.editing).aria_label(file.path.clone()).text_size(px(13.)).line_height(px(LINE_HEIGHT))).into_any_element(),
-                (None, Some(problem)) => div().p(px(28.)).line_height(px(21.)).text_color(c(MUTED)).child(problem.clone()).into_any_element(),
-                (None, None) => div().p(px(28.)).text_color(c(MUTED)).child("Opening the file…").into_any_element(),
+                (Some(state), _) => div().flex_none().h(px(height)).py(px(8.)).bg(c(CANVAS)).font_family(mono(cx)).font_weight(CODE).child(Editor::new(state).h(px(height - 16.0)).appearance(false).bordered(false).readonly(!file.editing).aria_label(file.path.clone()).text_size(SMALL).line_height(px(LINE_HEIGHT))).into_any_element(),
+                (None, Some(problem)) => div().p(px(24.)).line_height(px(20.)).text_color(c(MUTED)).child(problem.clone()).into_any_element(),
+                (None, None) => div().p(px(24.)).text_color(c(MUTED)).child("Opening the file…").into_any_element(),
             })
             .into_any_element()
     }

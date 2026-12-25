@@ -3,7 +3,7 @@
 use crate::glyphs as glyph;
 use crate::composer::without_playbook;
 use crate::dock::one_line;
-use crate::icons::{icon, logo, mark, spinner};
+use crate::icons::{icon, logo, mark, spinner, tile};
 use crate::settings::Page;
 use crate::theme::*;
 use crate::window::{Dialog, RoomWindow, icon_button, named, pressable, small_button, tip};
@@ -17,23 +17,38 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub fn section(title: &'static str) -> Div {
-    div().flex().items_center().min_h(px(30.)).mt(px(10.)).pl(px(10.)).text_size(px(13.)).text_color(c(MUTED)).child(title)
+    div().flex().items_center().h(px(24.)).mt(px(12.)).mb(px(2.)).pl(px(8.)).text_size(SMALL).font_weight(FontWeight::MEDIUM).text_color(c(FAINT)).child(title)
+}
+
+/// How a shortcut is drawn.
+pub fn key_cap(keys: impl Into<SharedString>) -> Div {
+    div().flex_none().px(px(4.)).border_1().border_color(c(EDGE)).rounded(R_SIGN).text_size(TINY).line_height(px(16.)).text_color(c(FAINT)).child(keys.into())
+}
+
+/// The sign of a room, or of a workstream.
+pub fn room_tile(stream: bool) -> Div {
+    if stream { tile(glyph::WORKFLOW, VIOLET, 20.0) } else { tile(glyph::MESSAGE_SQUARE, BLUE, 20.0) }
+}
+
+/// The same while agents work there or wait for the user.
+fn room_sign(stream: bool, asks: bool, busy: bool, beat: usize) -> Div {
+    if asks { tile(glyph::CIRCLE_ALERT, AMBER, 20.0) } else if busy { div().size(px(20.)).flex_none().flex().items_center().justify_center().child(spinner(14.0, beat)) } else { room_tile(stream) }
 }
 
 pub fn row() -> Div {
-    div().flex().items_center().gap(px(10.)).w_full().h(px(31.)).px(px(10.)).rounded(px(7.)).text_color(c(SOFT))
+    div().flex().items_center().gap(px(8.)).w_full().h(px(28.)).pl(px(6.)).pr(px(8.)).rounded(R_PART).text_color(c(SOFT))
 }
 
 /// What each agent in a room is doing.
 fn agent_lines<'a>(place: &str, work: impl Iterator<Item = (&'a ProviderId, &'a str)>) -> Div {
-    div().flex().flex_col().ml(px(36.)).mb(px(3.)).children(work.enumerate().map(|(n, (agent, text))| {
+    div().flex().flex_col().ml(px(32.)).children(work.enumerate().map(|(n, (agent, text))| {
         div()
             .id(SharedString::from(format!("work-{place}-{n}")))
             .flex()
             .items_center()
-            .gap(px(7.))
-            .min_h(px(22.))
-            .text_size(px(13.))
+            .gap(px(6.))
+            .min_h(px(20.))
+            .text_size(SMALL)
             .text_color(c(if text == AWAITING_APPROVAL { ASK } else { MUTED }))
             .tooltip(tip(format!("{} · {text}", short_label(agent))))
             .child(mark(agent, 12.0))
@@ -46,8 +61,7 @@ impl RoomWindow {
     pub fn remote_row(&self, at: usize, n: usize, pc: &Pc, room: &RoomSummary, cx: &Context<Self>) -> Div {
         let current = self.remote.as_ref().is_some_and(|remote| remote.is(&pc.id, &room.id));
         let asks = room.asking > 0;
-        let glyph = if room.workstream { glyph::WORKFLOW } else { glyph::MESSAGE_SQUARE };
-        let mark = if asks { icon(glyph::CIRCLE_ALERT, 15.0, ASK).into_any_element() } else if room.busy { spinner(14.0, self.beat).into_any_element() } else { icon(glyph, 15.0, FAINT).into_any_element() };
+        let mark = room_sign(room.workstream, asks, room.busy, self.beat);
         let label = format!("{} on {}", room.name, pc.name);
         let (pc_id, room_id) = (pc.id.clone(), room.id.clone());
         let line = named(row().id(SharedString::from(format!("remote-{at}-{n}"))), &label.clone().into())
@@ -55,13 +69,13 @@ impl RoomWindow {
             .aria_label(label.clone())
             .tab_index(0).focus_visible(ring)
             .cursor_pointer()
-            .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)))
+            .hover(|s| s.bg(c(TINT)).text_color(c(TEXT)))
             .when(current, |this| this.bg(c(HOVER)).text_color(c(TEXT)))
             .tooltip(tip(if asks { format!("{label} · Waiting for your approval") } else { label }))
             .on_click(cx.listener(move |this, _, window, cx| this.open_remote(&pc_id, &room_id, window, cx)))
             .child(mark)
             .child(div().flex_1().min_w_0().truncate().child(room.name.clone()))
-            .children(room.tasks.map(|tasks| div().flex_none().text_size(px(12.5)).text_color(c(MUTED)).child(format!("{}/{}", tasks.done, tasks.total))));
+            .children(room.tasks.map(|tasks| div().flex_none().text_size(SMALL).text_color(c(FAINT)).child(format!("{}/{}", tasks.done, tasks.total))));
         let work: &[Doing] = if room.busy { &room.work } else { &[] };
         div().child(line).child(agent_lines(&format!("{at}-{n}"), work.iter().map(|doing| (&doing.agent, doing.text.as_str()))))
     }
@@ -71,11 +85,10 @@ impl RoomWindow {
         let tasks = room.tasks();
         let done = tasks.iter().filter(|t| t.status == TaskStatus::Done).count();
         let current = at == self.open && self.room_shows();
-        let glyph = if room.is_workstream() { glyph::WORKFLOW } else { glyph::MESSAGE_SQUARE };
         let asks = self.live.asks.iter().any(|ask| ask.room_id == room.id);
         // What each agent there is doing now, so that work in other rooms can be followed too.
         let list = agent_lines(&format!("{at}"), self.live.work(room).iter().map(|line| (&line.agent, line.text.as_str())));
-        let mark = if asks { icon(glyph::CIRCLE_ALERT, 15.0, ASK).into_any_element() } else if self.live.busy(&room.id) { spinner(14.0, self.beat).into_any_element() } else { icon(glyph, 15.0, FAINT).into_any_element() };
+        let mark = room_sign(room.is_workstream(), asks, self.live.busy(&room.id), self.beat);
         if let Some(state) = self.browse.renaming.as_ref().filter(|_| current) {
             return div().child(self.render_renaming(state, cx)).child(list);
         }
@@ -86,16 +99,16 @@ impl RoomWindow {
             .aria_label(room.name.clone())
             .tab_index(0).focus_visible(ring)
             .cursor_pointer()
-            .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)))
+            .hover(|s| s.bg(c(TINT)).text_color(c(TEXT)))
             .when(current, |this| this.bg(c(HOVER)).text_color(c(TEXT)))
             .when(asks, |this| this.tooltip(tip("Waiting for your approval")))
             .on_click(cx.listener(move |this, _, window, cx| this.show(at, window, cx)))
             .child(mark)
             .child(div().flex_1().min_w_0().truncate().child(room.name.clone()))
-            .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(px(12.5)).text_color(c(MUTED)).child(format!("{done}/{}", tasks.len()))))
+            .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(SMALL).text_color(c(FAINT)).child(format!("{done}/{}", tasks.len()))))
             .when(current, |this| {
                 let label = if room.is_workstream() { "Rename workstream" } else { "Rename room" };
-                this.child(small_button("rename", glyph::PENCIL, 13.0, label).absolute().right(px(4.)).bg(c(HOVER)).opacity(0.0).group_hover("room", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(|this, _, window, cx| {
+                this.child(small_button("rename", glyph::PENCIL, 12.0, label).absolute().right(px(2.)).bg(c(HOVER)).opacity(0.0).group_hover("room", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.rename(window, cx);
                 })))
@@ -108,13 +121,13 @@ impl RoomWindow {
         let books = self.flipped("playbooks");
         let folder = room.workspace_path.as_deref();
         let list = div()
-            .px(px(10.))
-            .pb(px(14.))
-            .child(section("Rooms").child(div().flex_1()).child(small_button("archived", glyph::ARCHIVE, 15.0, "Archive and checkpoints").on_click(cx.listener(|this, _, window, cx| this.open_archive(window, cx)))))
+            .px(px(8.))
+            .pb(px(12.))
+            .child(section("Rooms").child(div().flex_1()).child(small_button("archived", glyph::ARCHIVE, 14.0, "Archive and checkpoints").on_click(cx.listener(|this, _, window, cx| this.open_archive(window, cx)))))
             .child(div().flex().flex_col().gap(px(1.)).children(chats.into_iter().map(|at| self.room_row(at, cx))))
-            .child(section("Workstreams").child(div().flex_1()).child(small_button("new-stream", glyph::PLUS, 17.0, "New workstream").on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx)))))
+            .child(section("Workstreams").child(div().flex_1()).child(small_button("new-stream", glyph::PLUS, 14.0, "New workstream").on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx)))))
             .when(streams.is_empty(), |this| this.child(
-                named(row().id("start-stream"), &"Start a workstream".into()).role(Role::Button).aria_label("Start a workstream").tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT))).tooltip(tip("Give agents a goal and let an orchestrator plan and check the work")).on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx))).child(icon(glyph::WORKFLOW, 15.0, FAINT)).child("Start a workstream"),
+                named(row().id("start-stream"), &"Start a workstream".into()).role(Role::Button).aria_label("Start a workstream").tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(c(TINT)).text_color(c(TEXT))).tooltip(tip("Give agents a goal and let an orchestrator plan and check the work")).on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx))).child(room_tile(true)).child("Start a workstream"),
             ))
             .child(div().flex().flex_col().gap(px(1.)).children(streams.into_iter().map(|at| self.room_row(at, cx))))
             .child(self.projects_heading(cx))
@@ -131,22 +144,22 @@ impl RoomWindow {
                     .aria_expanded(books)
                     .tab_index(0).focus_visible(ring)
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT)))
+                    .hover(|s| s.bg(c(TINT)).text_color(c(TEXT)))
                     .on_click(self.flip("playbooks".into(), cx))
-                    .child(icon(glyph::SPARKLES, 15.0, FAINT))
+                    .child(tile(glyph::SPARKLES, PINK, 20.0))
                     .child(div().flex_1().child("Playbooks"))
-                    .child(icon(if books { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 15.0, FAINT)),
+                    .child(icon(if books { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 14.0, FAINT)),
             )
             .when(books, |this| {
                 this.children(PLAYBOOKS.iter().enumerate().map(|(at, book)| {
                     let usable = room.workstream.is_none() && !self.live.busy(&room.id);
                     named(row().id(("playbook", at)), &book.name.into())
-                        .pl(px(35.))
-                        .text_size(px(13.))
+                        .pl(px(32.))
+                        .text_size(SMALL)
                         .text_color(c(MUTED))
                         .tooltip(tip(book.description))
                         .when(!usable, |this| this.opacity(0.45))
-                        .when(usable, |this| this.role(Role::Button).aria_label(book.name).tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(rgba(0xffffff08)).text_color(c(TEXT))).on_click(cx.listener(move |this, _, window, cx| {
+                        .when(usable, |this| this.role(Role::Button).aria_label(book.name).tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(c(TINT)).text_color(c(TEXT))).on_click(cx.listener(move |this, _, window, cx| {
                             let typed = this.prompt_text(cx);
                             this.start_playbook(at, without_playbook(&typed), window, cx);
                         })))
@@ -156,14 +169,14 @@ impl RoomWindow {
         let agents = PROVIDERS.iter().filter_map(|id| self.settings.providers.get(id)).filter(|cfg| cfg.enabled).map(|cfg| {
             let label = format!("{}, {} · {} · {}", short_label(&cfg.id), cfg.mode.as_str().to_uppercase(), cfg.model, cfg.role);
             crate::window::named(div().id(SharedString::from(format!("agent-{}", cfg.id))), &short_label(&cfg.id).to_owned().into())
-                .size(px(30.))
+                .size(px(28.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .border_1()
                 .border_color(c(EDGE))
-                .rounded(px(8.))
-                .bg(c(CARD))
+                .rounded(R_PART)
+                .bg(c(CANVAS))
                 .relative()
                 .role(Role::Button)
                 .aria_label(label.clone())
@@ -171,7 +184,7 @@ impl RoomWindow {
                 .cursor_pointer()
                 .hover(|s| s.border_color(c(EDGE_STRONG)))
                 .tooltip(tip(label))
-                .child(mark(&cfg.id, 17.0))
+                .child(mark(&cfg.id, 15.0))
                 .when(self.updates.iter().any(|cli| cli.id == cfg.id && cli.ready()), |this| this.child(div().absolute().top(px(-2.)).right(px(-2.)).size(px(7.)).rounded_full().bg(c(LIVE))))
                 .on_click(cx.listener({
                     let id = cfg.id.clone();
@@ -184,43 +197,60 @@ impl RoomWindow {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(c(RAIL))
-            .border_r_1()
-            .border_color(c(LINE))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(11.))
-                    .h(px(56.))
+                    .h(px(TOP))
                     .flex_none()
-                    .pl(px(21.))
-                    .pr(px(14.))
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(logo(25.0))
-                    .child(div().flex_1().child("AI Agent Room"))
+                    .pl(px(12.))
+                    .pr(px(8.))
+                    .child(crate::frame::handle(div().flex().flex_1().h_full().items_center().gap(px(8.)).font_weight(FontWeight::SEMIBOLD)).child(logo(20.0)).child("AI Agent Room"))
                     .child(icon_button("hide-sidebar", glyph::PANEL_LEFT, crate::here("Hide the sidebar · Ctrl B")).on_click(cx.listener(|this, _, _, cx| this.hide_bar(cx)))),
             )
             .child(
-                pressable("new-room", "New room")
+                div()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
                     .flex_none()
-                    .h(px(34.))
-                    .mx(px(10.))
-                    .px(px(11.))
-                    .border_1()
-                    .border_color(c(EDGE_STRONG))
-                    .rounded(px(8.))
-                    .bg(c(CARD))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|s| s.bg(c(HOVER)))
-                    .tooltip(tip(crate::keys("N")))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_room(window, cx)))
-                    .child(icon(glyph::PLUS, 16.0, TEXT))
-                    .child("New room"),
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .pt(px(2.))
+                    .child(
+                        pressable("open-search", "Search and commands")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(28.))
+                            .pl(px(8.))
+                            .pr(px(4.))
+                            .border_1()
+                            .border_color(c(EDGE))
+                            .rounded(R_PART)
+                            .bg(c(CANVAS))
+                            .text_color(c(FAINT))
+                            .hover(|s| s.border_color(c(EDGE_STRONG)).text_color(c(SOFT)))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
+                            .child(icon(glyph::SEARCH, 14.0, FAINT))
+                            .child(div().flex_1().child("Search"))
+                            .child(key_cap(crate::keys("K"))),
+                    )
+                    .child(
+                        pressable("new-room", "New room")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.))
+                            .rounded(R_PART)
+                            .bg(c(ACCENT))
+                            .focus_visible(outer_ring)
+                            .hover(|s| s.bg(c(ACCENT_HOVER)))
+                            .tooltip(tip(format!("New room · {}", crate::keys("N"))))
+                            .on_click(cx.listener(|this, _, window, cx| this.new_room(window, cx)))
+                            .child(icon(glyph::PLUS, 16.0, ON_ACCENT)),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(div().id("rooms").size_full().overflow_y_scrollbar().child(list)))
             .child(
@@ -229,16 +259,14 @@ impl RoomWindow {
                     .items_center()
                     .justify_between()
                     .flex_none()
-                    .min_h(px(53.))
+                    .min_h(px(44.))
                     .py(px(8.))
-                    .px(px(14.))
-                    .border_t_1()
-                    .border_color(c(LINE))
-                    .child(div().flex().flex_wrap().gap(px(7.)).children(agents).when(!self.settings.providers.values().any(|cfg| cfg.enabled), |this| this.child(crate::menu::small("connect-agent", "Connect an agent", false).child("Connect an agent").on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Agents, window, cx))))))
+                    .px(px(8.))
+                    .child(div().flex().flex_wrap().gap(px(4.)).children(agents).when(!self.settings.providers.values().any(|cfg| cfg.enabled), |this| this.child(crate::menu::small("connect-agent", "Connect an agent", false).child("Connect an agent").on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Agents, window, cx))))))
                     .child(
                         div()
                             .flex()
-                            .gap(px(4.))
+                            .gap(px(2.))
                             .child(icon_button("settings-button", glyph::SETTINGS_2, format!("Settings · {}", crate::keys(","))).on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Agents, window, cx))))
                             .child(icon_button("guide", glyph::CIRCLE_HELP, "Quick guide").on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Guide, window, cx)))),
                     ),

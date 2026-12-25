@@ -37,7 +37,7 @@ fn picture(path: &str) -> Option<String> {
         "state/doing.svg" => stroked(16, "1.5", r#"<circle cx="8" cy="8" r="6.6"/><path stroke="none" fill="black" d="M8 3.6a4.4 4.4 0 0 1 0 8.8Z"/>"#),
         "state/blocked.svg" => stroked(16, "1.5", r#"<circle cx="8" cy="8" r="6.6"/><path stroke="none" fill="black" d="M8 3.6A4.4 4.4 0 1 1 3.6 8H8Z"/>"#),
         "state/check.svg" => stroked(16, "1.5", r#"<path d="m5.2 8.2 2 2 3.6-4"/>"#),
-        _ => stroked(24, "2", glyph::ALL.iter().find(|g| g.path == path)?.body),
+        _ => stroked(24, "1.8", glyph::ALL.iter().find(|g| g.path == path)?.body),
     })
 }
 
@@ -59,14 +59,14 @@ pub fn icon(glyph: Glyph, size: f32, color: u32) -> Svg {
 }
 
 pub fn logo(size: f32) -> Div {
-    div().size(px(size)).flex_none().rounded(px(size * 0.27)).bg(c(0xf4f4f5)).child(svg().path("logo.svg").size(px(size)).text_color(c(INK)))
+    div().size(px(size)).flex_none().rounded(px(size * 0.27)).bg(c(TEXT)).child(svg().path("logo.svg").size(px(size)).text_color(c(CANVAS)))
 }
 
 pub fn mark(id: &ProviderId, size: f32) -> Svg {
     let (path, color) = match id {
-        ProviderId::Claude => ("mark/claude.svg", 0xf08a64),
-        ProviderId::ChatGpt => ("mark/chatgpt.svg", 0x4fd6a1),
-        ProviderId::Gemini => ("mark/gemini.svg", 0x7da7ff),
+        ProviderId::Claude => ("mark/claude.svg", CLAUDE),
+        ProviderId::ChatGpt => ("mark/chatgpt.svg", CHATGPT),
+        ProviderId::Gemini => ("mark/gemini.svg", GEMINI),
         ProviderId::Ollama => (glyph::BOX.path, MUTED),
         ProviderId::OpenRouter => (glyph::WAYPOINTS.path, MUTED),
         // An agent that a newer version added.
@@ -77,20 +77,39 @@ pub fn mark(id: &ProviderId, size: f32) -> Svg {
 
 /// An agent's mark on its own tile.
 pub fn mark_tile(id: Option<&ProviderId>, size: f32) -> Div {
-    div().size(px(32.)).flex_none().flex().items_center().justify_center().border_1().border_color(c(EDGE)).rounded(px(8.)).bg(c(RAISED)).child(match id {
-        Some(id) => mark(id, size),
-        None => icon(glyph::BOT, size, SOFT),
+    div().size(px(size)).flex_none().flex().items_center().justify_center().border_1().border_color(c(EDGE)).rounded(R_PART).bg(c(CARD)).child(match id {
+        Some(id) => mark(id, (size * 0.58).round()),
+        None => icon(glyph::BOT, (size * 0.58).round(), SOFT),
     })
 }
 
-/// An empty circle to do, half full in progress, three quarters and amber when blocked, a check when done.
+/// A small picture on its own colour, so that a list can be told apart at a glance.
+pub fn tile(glyph: Glyph, hue: Hue, size: f32) -> Div {
+    div().size(px(size)).flex_none().flex().items_center().justify_center().rounded(R_SIGN).bg(c(hue.1)).child(icon(glyph, (size * 0.64).round(), hue.0))
+}
+
+/// A word on its own colour, for the state that something is in.
+pub fn sign(text: impl Into<SharedString>, hue: Hue) -> Div {
+    plate(hue).child(text.into())
+}
+
+/// The same with a picture in front of the word.
+pub fn picture_sign(glyph: Glyph, text: &'static str, hue: Hue) -> Div {
+    plate(hue).child(icon(glyph, 14.0, hue.0)).child(text)
+}
+
+fn plate(hue: Hue) -> Div {
+    div().flex().flex_none().items_center().gap(px(4.)).h(px(20.)).px(px(6.)).rounded(R_SIGN).bg(c(hue.1)).text_size(SMALL).font_weight(FontWeight::MEDIUM).text_color(c(hue.0)).whitespace_nowrap()
+}
+
+/// An empty circle to do, half full and blue in progress, three quarters and amber when blocked, a green check when done.
 pub fn state_icon(state: &TaskStatus) -> AnyElement {
     let draw = |path: &'static str, color| svg().path(path).size(px(16.)).flex_none().text_color(c(color));
     match state {
-        TaskStatus::Doing => draw("state/doing.svg", LIVE).into_any_element(),
+        TaskStatus::Doing => draw("state/doing.svg", FOCUS).into_any_element(),
         TaskStatus::Blocked => draw("state/blocked.svg", ASK).into_any_element(),
-        TaskStatus::Done => div().size(px(16.)).flex_none().flex().items_center().justify_center().child(div().size(px(14.7)).rounded_full().bg(c(EDGE_STRONG)).child(draw("state/check.svg", BODY).ml(px(-0.65)).mt(px(-0.65)))).into_any_element(),
-        _ => draw("state/todo.svg", 0x5c5c65).into_any_element(),
+        TaskStatus::Done => div().size(px(16.)).flex_none().rounded_full().bg(c(GREEN_TINT)).child(draw("state/check.svg", LIVE)).into_any_element(),
+        _ => draw("state/todo.svg", EMPTY).into_any_element(),
     }
 }
 
@@ -124,7 +143,7 @@ pub fn arc(size: f32, stroke: f32, from: f32, share: f32, track: Hsla, color: Hs
 
 /// The thin ring that means an agent is working. The window's clock turns it, so it costs nothing in between.
 pub fn spinner(size: f32, beat: usize) -> impl IntoElement {
-    arc(size, 2.0, (beat % 8) as f32 / 8.0, 0.25, rgba(0x4fd6a138).into(), c(LIVE))
+    arc(size, 2.0, (beat % 8) as f32 / 8.0, 0.25, c(EDGE_STRONG), c(FOCUS))
 }
 
 #[cfg(test)]

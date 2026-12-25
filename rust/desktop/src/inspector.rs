@@ -3,9 +3,10 @@
 use crate::glyphs as glyph;
 use crate::icons::{icon, mark, spinner};
 use crate::text::answer;
+use crate::menu::tab;
 use crate::theme::*;
 use crate::topbar::badge;
-use crate::window::{RoomWindow, heading, icon_button, pressable, tip};
+use crate::window::{RoomWindow, heading, icon_button, page, pressable, tip};
 use agent_room_core::workstream::model_name;
 use gpui_kit::component::input::{Input, Textarea};
 use agent_room_core::catalog::short_label;
@@ -28,12 +29,12 @@ pub enum Panel {
 }
 
 fn words(color: u32, text: impl Into<SharedString>) -> Div {
-    div().text_size(px(13.5)).line_height(px(20.)).text_color(c(color)).child(text.into())
+    div().text_size(BASE).line_height(px(19.)).text_color(c(color)).child(text.into())
 }
 
 /// One line of a list, with a hairline under it.
 fn item() -> Div {
-    div().py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(20.3))
+    div().py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(19.))
 }
 
 impl RoomWindow {
@@ -53,31 +54,24 @@ impl RoomWindow {
         let bar = div()
             .flex()
             .items_center()
-            .gap(px(2.))
             .flex_none()
-            .h(px(52.))
-            .px(px(12.))
+            .h(px(40.))
+            .px(px(8.))
             .border_b_1()
             .border_color(c(LINE))
             .children(tabs.into_iter().filter(|tab| stream || tab.0 != Panel::Tasks).map(|(id, label, glyph)| {
                 let on = panel == id;
-                pressable(SharedString::from(format!("panel-{label}")), label)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.))
-                    .h(px(30.))
-                    .min_w(px(32.))
-                    .px(px(if on { 11. } else { 8. }))
-                    .rounded(px(7.))
-                    .when(on, |this| this.bg(c(HOVER)))
-                    .hover(|s| s.bg(c(HOVER)))
-                    .when(!on, |this| this.tooltip(tip(label)))
+                // Every name shows where there is room for all of them.
+                let named = on || self.fits.panel >= 700.0 || self.fits.alone && self.fits.top() >= 700.0;
+                tab(SharedString::from(format!("panel-{label}")), label, on)
+                    .group("tab")
+                    .h_full()
+                    .px(px(8.))
+                    .when(!named, |this| this.tooltip(tip(label)))
                     .on_click(cx.listener(move |this, _, window, cx| if id == Panel::GitHub { this.open_beside(window, cx) } else { this.set_panel(Some(id), cx) }))
-                    .child(icon(glyph, 16.0, if on { TEXT } else { MUTED }))
-                    .when(on, |this| this.child(label))
-                    .when(id == Panel::Changes && pending > 0, |this| this.child(if on { badge(pending) } else { badge(pending).absolute().top(px(-3.)).right(px(-1.)) }))
+                    .child(icon(glyph, 16.0, if on { TEXT } else { MUTED }).group_hover("tab", |s| s.text_color(c(TEXT))))
+                    .when(named, |this| this.child(label))
+                    .when(id == Panel::Changes && pending > 0, |this| this.child(if named { badge(pending) } else { badge(pending).absolute().top(px(4.)).right(px(-2.)) }))
             }))
             .child(div().flex_1())
             .child(icon_button("close-panel", glyph::X, "Close the side panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(None, cx))));
@@ -87,25 +81,22 @@ impl RoomWindow {
         let body = match panel {
             Panel::Tasks => self.render_tasks_panel(room, cx),
             Panel::Side => self.side_chat(room, cx),
-            Panel::Memory => div().flex().flex_col().gap(px(22.)).child(self.project_memory(room, cx)).child(self.memory_panel(room, cx)),
+            Panel::Memory => div().flex().flex_col().gap(px(20.)).child(self.project_memory(room, cx)).child(self.memory_panel(room, cx)),
             Panel::Changes => self.render_changes_panel(room, cx),
             Panel::Terminal => self.terminal_panel(room, cx),
             Panel::Costs => self.costs_panel(room, window, cx),
             Panel::GitHub => self.github_panel(cx),
         };
         let foot = (panel == Panel::Side).then(|| self.side_box(room, cx));
-        div()
-            .flex()
-            .flex_col()
-            .h_full()
-            .map(|this| if self.fits.alone { this.flex_1().min_w_0() } else { this.flex_none().w(px(self.fits.panel)).border_l_1().border_color(c(LINE)) })
+        page()
+            .when(!self.fits.alone, |this| this.flex_none().w(px(self.fits.panel - GAP)))
             .child(bar)
             .child(div().flex_1().min_h_0().map(|this| match panel {
                 // The terminal's output scrolls by itself.
-                Panel::Terminal => this.child(body.p(px(18.))),
-                Panel::Side => this.child(body.p(px(18.)).id("side-list").size_full().overflow_y_scroll().track_scroll(&self.side_list).vertical_scrollbar(&self.side_list)),
+                Panel::Terminal => this.child(body.p(px(12.))),
+                Panel::Side => this.child(body.p(px(12.)).id("side-list").size_full().overflow_y_scroll().track_scroll(&self.side_list).vertical_scrollbar(&self.side_list)),
                 // Every room and panel has its own place to scroll to.
-                _ => this.child(div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("body-{panel:?}-{}", room.id))).child(body.p(px(18.)))),
+                _ => this.child(div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("body-{panel:?}-{}", room.id))).child(body.p(px(12.)))),
             }))
             .children(foot)
     }
@@ -121,8 +112,8 @@ impl RoomWindow {
             } else {
                 ("Ask on the side", "Ask about this conversation without adding to it. Nothing here changes files. You can also type /btw in the message box.", ["Summarize this conversation", "What is left to do?", "Is anything risky in these changes?"])
             };
-            return div().child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(title)).child(words(MUTED, about).mt(px(3.)).mb(px(12.))).children(ideas.map(|idea| {
-                pressable(idea, idea).w_full().py(px(9.)).border_t_1().border_color(c(LINE)).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).child(idea).on_click(cx.listener(move |this, _, window, cx| this.ask_side(idea.into(), window, cx)))
+            return div().child(div().text_size(READ).font_weight(FontWeight::MEDIUM).child(title)).child(words(MUTED, about).mt(px(2.)).mb(px(12.))).children(ideas.map(|idea| {
+                pressable(idea, idea).w_full().py(px(8.)).border_t_1().border_color(c(LINE)).text_color(c(SOFT)).hover(|s| s.text_color(c(TEXT))).child(idea).on_click(cx.listener(move |this, _, window, cx| this.ask_side(idea.into(), window, cx)))
             }));
         }
         // A new question comes to the top, with its answer under it.
@@ -136,7 +127,7 @@ impl RoomWindow {
             .map(|message| {
                 if message.role != MessageRole::User {
                     let text = self.answer_text(&message.id, &message.content);
-                    return answer(SharedString::from(format!("side-{}", message.id)), text, 14.0, cx).into_any_element();
+                    return answer(SharedString::from(format!("side-{}", message.id)), text, 13.0, cx).into_any_element();
                 }
                 let passed = match &message.passed {
                     Some(SidePassed::Read) => Some("Passed to the orchestrator"),
@@ -150,18 +141,18 @@ impl RoomWindow {
                         div()
                             .min_w_0()
                             .max_w(relative(0.88))
-                            .px(px(13.))
+                            .px(px(12.))
                             .py(px(8.))
-                            .rounded(px(14.))
-                            .bg(c(LINE))
-                            .line_height(px(21.))
+                            .rounded(R_SHEET)
+                            .bg(c(HOVER))
+                            .line_height(px(20.))
                             .child(message.content.clone())
-                            .children(passed.map(|text| div().mt(px(3.)).text_size(px(13.)).text_color(c(LIVE)).child(text))),
+                            .children(passed.map(|text| div().mt(px(2.)).text_size(SMALL).text_color(c(LIVE)).child(text))),
                     )
                     .into_any_element()
             })
             .collect();
-        div().flex().flex_col().gap(px(17.)).children(messages.into_iter().map(|message| div().flex_none().w_full().child(message))).when(asking, |this| this.child(div().flex().flex_none().items_center().gap(px(8.)).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child("Looking…")))
+        div().flex().flex_col().gap(px(16.)).children(messages.into_iter().map(|message| div().flex_none().w_full().child(message))).when(asking, |this| this.child(div().flex().flex_none().items_center().gap(px(8.)).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child("Looking…")))
     }
 
     /// Where a side question is written, and who answers it.
@@ -171,8 +162,8 @@ impl RoomWindow {
         let lead = connected.iter().find(|a| a.id == room.lead_provider).or(connected.first()).map(|a| (a.id.clone(), short_label(&a.id).to_owned()));
         let agent = room.workstream.as_ref().map(|s| (s.orchestrator.provider_id.clone(), model_name(&s.orchestrator))).or(lead);
         let ready = agent.is_some() && !self.writing.side.read(cx).value().trim().is_empty();
-        let send = |id: &'static str, label: &'static str| pressable(id, label).size(px(30.)).flex_none().flex().items_center().justify_center().rounded(px(8.)).tooltip(tip(label));
-        div().flex_none().mx(px(18.)).mb(px(18.)).pt(px(11.)).pr(px(9.)).pb(px(9.)).pl(px(13.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(12.)).bg(c(RAISED)).child(div().mx(px(-10.)).child(Textarea::new(&self.writing.side).appearance(false).bordered(false).p_0().aria_label("Side chat question").text_size(px(14.)).line_height(px(21.)))).child(
+        let send = |id: &'static str, label: &'static str| pressable(id, label).size(px(28.)).flex_none().flex().items_center().justify_center().rounded_full().tooltip(tip(label));
+        div().flex_none().mx(px(12.)).mb(px(12.)).pt(px(8.)).pr(px(8.)).pb(px(8.)).pl(px(12.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_CARD).bg(c(RAISED)).child(div().mx(px(-8.)).child(Textarea::new(&self.writing.side).appearance(false).bordered(false).p_0().aria_label("Side chat question").text_size(BASE).line_height(px(20.)))).child(
             div()
                 .flex()
                 .items_center()
@@ -184,11 +175,11 @@ impl RoomWindow {
                     None => this.child(div().flex_1().child("Connect an agent first")),
                 })
                 .child(if asking {
-                    send("side-stop", "Stop the answer").bg(c(PAPER)).child(div().size(px(10.)).rounded(px(2.)).bg(c(INK))).on_click(cx.listener(|this, _, window, cx| this.stop_side(window, cx)))
+                    send("side-stop", "Stop the answer").bg(c(ACCENT)).child(div().size(px(10.)).rounded(R_MARK).bg(c(ON_ACCENT))).on_click(cx.listener(|this, _, window, cx| this.stop_side(window, cx)))
                 } else if ready {
-                    send("side-ask", "Ask · Enter").bg(c(PAPER)).child(icon(glyph::ARROW_UP, 17.0, INK)).on_click(cx.listener(|this, _, window, cx| this.submit_side(window, cx)))
+                    send("side-ask", "Ask · Enter").bg(c(ACCENT)).child(icon(glyph::ARROW_UP, 16.0, ON_ACCENT)).on_click(cx.listener(|this, _, window, cx| this.submit_side(window, cx)))
                 } else {
-                    send("side-ask", "Ask · Enter").bg(c(EDGE)).cursor_default().child(icon(glyph::ARROW_UP, 17.0, 0x77777f))
+                    send("side-ask", "Ask · Enter").bg(c(EDGE)).cursor_default().child(icon(glyph::ARROW_UP, 16.0, OFF))
                 }),
         )
     }
@@ -208,8 +199,8 @@ impl RoomWindow {
             item()
                 .flex()
                 .items_start()
-                .gap(px(9.))
-                .child(div().pt(px(3.)).child(note.by.as_ref().map_or_else(|| icon(glyph::PENCIL, 13.0, FAINT), |by| mark(by, 13.0))))
+                .gap(px(8.))
+                .child(div().pt(px(2.)).child(note.by.as_ref().map_or_else(|| icon(glyph::PENCIL, 14.0, FAINT), |by| mark(by, 13.0))))
                 .child(div().flex_1().min_w_0().child(note.text.clone()))
                 .child(crate::window::small_button(SharedString::from(format!("forget-{id}")), glyph::X, 13.0, "Forget this").on_click(cx.listener(move |this, _, window, cx| {
                     let (id, folder) = (id.clone(), folder.clone());
@@ -220,9 +211,9 @@ impl RoomWindow {
                 })))
         });
         div()
-            .child(heading("Project memory").child(div().text_size(px(13.)).text_color(c(FAINT)).child("Every room in this folder")))
+            .child(heading("Project memory").child(div().text_size(SMALL).text_color(c(FAINT)).child("Every room in this folder")))
             .when(notes.is_empty(), |this| this.child(words(MUTED, "Nothing yet. Agents remember lasting facts here, or write one yourself.")))
             .children(rows)
-            .child(div().mt(px(9.)).child(Input::new(&self.writing.note).aria_label("Remember for this project")))
+            .child(div().mt(px(8.)).child(Input::new(&self.writing.note).aria_label("Remember for this project")))
     }
 }

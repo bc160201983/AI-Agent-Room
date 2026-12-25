@@ -122,16 +122,16 @@ impl RoomWindow {
         let Some(overview) = page.overview.clone() else { return div() };
         let (number, open) = (pull.line.number, pull.line.open);
         let worker = page.rooms.iter().find(|worker| worker.pull == Some(number)).cloned();
-        let state = if pull.line.merged { signed_chip(glyph::GIT_MERGE, "Merged", SOFT) } else if !open { chip("Closed", SOFT) } else if pull.line.draft { chip("Draft", SOFT) } else { signed_chip(glyph::GIT_PULL_REQUEST, "Open", LIVE) };
+        let state = if pull.line.merged { signed_chip(glyph::GIT_MERGE, "Merged", VIOLET) } else if !open { chip("Closed", RED) } else if pull.line.draft { chip("Draft", GREY) } else { signed_chip(glyph::GIT_PULL_REQUEST, "Open", GREEN) };
         let url = pull.url.clone();
-        let code = |text: &str| div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).text_color(c(MUTED)).child(text.to_owned());
+        let code = |text: &str| div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(MUTED)).child(text.to_owned());
         let busy = self.sending(&format!("closePull{number}")) || self.sending(&format!("reopenPull{number}"));
         let close = quiet("close-pull", if busy { "One moment…" } else if open { "Close" } else { "Open it again" }).on_click(cx.listener(move |this, _, window, cx| {
             let (act, said) = if open { (Act::ClosePull { number }, "Pull request closed. Its branch stays.") } else { (Act::ReopenPull { number }, "Pull request opened again.") };
             this.on_page(act, said, window, cx, |this, _, window, cx| this.read_shown(window, cx));
         }));
         let there = worker.as_ref().is_some_and(|worker| self.place(&worker.room).is_some());
-        let ask = small("ask-changes", "Ask for changes", false).min_h(px(30.)).text_size(px(13.)).child(icon(glyph::MESSAGE_SQUARE, 14.0, SOFT)).child("Ask for changes").map(|this| if there {
+        let ask = small("ask-changes", "Ask for changes", false).min_h(px(28.)).text_size(SMALL).child(icon(glyph::MESSAGE_SQUARE, 14.0, SOFT)).child("Ask for changes").map(|this| if there {
             this.tooltip(tip("Tells the agents that made this what to change")).on_click(cx.listener(|this, _, window, cx| this.ask_changes(window, cx)))
         } else {
             this.opacity(0.45).cursor_default().tooltip(tip("No room in this app made this pull request."))
@@ -142,7 +142,7 @@ impl RoomWindow {
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.))
-                .mt(px(9.))
+                .mt(px(8.))
                 .child(state)
                 .child(code(&pull.line.branch))
                 .child(aside("into"))
@@ -174,8 +174,8 @@ impl RoomWindow {
             .child(
                 div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("read-pull-{}-{number}", page.line.repo))).child(
                     div()
-                        .px(px(28.))
-                        .pt(px(22.))
+                        .px(px(24.))
+                        .pt(px(20.))
                         .pb(px(24.))
                         .child(head)
                         .child(div().mt(px(20.)).child(body))
@@ -192,7 +192,7 @@ impl RoomWindow {
         let number = pull.line.number;
         let label = format!("Merge into {}", pull.line.base);
         let sending = self.sending(&format!("merge{number}"));
-        let look = button("merge", label.clone(), true).min_h(px(30.)).child(icon(glyph::GIT_MERGE, 14.0, INK)).child(if sending { "Merging…".to_owned() } else { label });
+        let look = button("merge", label.clone(), true).min_h(px(28.)).child(icon(glyph::GIT_MERGE, 14.0, ON_ACCENT)).child(if sending { "Merging…".to_owned() } else { label });
         let (true, Some(way)) = (may_merge(pull) && !sending, ways.first().cloned()) else { return look.opacity(0.45).cursor_default().tooltip(tip(why_not(pull, sending))) };
         let (repo, head, words) = (repo.to_owned(), pull.head.clone(), merge_words(pull));
         look.on_click(cx.listener(move |this, _, window, cx| this.be_sure(format!("Merge #{number}?"), words.clone(), "Merge", &repo, Act::Merge { number, head: head.clone(), way: way.clone() }, "Merged.", window, cx)))
@@ -210,7 +210,7 @@ impl RoomWindow {
         let done = tasks.iter().filter(|task| task.status == TaskStatus::Done).count();
         let none = pull.reviews.is_empty() && pull.parts.iter().all(|check| check.state == Standing::None);
         card()
-            .child(card_head().child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(title)).child(div().text_size(px(13.)).text_color(c(color)).child(about)))
+            .child(card_head().child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(title)).child(div().text_size(SMALL).text_color(c(color)).child(about)))
             .children(reviews)
             .children(checks)
             .when(!tasks.is_empty(), |this| {
@@ -229,8 +229,8 @@ impl RoomWindow {
         let open = self.patches_open(number);
         let line = |file: &Changed| {
             card_line()
-                .child(icon(glyph::FILE_PEN_LINE, 15.0, MUTED))
-                .child(div().id(SharedString::from(format!("file-{}", file.path))).flex_1().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).tooltip(tip(file.path.clone())).child(file.path.clone()))
+                .child(icon(glyph::FILE_PEN_LINE, 14.0, MUTED))
+                .child(div().id(SharedString::from(format!("file-{}", file.path))).flex_1().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).tooltip(tip(file.path.clone())).child(file.path.clone()))
                 .child(counts(file.added, file.removed))
         };
         let more = pull.count.saturating_sub(pull.files.len() as u64);
@@ -292,7 +292,7 @@ impl RoomWindow {
                 this.read_patches(number, window, cx);
                 cx.notify();
             }));
-            return vec![card().mt(px(20.)).child(card_head().pr(px(6.)).child(icon(glyph::CIRCLE_ALERT, 15.0, ASK)).child(div().flex_1().min_w_0().child(problem.clone())).child(again)).into_any_element()];
+            return vec![card().mt(px(20.)).child(card_head().pr(px(6.)).child(icon(glyph::CIRCLE_ALERT, 14.0, ASK)).child(div().flex_1().min_w_0().child(problem.clone())).child(again)).into_any_element()];
         }
         let Some(patches) = project.patches.get(&number) else { return vec![at_work("Reading the changes…", self.beat).mt(px(20.)).into_any_element()] };
         patches
@@ -300,14 +300,14 @@ impl RoomWindow {
             .enumerate()
             .map(|(at, (patch, lines))| {
                 card()
-                    .mt(px(14.))
-                    .child(card_head().child(icon(glyph::FILE_PEN_LINE, 15.0, MUTED)).child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(patch.path.clone())).child(aside(match patch.status.as_str() {
+                    .mt(px(12.))
+                    .child(card_head().child(icon(glyph::FILE_PEN_LINE, 14.0, MUTED)).child(div().flex_1().min_w_0().truncate().text_size(SMALL).child(patch.path.clone())).child(aside(match patch.status.as_str() {
                         "added" => "New file",
                         "removed" => "Deleted",
                         "renamed" => "Renamed",
                         _ => "",
                     })).child(counts(patch.added, patch.removed)))
-                    .child(div().border_t_1().border_color(c(LINE)).child(if lines.is_empty() { aside("GitHub shows no lines for this file. It may be a picture, or too large.").p(px(13.)).into_any_element() } else { diff_lines(format!("patch-{number}-{at}"), lines.clone(), 420.0, cx).into_any_element() }))
+                    .child(div().border_t_1().border_color(c(LINE)).child(if lines.is_empty() { aside("GitHub shows no lines for this file. It may be a picture, or too large.").p(px(12.)).into_any_element() } else { diff_lines(format!("patch-{number}-{at}"), lines.clone(), 420.0, cx).into_any_element() }))
                     .when(patch.cut, |this| this.child(card_line().child(aside("The rest is on github.com."))))
                     .into_any_element()
             })
@@ -329,23 +329,23 @@ impl RoomWindow {
     fn asking_box(&self, number: u64, cx: &Context<Self>) -> Div {
         let Some(project) = &self.github.open else { return div() };
         let ready = !project.fields.reply.read(cx).value().trim().is_empty() && !self.sending(&format!("wanted{number}"));
-        div().flex_none().px(px(28.)).pb(px(18.)).child(
+        div().flex_none().px(px(24.)).pb(px(16.)).child(
             div()
                 .border_1()
                 .border_color(c(EDGE_STRONG))
-                .rounded(px(13.))
+                .rounded(R_SHEET)
                 .bg(c(CARD))
-                .px(px(14.))
+                .px(px(12.))
                 .pt(px(12.))
-                .pb(px(9.))
+                .pb(px(8.))
                 .child(aside("What should the agents change?").mb(px(6.)))
-                .child(div().mx(px(-10.)).child(gpui_kit::component::input::Textarea::new(&project.fields.reply).appearance(false).bordered(false).p_0().aria_label("What to change").text_size(px(14.5)).line_height(px(22.))))
+                .child(div().mx(px(-8.)).child(gpui_kit::component::input::Textarea::new(&project.fields.reply).appearance(false).bordered(false).p_0().aria_label("What to change").text_size(BASE).line_height(px(20.))))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .mt(px(10.))
+                        .mt(px(8.))
                         .child(aside("This goes to the agents here, not to GitHub.").flex_1())
                         .child(quiet("dont-ask", "Cancel").on_click(cx.listener(|this, _, window, cx| {
                             this.keep_typed(window, cx);
@@ -355,7 +355,7 @@ impl RoomWindow {
                             this.fill_reply(window, cx);
                             cx.notify();
                         })))
-                        .child(small("send-changes", "Send to the agents", true).min_h(px(30.)).text_size(px(13.)).when(!ready, |this| this.opacity(0.45)).child("Send to the agents").on_click(cx.listener(move |this, _, window, cx| this.send_changes(number, window, cx)))),
+                        .child(small("send-changes", "Send to the agents", true).min_h(px(28.)).text_size(SMALL).when(!ready, |this| this.opacity(0.45)).child("Send to the agents").on_click(cx.listener(move |this, _, window, cx| this.send_changes(number, window, cx)))),
                 ),
         )
     }
@@ -411,9 +411,9 @@ impl RoomWindow {
                 })).into_any_element()
             }, cx)
         };
-        let make = button("make-pull", "Make pull request", true).min_h(px(30.)).when(!ready || sending, |this| this.opacity(0.45)).child(if sending { "Making it…" } else { "Make pull request" });
+        let make = button("make-pull", "Make pull request", true).min_h(px(28.)).when(!ready || sending, |this| this.opacity(0.45)).child(if sending { "Making it…" } else { "Make pull request" });
         self.form("New pull request", cx)
-            .child(div().flex().flex_wrap().items_center().gap(px(10.)).mt(px(12.)).child(aside("From")).child(pick("from", &project.from, true)).child(aside("into")).child(pick("into", &project.into, false)).child(div().flex_1()).child(quiet("drop-form", "Cancel").on_click(cx.listener(|this, _, window, cx| this.drop_form(window, cx)))).child(make.on_click(cx.listener(|this, _, window, cx| this.make_pull(window, cx)))))
+            .child(div().flex().flex_wrap().items_center().gap(px(8.)).mt(px(12.)).child(aside("From")).child(pick("from", &project.from, true)).child(aside("into")).child(pick("into", &project.into, false)).child(div().flex_1()).child(quiet("drop-form", "Cancel").on_click(cx.listener(|this, _, window, cx| this.drop_form(window, cx)))).child(make.on_click(cx.listener(|this, _, window, cx| this.make_pull(window, cx)))))
             .child(aside("The branch has to be on GitHub already. Work that agents did in a room here is easier from that room: its GitHub panel sends the branch too.").mt(px(12.)))
     }
 
@@ -441,7 +441,7 @@ fn patches_key(number: u64) -> String {
 
 /// How many lines came and went.
 pub(super) fn counts(added: u64, removed: u64) -> Div {
-    div().flex().flex_none().gap(px(8.)).text_size(px(13.)).child(div().text_color(c(LIVE)).child(format!("+{added}"))).child(div().text_color(c(BAD)).child(format!("−{removed}")))
+    div().flex().flex_none().gap(px(8.)).text_size(SMALL).child(div().text_color(c(LIVE)).child(format!("+{added}"))).child(div().text_color(c(BAD)).child(format!("−{removed}")))
 }
 
 #[cfg(test)]

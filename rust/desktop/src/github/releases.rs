@@ -27,15 +27,15 @@ fn name_beside(tag: &str, name: &str) -> String {
     rest.trim_start_matches([':', '-', '–', '—', ' ']).to_owned()
 }
 
-fn release_row(tag: String, name: String, about: String, draft: bool, kind: Option<(&'static str, u32)>, on: bool) -> Stateful<Div> {
+fn release_row(tag: String, name: String, about: String, draft: bool, kind: Option<(&'static str, Hue)>, on: bool) -> Stateful<Div> {
     entry(SharedString::from(format!("release-{tag}-{draft}")), format!("Release {tag}").into(), on)
         .child(sign(if draft { glyph::PENCIL } else { glyph::TAG }, if draft { ASK } else { FAINT }))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().flex().gap(px(6.)).text_size(px(14.)).line_height(px(21.)).text_color(c(if on { TEXT } else { BODY })).child(div().flex_none().when(on, |this| this.font_weight(FontWeight::MEDIUM)).child(tag)).child(div().min_w_0().truncate().text_color(c(MUTED)).child(name)))
-                .child(div().truncate().text_size(px(13.)).line_height(px(19.)).text_color(c(MUTED)).child(about)),
+                .child(div().flex().gap(px(6.)).text_size(BASE).line_height(px(20.)).text_color(c(if on { TEXT } else { BODY })).child(div().flex_none().when(on, |this| this.font_weight(FontWeight::MEDIUM)).child(tag)).child(div().min_w_0().truncate().text_color(c(MUTED)).child(name)))
+                .child(div().truncate().text_size(SMALL).line_height(px(18.)).text_color(c(MUTED)).child(about)),
         )
         .children(kind.map(|(text, color)| chip(text, color)))
 }
@@ -51,7 +51,7 @@ impl RoomWindow {
         let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(new) = &page.release {
             let sending = page.jobs.iter().any(|job| job == "release");
-            rows.push(release_row(if new.tag.is_empty() { "No version yet".into() } else { new.tag.clone() }, "not published".into(), if sending { "On its way to GitHub…" } else { "Only on this PC" }.into(), true, Some(("Draft", ASKS)), making).on_click(cx.listener(|this, _, window, cx| {
+            rows.push(release_row(if new.tag.is_empty() { "No version yet".into() } else { new.tag.clone() }, "not published".into(), if sending { "On its way to GitHub…" } else { "Only on this PC" }.into(), true, Some(("Draft", AMBER)), making).on_click(cx.listener(|this, _, window, cx| {
                 if let Some(project) = &mut this.github.open {
                     project.making = Some(Making::Release);
                 }
@@ -71,7 +71,7 @@ impl RoomWindow {
             })).into_any_element()
         }));
         let empty = rows.is_empty();
-        let list = div().w(relative(0.36)).min_w(px(270.)).max_w(px(400.)).flex_none().h_full().border_r_1().border_color(c(LINE)).child(div().id("release-list").size_full().overflow_y_scrollbar().child(div().py(px(10.)).children(rows).when(empty, |this| this.child(aside("No releases yet.").px(px(22.)).py(px(10.))))));
+        let list = div().w(relative(0.36)).min_w(px(270.)).max_w(px(400.)).flex_none().h_full().border_r_1().border_color(c(LINE)).child(div().id("release-list").size_full().overflow_y_scrollbar().child(div().py(px(8.)).children(rows).when(empty, |this| this.child(aside("No releases yet.").px(px(20.)).py(px(8.))))));
         let right = if making {
             match page.release.clone() {
                 Some(new) => self.release_form(page, &new, cx),
@@ -97,8 +97,8 @@ impl RoomWindow {
         let title = if release.name.trim().is_empty() { release.tag.clone() } else { release.name.clone() };
         div().flex_1().min_w_0().child(div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("release-body-{}", release.tag))).child(
             div()
-                .px(px(28.))
-                .pt(px(22.))
+                .px(px(24.))
+                .pt(px(20.))
                 .pb(px(24.))
                 .child(headline(title, None))
                 .child(
@@ -106,13 +106,13 @@ impl RoomWindow {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .mt(px(9.))
-                        .child(chip(release.tag.clone(), SOFT))
+                        .mt(px(8.))
+                        .child(chip(release.tag.clone(), GREY))
                         .children(release_kind(release).map(|(text, color)| chip(text, color)))
                         .child(aside(if release.draft { "Not published".to_owned() } else { moment(*release.at) }))
                         .child(div().flex_1())
                         .when(!url.is_empty(), |this| this.child(small_button("release-on-github", glyph::EXTERNAL_LINK, 15.0, "Open on github.com").on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))))
-                        .when(release.draft && may, |this| this.child(button("publish-draft", publish.clone(), true).min_h(px(30.)).child(publish).on_click(cx.listener(move |this, _, window, cx| this.be_sure(format!("Publish {tag}?"), "Everyone can see and download it on GitHub.".into(), "Publish", &repo, Act::Publish { tag: tag.clone() }, "Published.", window, cx))))),
+                        .when(release.draft && may, |this| this.child(button("publish-draft", publish.clone(), true).min_h(px(28.)).child(publish).on_click(cx.listener(move |this, _, window, cx| this.be_sure(format!("Publish {tag}?"), "Everyone can see and download it on GitHub.".into(), "Publish", &repo, Act::Publish { tag: tag.clone() }, "Published.", window, cx))))),
                 )
                 .child(div().mt(px(20.)).child(notes))
                 .when(!release.files.is_empty(), |this| {
@@ -252,9 +252,9 @@ impl RoomWindow {
                 this.on_page(Act::DropRelease, "", window, cx, |_, _, _, _| {});
             })))
             .child(quiet("save-draft", "Save draft").tooltip(tip("Puts it on GitHub with its files, where only you can see it until you publish it.")).on_click(cx.listener(|this, _, window, cx| this.send_release(true, window, cx))))
-            .child(button("publish", publish.clone(), true).min_h(px(30.)).child(publish).on_click(cx.listener(|this, _, window, cx| this.send_release(false, window, cx))))
+            .child(button("publish", publish.clone(), true).min_h(px(28.)).child(publish).on_click(cx.listener(|this, _, window, cx| this.send_release(false, window, cx))))
         });
-        let named = |name: &'static str| div().child(aside(name).mb(px(5.)));
+        let named = |name: &'static str| div().child(aside(name).mb(px(4.)));
         let (from, branches) = (now.from.clone(), overview.branches.clone());
         let branch = self.menu(Menu::GitHub("release-from"), Anchor::TopRight, picker("release-from", from.clone()), move |_, _, cx| {
             sheet(280.).children(branches.iter().enumerate().map(|(at, name)| {
@@ -267,8 +267,8 @@ impl RoomWindow {
             .flex_wrap()
             .gap(px(12.))
             .mt(px(16.))
-            .child(named("Version").w(px(130.)).flex_none().child(well(Input::new(&fields.0).aria_label("Version")).h(px(34.))))
-            .child(named("Title").flex_1().min_w(px(200.)).child(well(Input::new(&fields.1).aria_label("Title")).h(px(34.))))
+            .child(named("Version").w(px(130.)).flex_none().child(well(Input::new(&fields.0).aria_label("Version")).h(px(30.))))
+            .child(named("Title").flex_1().min_w(px(200.)).child(well(Input::new(&fields.1).aria_label("Title")).h(px(30.))))
             .child(named("From").flex_none().child(branch));
         let about = match (&now.by, &now.since) {
             (Some(by), since) => format!("Written by {}{}", short_label(by), since.as_ref().map(|since| format!(" from {since}")).unwrap_or_default()),
@@ -308,9 +308,9 @@ impl RoomWindow {
                     }))))
                     .child(writer),
             )
-            .child(div().border_t_1().border_color(c(LINE)).map(|this| if as_text || !has { this.child(Textarea::new(&fields.2).appearance(false).bordered(false).aria_label("Notes").text_size(px(14.)).line_height(px(21.))) } else {
+            .child(div().border_t_1().border_color(c(LINE)).map(|this| if as_text || !has { this.child(Textarea::new(&fields.2).appearance(false).bordered(false).aria_label("Notes").text_size(BASE).line_height(px(20.))) } else {
                 let text = self.answer_text(&notes_id, &shown);
-                this.px(px(15.)).py(px(13.)).child(answer(SharedString::from(notes_id), typed_lines(&text).into(), 14.5, cx))
+                this.px(px(12.)).py(px(12.)).child(answer(SharedString::from(notes_id), typed_lines(&text).into(), 14.5, cx))
             }));
         let rows: Vec<Div> = now.files.iter().enumerate().map(|(at, path)| {
             let known = page.release.as_ref().and_then(|kept| kept.files.iter().position(|file| file == path)).and_then(|at| page.sizes.get(at).copied());
@@ -329,7 +329,7 @@ impl RoomWindow {
         let files = card()
             .mt(px(16.))
             .child(card_head().pr(px(6.)).child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Files")).child(quiet("add-files", "Add files").on_click(cx.listener(|this, _, window, cx| this.add_release_files(window, cx)))))
-            .when(rows.is_empty(), |this| this.child(card_line().py(px(9.)).child(aside("The files people download, such as a zip or an installer. Without any, GitHub still offers the source code.").flex_1().min_w_0())))
+            .when(rows.is_empty(), |this| this.child(card_line().py(px(8.)).child(aside("The files people download, such as a zip or an installer. Without any, GitHub still offers the source code.").flex_1().min_w_0())))
             .children(rows)
             .when(sums, |this| this.child(file_line("SHA256SUMS.txt", "Made when you publish".into(), cx)));
         let latest = overview.releases.iter().find(|release| release.latest).map(|release| release.tag.clone());
@@ -347,11 +347,11 @@ impl RoomWindow {
             })));
         div().flex_1().min_w_0().child(div().id("release-form").size_full().overflow_y_scrollbar().child(
             div()
-                .px(px(28.))
-                .pt(px(22.))
+                .px(px(24.))
+                .pt(px(20.))
                 .pb(px(24.))
                 .child(head)
-                .children(failed.map(|problem| div().mt(px(10.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(ASKS)).child(problem)))
+                .children(failed.map(|problem| div().mt(px(8.)).text_size(BASE).line_height(px(19.)).text_color(c(ASKS)).child(problem)))
                 .child(line)
                 .child(notes)
                 .child(files)
@@ -369,7 +369,7 @@ impl RoomWindow {
 }
 
 fn file_line(name: &str, about: String, cx: &App) -> Div {
-    card_line().child(icon(file_glyph(name), 15.0, MUTED)).child(div().flex_1().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(px(13.)).child(name.to_owned())).child(aside(about).flex_none())
+    card_line().child(icon(file_glyph(name), 15.0, MUTED)).child(div().flex_1().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).child(name.to_owned())).child(aside(about).flex_none())
 }
 
 #[cfg(test)]

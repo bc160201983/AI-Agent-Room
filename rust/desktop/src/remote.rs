@@ -8,7 +8,7 @@ use crate::glyphs as glyph;
 use crate::icons::{icon, spinner};
 use crate::live::Told;
 use crate::theme::*;
-use crate::window::{RoomWindow, icon_button, notice_bar, pressable, tip};
+use crate::window::{RoomWindow, notice_bar, page, pressable, tip};
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_engine::Outcome;
@@ -328,13 +328,7 @@ impl RoomWindow {
             Some(error.unwrap_or_else(|| format!("Can’t reach {name}.")) + if state == PcState::Offline { " Trying again. What you see here may be out of date." } else { "" })
         };
         let bar = |text: String| div().flex_1().min_w_0().child(text);
-        let main = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(self.remote_header(&name, state, cx))
+        let main = page()
             .children(trouble.map(|text| notice_bar(glyph::CIRCLE_ALERT, ASK).child(bar(text))))
             .when(earlier > 0, |this| this.child(notice_bar(glyph::ARCHIVE, MUTED).child(bar(format!("{earlier} earlier messages are only on {name}.")))));
         let Some(room) = room else {
@@ -348,31 +342,24 @@ impl RoomWindow {
         main.child(self.render_timeline(&room, window, cx)).children(above).child(self.remote_box(&room, &name, online, docked, window, cx))
     }
 
-    fn remote_header(&self, name: &str, state: PcState, cx: &Context<Self>) -> Div {
+    pub fn remote_header(&self, cx: &Context<Self>) -> Div {
         let Some(remote) = &self.remote else { return div() };
+        let name = &self.away().unwrap_or_default();
         let pc = self.other(&remote.pc);
+        let state = pc.map_or(PcState::Offline, |pc| pc.state);
         let title = remote.shown.as_ref().map(|room| room.name.clone()).or_else(|| Some(pc?.rooms.iter().find(|r| r.id == remote.room)?.name.clone())).unwrap_or_else(|| "Room".into());
         let tasks = remote.shown.as_deref().map(|room| room.tasks()).unwrap_or_default();
         let done = tasks.iter().filter(|t| t.status == TaskStatus::Done).count();
         let folder = remote.shown.as_ref().and_then(|room| room.workspace_path.clone());
         let about = [Some(name.to_owned()), pc.map(|pc| pc.address.clone()), folder.as_deref().map(|f| folder_name(f).to_owned())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let (words, color) = state_words(state);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .flex_none()
-            .h(px(52.))
-            .pl(px(if self.fits.bar { 24. } else { 12. }))
-            .pr(px(22.))
-            .border_b_1()
-            .border_color(c(LINE))
-            .text_color(c(MUTED))
-            .when(!self.fits.bar, |this| this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, crate::here("Show the sidebar · Ctrl B")).on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
-            .child(div().id("room-name").max_w(relative(0.4)).min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).tooltip(tip(title.clone())).child(title))
-            .child(div().id("remote-pc").flex().items_center().gap(px(7.)).min_w_0().max_w(relative(0.28)).text_size(px(13.5)).tooltip(tip(about)).child(icon(glyph::MONITOR, 15.0, MUTED)).child(div().min_w_0().truncate().child(name.to_owned())))
-            .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(px(13.5)).child(format!("{done} of {} done", plural(tasks.len(), "task", "tasks")))))
-            .child(div().flex_1())
+        let stream = remote.shown.as_ref().is_some_and(|room| room.is_workstream());
+        self.top_line(cx)
+            .child(div().id("remote-pc").map(crate::topbar::fact).flex_shrink(1.).min_w_0().max_w(relative(0.28)).tooltip(tip(about)).child(icon(glyph::MONITOR, 14.0, MUTED)).child(div().min_w_0().truncate().child(name.to_owned())))
+            .child(crate::topbar::slash())
+            .child(crate::topbar::named_page("room-name", crate::sidebar::room_tile(stream), title.clone().into(), title))
+            .when(!tasks.is_empty(), |this| this.child(div().flex_none().px(px(6.)).child(format!("{done} of {} done", plural(tasks.len(), "task", "tasks")))))
+            .child(crate::frame::handle(div().flex_1().h_full()))
             .child(
                 div()
                     .id("remote-state")
@@ -380,12 +367,12 @@ impl RoomWindow {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(8.))
-                    .text_size(px(13.5))
+                    .gap(px(6.))
+                    .mr(px(8.))
                     .text_color(c(color))
                     .child(div().size(px(7.)).rounded_full().bg(c(match state {
                         PcState::Online => LIVE,
-                        PcState::Connecting => 0x55555d,
+                        PcState::Connecting => EMPTY,
                         _ => ASK,
                     })))
                     .child(words),
@@ -403,31 +390,31 @@ impl RoomWindow {
         let writing = self.writing.remote.read(cx).focus_handle(cx).is_focused(window);
         let sending = self.remote.as_ref().is_some_and(|remote| remote.sending);
         let can_send = online && !sending && !self.writing.remote.read(cx).value().trim().is_empty();
-        let field = Textarea::new(&self.writing.remote).appearance(false).bordered(false).disabled(!online).aria_label("Message").text_size(px(15.)).line_height(px(23.)).p_0();
-        let round = |id: &'static str, label: &'static str| pressable(id, label).flex().flex_none().items_center().justify_center().size(px(33.)).ml(px(5.)).rounded(px(9.));
+        let field = Textarea::new(&self.writing.remote).appearance(false).bordered(false).disabled(!online).aria_label("Message").text_size(READ).line_height(px(20.)).p_0();
+        let round = |id: &'static str, label: &'static str| pressable(id, label).flex().flex_none().items_center().justify_center().size(px(28.)).ml(px(4.)).rounded_full();
         let send = round("send", if busy { "Send now" } else { "Send" }).map(|this| {
             if sending {
                 this.bg(c(EDGE)).cursor_default().child(spinner(18.0, self.beat))
             } else if can_send {
-                this.bg(c(PAPER)).hover(|s| s.bg(c(0xffffff))).tooltip(tip(if busy { "Send now · Enter" } else { "Send · Enter" })).child(icon(glyph::ARROW_UP, 20.0, INK)).on_click(cx.listener(|this, _, window, cx| this.send_there(window, cx)))
+                this.bg(c(ACCENT)).hover(|s| s.bg(c(ACCENT_HOVER))).tooltip(tip(if busy { "Send now · Enter" } else { "Send · Enter" })).child(icon(glyph::ARROW_UP, 16.0, ON_ACCENT)).on_click(cx.listener(|this, _, window, cx| this.send_there(window, cx)))
             } else {
-                this.bg(c(EDGE)).cursor_default().child(icon(glyph::ARROW_UP, 20.0, 0x77777f))
+                this.bg(c(EDGE)).cursor_default().child(icon(glyph::ARROW_UP, 16.0, OFF))
             }
         });
         let stop = round("stop", "Stop run").map(|this| {
-            let square = |color: u32| div().size(px(11.)).rounded(px(2.)).bg(c(color));
-            if online { this.bg(c(PAPER)).hover(|s| s.bg(c(0xffffff))).tooltip(tip("Stop · Esc")).child(square(INK)).on_click(cx.listener(|this, _, window, cx| this.stop_there(window, cx))) } else { this.bg(c(EDGE)).cursor_default().child(square(0x77777f)) }
+            let square = |color: u32| div().size(px(11.)).rounded(R_MARK).bg(c(color));
+            if online { this.bg(c(ACCENT)).hover(|s| s.bg(c(ACCENT_HOVER))).tooltip(tip("Stop · Esc")).child(square(ON_ACCENT)).on_click(cx.listener(|this, _, window, cx| this.stop_there(window, cx))) } else { this.bg(c(EDGE)).cursor_default().child(square(OFF)) }
         });
         let card = div()
             .id("prompt-box")
-            .pt(px(14.))
-            .pb(px(10.))
+            .pt(px(12.))
+            .pb(px(8.))
             .px(px(12.))
             .border_1()
-            .border_color(c(if writing { 0x4d4d55 } else { EDGE_STRONG }))
-            .rounded(px(14.))
+            .border_color(c(if writing { FOCUS } else { EDGE_STRONG }))
+            .rounded(R_SHEET)
             .bg(c(RAISED))
-            .shadow_lg()
+            .shadow(float())
             .cursor_text()
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.free() && this.remote.as_ref().is_some_and(|remote| this.live.busy(&remote.key())) {
@@ -436,7 +423,7 @@ impl RoomWindow {
                 }
             }))
             .on_click(cx.listener(|this, _, window, cx| this.focus_prompt(window, cx)))
-            .child(div().min_h(px(25.)).mx(px(-6.)).child(field))
+            .child(div().min_h(px(22.)).mx(px(-6.)).child(field))
             .child(div().flex().items_center().justify_end().mt(px(12.)).cursor_default().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).when(busy, |this| this.child(stop)).child(send));
         let run = self.live.runs.get(&room.id);
         let says = if busy {
@@ -452,8 +439,8 @@ impl RoomWindow {
             .justify_center()
             .px(px(GUTTER))
             .pt(px(if docked { 0. } else { 8. }))
-            .pb(px(14.))
-            .child(div().w_full().max_w(px(COLUMN)).child(card).child(div().flex().items_center().gap(px(16.)).pt(px(10.)).px(px(8.)).text_size(px(13.)).text_color(c(MUTED)).child(says.flex_1().min_w_0()).child(div().flex_none().child(keys))))
+            .pb(px(12.))
+            .child(div().w_full().max_w(px(COLUMN)).child(card).child(div().flex().items_center().gap(px(16.)).pt(px(8.)).px(px(8.)).text_size(SMALL).text_color(c(MUTED)).child(says.flex_1().min_w_0()).child(div().flex_none().child(keys))))
     }
 
     // --- The side bar
@@ -474,16 +461,16 @@ impl RoomWindow {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(9.))
-                    .min_h(px(30.))
-                    .mt(px(10.))
-                    .px(px(10.))
-                    .text_size(px(13.))
+                    .gap(px(8.))
+                    .min_h(px(28.))
+                    .mt(px(8.))
+                    .px(px(8.))
+                    .text_size(SMALL)
                     .text_color(c(MUTED))
                     .tooltip(tip(format!("{} · {}", pc.name, pc.address)))
                     .child(div().min_w_0().truncate().child(pc.name.clone()))
                     .child(div().flex_none().text_color(c(color)).child(words));
-                let note = pc_note(pc).map(|(text, asks)| div().mx(px(10.)).mb(px(4.)).text_size(px(13.)).line_height(px(19.)).text_color(c(if asks { ASKS } else { MUTED })).child(text));
+                let note = pc_note(pc).map(|(text, asks)| div().mx(px(8.)).mb(px(4.)).text_size(SMALL).line_height(px(18.)).text_color(c(if asks { ASKS } else { MUTED })).child(text));
                 let rooms = (pc.state == PcState::Online).then(|| div().flex().flex_col().gap(px(1.)).children(pc.rooms.iter().enumerate().map(|(n, room)| self.remote_row(at, n, pc, room, cx))));
                 div().child(head).children(note).children(rooms)
             })

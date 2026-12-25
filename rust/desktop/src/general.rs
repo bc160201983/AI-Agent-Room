@@ -5,7 +5,7 @@ use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, logo, spinner};
 use crate::manage::meter;
 use crate::menu::{button, switch, tick};
-use crate::settings::{PROBLEM, group, link, setting, words};
+use crate::settings::{group, link, setting, words};
 use crate::setup::well;
 use crate::theme::*;
 use crate::window::{RoomWindow, mono, named, pressable, tip};
@@ -23,9 +23,9 @@ use std::time::Duration;
 
 /// The parts of General, in the order they are shown.
 pub const PARTS: &[&str] = if crate::tray::HERE {
-    &["About and updates", "Background", "Notifications", "Editor", "Phone and other PCs", "Other PCs"]
+    &["About and updates", "Appearance", "Background", "Notifications", "Editor", "Phone and other PCs", "Other PCs"]
 } else {
-    &["About and updates", "Notifications", "Editor", "Phone and other PCs", "Other PCs"]
+    &["About and updates", "Appearance", "Notifications", "Editor", "Phone and other PCs", "Other PCs"]
 };
 
 const KINDS: [(NotificationKind, &str, &str); 4] = [
@@ -66,7 +66,7 @@ impl General {
 
 /// A row for a device or a PC, with a way to remove it.
 fn device(glyph: Glyph, name: String, about: Div) -> Div {
-    div().flex().items_center().gap(px(15.)).py(px(11.)).border_b_1().border_color(c(LINE)).child(icon(glyph, 17.0, MUTED)).child(div().flex_1().min_w_0().child(div().truncate().child(name)).child(about.text_size(px(13.5)).line_height(px(19.5))))
+    div().flex().items_center().gap(px(12.)).py(px(8.)).border_b_1().border_color(c(LINE)).child(icon(glyph, 16.0, MUTED)).child(div().flex_1().min_w_0().child(div().truncate().child(name)).child(about.text_size(BASE).line_height(px(19.))))
 }
 
 /// The code in two halves, as it is read out.
@@ -171,7 +171,31 @@ impl RoomWindow {
 
     pub fn general_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let background = crate::tray::HERE.then(|| self.background_settings(cx));
-        [Some(self.about(cx)), background, Some(self.alert_settings(cx)), Some(self.editor_settings(cx)), Some(self.phone_settings(cx)), Some(self.pc_settings(cx))].into_iter().flatten().map(IntoElement::into_any_element).collect()
+        [Some(self.about(cx)), Some(self.look_settings(cx)), background, Some(self.alert_settings(cx)), Some(self.editor_settings(cx)), Some(self.phone_settings(cx)), Some(self.pc_settings(cx))].into_iter().flatten().map(IntoElement::into_any_element).collect()
+    }
+
+    /// Light or dark. It shows at once, without Save, because nobody can judge it otherwise.
+    fn look_settings(&self, cx: &Context<Self>) -> Div {
+        let choices = Look::ALL.map(|(look, name, glyph)| {
+            let on = self.look == look;
+            pressable(name, name)
+                .role(Role::RadioButton)
+                .aria_selected(on)
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(R_SIGN)
+                .text_color(c(if on { TEXT } else { MUTED }))
+                .map(|this| if on { this.bg(c(RAISED)).border_1().border_color(c(EDGE_STRONG)).font_weight(FontWeight::MEDIUM) } else { this.hover(|s| s.text_color(c(TEXT))) })
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_look(look, window, cx)))
+                .child(icon(glyph, 14.0, if on { FOCUS } else { MUTED }))
+                .child(name)
+        });
+        group("Appearance").child(div().id("look").role(Role::RadioGroup).aria_label("Appearance").flex().gap(px(2.)).p(px(2.)).max_w(px(400.)).rounded(R_PART).bg(c(HOVER)).children(choices))
     }
 
     fn background_settings(&self, cx: &Context<Self>) -> Div {
@@ -205,11 +229,11 @@ impl RoomWindow {
             .when(known && update.installs, |this| this.child(act("open-release", "Open the download page", false).child(icon(glyph::DOWNLOAD, 14.0, MUTED)).child("Open the download page").on_click(cx.listener(|this, _, _, cx| this.open_release(cx)))))
             .when(update.step == Step::Available || known, |this| {
                 let label = if failed { "Try the update again" } else { "Update" };
-                this.child(act("update-app", label, true).child(icon(if update.installs { glyph::CIRCLE_ARROW_UP } else { glyph::DOWNLOAD }, 14.0, INK)).child(label).on_click(cx.listener(|this, _, _, cx| {
+                this.child(act("update-app", label, true).child(icon(if update.installs { glyph::CIRCLE_ARROW_UP } else { glyph::DOWNLOAD }, 14.0, ON_ACCENT)).child(label).on_click(cx.listener(|this, _, _, cx| {
                     if this.update.installs { this.with_updates(|app| app.download()) } else { this.open_release(cx) }
                 })))
             })
-            .when(update.step == Step::Ready, |this| this.child(act("restart-app", "Restart to update", true).child(icon(glyph::REFRESH_CW, 14.0, INK)).child("Restart to update").on_click(cx.listener(|this, _, window, cx| this.restart_to_update(window, cx)))))
+            .when(update.step == Step::Ready, |this| this.child(act("restart-app", "Restart to update", true).child(icon(glyph::REFRESH_CW, 14.0, ON_ACCENT)).child("Restart to update").on_click(cx.listener(|this, _, window, cx| this.restart_to_update(window, cx)))))
             .when(matches!(update.step, Step::Downloading(_)), |this| this.child(spinner(16.0, self.beat)));
         group("About and updates")
             .child(
@@ -219,12 +243,12 @@ impl RoomWindow {
                     .gap(px(16.))
                     .py(px(12.))
                     .child(logo(41.0))
-                    .child(div().flex_1().min_w_0().child(div().flex().items_baseline().gap(px(9.)).text_size(px(15.)).font_weight(FontWeight::MEDIUM).child("AI Agent Room").child(words(MUTED, format!("Version {}", update.current)).font_weight(FontWeight::NORMAL))).child(words(color, line)))
+                    .child(div().flex_1().min_w_0().child(div().flex().items_baseline().gap(px(8.)).text_size(READ).font_weight(FontWeight::MEDIUM).child("AI Agent Room").child(words(MUTED, format!("Version {}", update.current)).font_weight(FontWeight::NORMAL))).child(words(color, line)))
                     .when(update.step != Step::Off, |this| this.child(actions)),
             )
-            .children(if let Step::Downloading(percent) = update.step { Some(meter(f64::from(percent), PAPER).mb(px(8.))) } else { None })
+            .children(if let Step::Downloading(percent) = update.step { Some(meter(f64::from(percent), ACCENT).mb(px(8.))) } else { None })
             .when(update.step != Step::Off, |this| this.child(self.toggle("app-checks", "Check every 6 hours", "You choose when to download and install.", prefs.draft.app_update_checks, true, |s| s.app_update_checks = !s.app_update_checks, cx)))
-            .child(div().flex().child(link("releases", "Release notes and downloads").mt(px(12.)).text_size(px(13.5)).on_click(cx.listener(|_, _, _, cx| cx.open_url(RELEASES)))))
+            .child(div().flex().child(link("releases", "Release notes and downloads").mt(px(12.)).text_size(BASE).on_click(cx.listener(|_, _, _, cx| cx.open_url(RELEASES)))))
     }
 
     fn open_release(&self, cx: &mut Context<Self>) {
@@ -239,13 +263,13 @@ impl RoomWindow {
         let on = alerts.enabled;
         let kinds = KINDS.map(|(kind, title, about)| {
             let wanted = alerts.kinds.get(&kind) != Some(&false);
-            pressable(title, title).role(Role::CheckBox).flex().items_center().gap(px(9.)).tooltip(tip(about)).child(tick(wanted, false)).child(title).when(on, |this| this.on_click(cx.listener(move |this, _, _, cx| this.pref(cx, |prefs| *prefs.draft.notifications.kinds.entry(kind.clone()).or_default() = !wanted))))
+            pressable(title, title).role(Role::CheckBox).flex().items_center().gap(px(8.)).tooltip(tip(about)).child(tick(wanted, false)).child(title).when(on, |this| this.on_click(cx.listener(move |this, _, _, cx| this.pref(cx, |prefs| *prefs.draft.notifications.kinds.entry(kind.clone()).or_default() = !wanted))))
         });
         group("Notifications")
             .child(self.toggle("alerts-on", "Keep notifications", "List them under the bell at the top of each room.", on, true, |s| s.notifications.enabled = !s.notifications.enabled, cx))
             .child(self.toggle("alerts-desktop", "Desktop alerts", "Show an alert while AI Agent Room is in the background.", alerts.desktop, on, |s| s.notifications.desktop = !s.notifications.desktop, cx))
             .child(self.toggle("alerts-sound", "Sound", "Play the system sound for approvals and finished work.", alerts.sound, on && alerts.desktop, |s| s.notifications.sound = !s.notifications.sound, cx))
-            .child(div().when(!on, |this| this.opacity(0.5)).pt(px(13.)).child(words(MUTED, "Notify me about")).child(div().flex().flex_wrap().gap_x(px(26.)).gap_y(px(8.)).mt(px(8.)).children(kinds)))
+            .child(div().when(!on, |this| this.opacity(0.5)).pt(px(12.)).child(words(MUTED, "Notify me about")).child(div().flex().flex_wrap().gap_x(px(24.)).gap_y(px(8.)).mt(px(8.)).children(kinds)))
     }
 
     fn phone_settings(&self, cx: &Context<Self>) -> Div {
@@ -275,17 +299,17 @@ impl RoomWindow {
             .child(words(MUTED, intro))
             .child(toggle)
             .children(state.filter(|_| on))
-            .children(prefs.general.access_problem.clone().map(|problem| words(PROBLEM, problem).mt(px(10.))))
+            .children(prefs.general.access_problem.clone().map(|problem| words(PROBLEM, problem).mt(px(8.))))
             .children(devices)
     }
 
     /// The address and code to enter on the phone or the other PC.
     fn pairing(&self, address: String, code: Option<&Code>, cx: &Context<Self>) -> Div {
-        let label = |text: &'static str| div().text_size(px(13.)).text_color(c(MUTED)).child(text);
+        let label = |text: &'static str| div().text_size(SMALL).text_color(c(MUTED)).child(text);
         let copied = self.copied.as_deref() == Some("pc-address");
         let left = code.map(|code| {
             let minutes = ((code.expires_at - now_ms()) / 60_000.0).ceil().max(1.0) as usize;
-            div().text_size(px(13.)).text_color(c(MUTED)).child(format!("Works for {}, {} left", plural(minutes, "more minute", "more minutes"), plural(code.tries_left as usize, "try", "tries")))
+            div().text_size(SMALL).text_color(c(MUTED)).child(format!("Works for {}, {} left", plural(minutes, "more minute", "more minutes"), plural(code.tries_left as usize, "try", "tries")))
         });
         let copy = {
             let address = address.clone();
@@ -297,26 +321,26 @@ impl RoomWindow {
             button("pair", "Pair a phone or PC", true).child("Pair a phone or PC").on_click(cx.listener(|this, _, window, cx| this.with_phones(window, cx, Phones::pair_code)))
         };
         div()
-            .mt(px(13.))
+            .mt(px(12.))
             .mb(px(6.))
-            .px(px(17.))
-            .py(px(15.))
+            .px(px(16.))
+            .py(px(12.))
             .border_1()
             .border_color(c(EDGE_STRONG))
-            .rounded(px(12.))
+            .rounded(R_CARD)
             .bg(c(WELL))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_end()
-                    .gap_x(px(36.))
-                    .gap_y(px(14.))
-                    .child(div().child(label("This PC’s address")).child(div().h(px(38.)).flex().items_center().font_family(mono(cx)).font_weight(CODE).child(address)))
-                    .children(code.map(|code| div().child(label("Pairing code")).child(div().h(px(38.)).flex().items_center().font_family(mono(cx)).font_weight(CODE).text_size(px(27.)).child(named(div().id("pairing-code"), &format!("Pairing code {}", halves(&code.value)).into()).child(halves(&code.value))))))
-                    .child(div().flex_1().flex().flex_col().items_end().gap(px(6.)).children(left).child(div().flex().gap(px(7.)).child(copy).child(pair))),
+                    .gap_x(px(32.))
+                    .gap_y(px(12.))
+                    .child(div().child(label("This PC’s address")).child(div().h(px(32.)).flex().items_center().font_family(mono(cx)).font_weight(CODE).child(address)))
+                    .children(code.map(|code| div().child(label("Pairing code")).child(div().h(px(32.)).flex().items_center().font_family(mono(cx)).font_weight(CODE).text_size(HERO).child(named(div().id("pairing-code"), &format!("Pairing code {}", halves(&code.value)).into()).child(halves(&code.value))))))
+                    .child(div().flex_1().flex().flex_col().items_end().gap(px(6.)).children(left).child(div().flex().gap(px(6.)).child(copy).child(pair))),
             )
-            .when(code.is_some(), |this| this.child(words(MUTED, "Enter this address and code in the phone app, or under Other PCs on another PC.").mt(px(14.))))
+            .when(code.is_some(), |this| this.child(words(MUTED, "Enter this address and code in the phone app, or under Other PCs on another PC.").mt(px(12.))))
     }
 
     /// The PCs whose rooms show here.
@@ -334,7 +358,7 @@ impl RoomWindow {
         let written = |state: &Entity<InputState>| !state.read(cx).value().trim().is_empty();
         let ready = !general.pairing && written(&general.address) && written(&general.code);
         let field = |title: &'static str, label: &'static str, width: f32, state: &Entity<InputState>| div().w(px(width)).child(words(SOFT, title).mb(px(6.))).child(well(Input::new(state).aria_label(label)).font_family(mono(cx)).font_weight(CODE));
-        let add = button("add-pc", "Add PC", true).min_h(px(36.)).child(if general.pairing { "Pairing…" } else { "Add PC" });
+        let add = button("add-pc", "Add PC", true).min_h(px(32.)).child(if general.pairing { "Pairing…" } else { "Add PC" });
         group("Other PCs")
             .child(words(MUTED, "See and steer the rooms on your other PCs that run AI Agent Room. Their rooms show in the sidebar under each PC’s name, with what each agent is doing. Each PC keeps its own rooms and does its own work; nothing is copied between them."))
             .child(div().mt(px(4.)).children(rows))
@@ -344,13 +368,13 @@ impl RoomWindow {
                     .flex()
                     .flex_wrap()
                     .items_end()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .mt(px(12.))
                     .child(field("Address", "Other PC’s address", 250., &general.address))
                     .child(field("Code", "Pairing code from the other PC", 140., &general.code))
                     .child(if ready { add.on_click(cx.listener(|this, _, window, cx| this.add_pc(window, cx))) } else { add.opacity(0.45).cursor_default() }),
             )
-            .children(general.pcs_problem.clone().map(|problem| words(PROBLEM, problem).mt(px(10.))))
+            .children(general.pcs_problem.clone().map(|problem| words(PROBLEM, problem).mt(px(8.))))
     }
 
     fn editor_settings(&self, cx: &Context<Self>) -> Div {

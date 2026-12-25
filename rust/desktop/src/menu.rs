@@ -116,17 +116,17 @@ impl Item {
             .aria_label(self.label.clone())
             .flex()
             .items_center()
-            .gap(px(11.))
+            .gap(px(8.))
             .w_full()
-            .min_h(px(33.))
-            .px(px(9.))
-            .py(px(5.))
-            .rounded(px(8.))
-            .text_size(px(13.5))
+            .min_h(px(28.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(R_PART)
+            .text_size(BASE)
             .children(self.icon)
-            .child(div().flex_1().min_w_0().child(self.label).children(self.detail.map(|text| div().mt(px(1.)).text_size(px(12.5)).line_height(px(17.5)).text_color(c(MUTED)).child(text))))
-            .children(self.aside.map(|text| div().flex_none().text_size(px(12.5)).text_color(c(MUTED)).child(text)))
-            .when(self.chosen, |this| this.child(icon(glyph::CHECK, 15.0, TEXT)))
+            .child(div().flex_1().min_w_0().child(self.label).children(self.detail.map(|text| div().mt(px(1.)).text_size(SMALL).line_height(px(17.)).text_color(c(MUTED)).child(text))))
+            .children(self.aside.map(|text| div().flex_none().text_size(SMALL).text_color(c(MUTED)).child(text)))
+            .when(self.chosen, |this| this.child(icon(glyph::CHECK, 14.0, TEXT)))
             .when_some(self.hint, |this, hint| this.tooltip(tip(hint)));
         if self.blocked {
             return row.opacity(0.45);
@@ -141,25 +141,42 @@ impl Item {
 
 /// The words over a part of a menu.
 pub fn title(text: impl Into<SharedString>) -> Div {
-    div().px(px(9.)).pt(px(7.)).pb(px(4.)).text_size(px(12.5)).text_color(c(MUTED)).child(text.into())
+    div().px(px(8.)).pt(px(6.)).pb(px(4.)).text_size(SMALL).text_color(c(MUTED)).child(text.into())
 }
 
 pub fn words(text: impl Into<SharedString>) -> Div {
-    div().px(px(9.)).pb(px(8.)).text_size(px(13.)).line_height(px(19.5)).text_color(c(SOFT)).child(text.into())
+    div().px(px(8.)).pb(px(8.)).text_size(SMALL).line_height(px(19.)).text_color(c(SOFT)).child(text.into())
 }
 
 pub fn rule() -> Div {
-    div().mx(px(4.)).my(px(5.)).h(px(1.)).bg(c(EDGE))
+    div().mx(px(4.)).my(px(4.)).h(px(1.)).bg(c(EDGE))
 }
 
 /// The surface a menu's rows sit on.
 pub fn sheet(width: f32) -> Stateful<Div> {
-    div().id("menu").role(Role::Menu).w(px(width)).max_h(px(470.)).overflow_y_scroll().p(px(5.)).border_1().border_color(c(EDGE_STRONG)).rounded(px(12.)).bg(c(RAISED)).shadow_lg().text_color(c(TEXT)).font_weight(FontWeight::NORMAL)
+    div().id("menu").role(Role::Menu).w(px(width)).max_h(px(470.)).overflow_y_scroll().p(px(4.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_CARD).bg(c(RAISED)).shadow(float()).text_color(c(TEXT)).font_weight(FontWeight::NORMAL)
+}
+
+/// A tab in a row of them. The line under the open one covers the line under the row.
+pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    pressable(id, label)
+        .role(Role::Tab)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(32.))
+        .text_size(BASE)
+        .text_color(c(if on { TEXT } else { MUTED }))
+        .when(on, |this| this.font_weight(FontWeight::MEDIUM).child(div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded_full().bg(c(ACCENT))))
+        .hover(|s| s.text_color(c(TEXT)))
 }
 
 /// A rounded button in the message box: an icon, a word and sometimes more.
 pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    pressable(id, label).flex().items_center().gap(px(8.)).min_w_0().h(px(32.)).px(px(9.)).rounded(px(8.)).text_size(px(14.)).cursor_pointer().hover(|s| s.bg(c(0x27272c)))
+    pressable(id, label).flex().items_center().gap(px(8.)).min_w_0().h(px(28.)).px(px(8.)).rounded(R_PART).text_size(BASE).cursor_pointer().hover(|s| s.bg(c(TINT)))
 }
 
 /// The shape of a button, before it has its colours.
@@ -170,29 +187,29 @@ pub fn plain(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statef
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(7.))
-        .min_h(px(32.))
-        .px(px(13.))
+        .gap(px(6.))
+        .min_h(px(28.))
+        .px(px(12.))
         .border_1()
-        .rounded(px(8.))
-        .text_size(px(13.))
+        .rounded(R_PART)
+        .text_size(SMALL)
         .font_weight(FontWeight::MEDIUM)
 }
 
 /// An ordinary button with an edge, or the one white button in view.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
-    plain(id, label).map(|this| if primary { this.border_color(c(PAPER)).bg(c(PAPER)).text_color(c(INK)).focus_visible(outer_ring).hover(|s| s.bg(c(0xffffff))) } else { this.border_color(c(EDGE_STRONG)).text_color(c(TEXT)).hover(|s| s.bg(c(HOVER)).border_color(c(0x46464e))) })
+    plain(id, label).map(|this| if primary { this.border_color(c(ACCENT)).bg(c(ACCENT)).text_color(c(ON_ACCENT)).focus_visible(outer_ring).hover(|s| s.bg(c(ACCENT_HOVER))) } else { this.border_color(c(EDGE_STRONG)).text_color(c(TEXT)).hover(|s| s.bg(c(HOVER)).border_color(c(EMPTY))) })
 }
 
 /// The same button, smaller, for cards and lists.
 pub fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
-    button(id, label, primary).min_h(px(27.)).px(px(10.)).rounded(px(7.)).text_size(px(12.5))
+    button(id, label, primary).min_h(px(24.)).px(px(8.)).rounded(R_PART).text_size(SMALL)
 }
 
 /// A switch, or its look when it can't be changed.
 pub fn switch(on: bool, off_limits: bool) -> Div {
-    div().relative().flex_none().w(px(30.)).h(px(18.)).rounded(px(9.)).bg(c(if on { PAPER } else { IDLE })).when(off_limits, |this| this.opacity(0.45)).child(
-        div().absolute().top(px(3.)).left(px(if on { 15. } else { 3. })).size(px(12.)).rounded_full().bg(c(if on { INK } else { 0xa4a4ad })),
+    div().relative().flex_none().w(px(30.)).h(px(18.)).rounded(R_PART).bg(c(if on { ACCENT } else { EMPTY })).when(off_limits, |this| this.opacity(0.45)).child(
+        div().absolute().top(px(3.)).left(px(if on { 15. } else { 3. })).size(px(12.)).rounded_full().bg(c(if on { ON_ACCENT } else { ON_ACCENT })),
     )
 }
 
@@ -205,10 +222,10 @@ pub fn tick(on: bool, round: bool) -> Div {
         .items_center()
         .justify_center()
         .border_1()
-        .rounded(px(if round { 8. } else { 4. }))
-        .border_color(c(if on { PAPER } else { 0x6b6b74 }))
-        .when(on && !round, |this| this.bg(c(PAPER)).child(icon(glyph::CHECK, 11.0, INK)))
-        .when(on && round, |this| this.child(div().size(px(7.)).rounded_full().bg(c(PAPER))))
+        .map(|this| if round { this.rounded_full() } else { this.rounded(R_SIGN) })
+        .border_color(c(if on { ACCENT } else { EMPTY }))
+        .when(on && !round, |this| this.bg(c(ACCENT)).child(icon(glyph::CHECK, 12.0, ON_ACCENT)))
+        .when(on && round, |this| this.child(div().size(px(7.)).rounded_full().bg(c(ACCENT))))
 }
 
 /// The arrow keys go through the rows of a menu.
