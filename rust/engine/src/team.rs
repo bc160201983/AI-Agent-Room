@@ -79,7 +79,7 @@ impl Run {
                 return Ok(error.to_string());
             }
         };
-        proposal.review_note = Some("Council suggestion. Review the comparison before applying.".into());
+        proposal.review_note = Some(agent_room_core::changes::COUNCIL_NOTE.into());
         let add = |list: &mut Option<Vec<String>>| {
             let list = list.get_or_insert_default();
             if !list.contains(&proposal.id) {

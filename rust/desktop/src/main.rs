@@ -81,7 +81,16 @@ pub fn watched() -> bool {
 
 /// How a shortcut is written on this system.
 pub fn keys(key: &str) -> String {
-    format!("{} {key}", if MAC { "Cmd" } else { "Ctrl" })
+    with_keys(&format!("Ctrl {key}"), MAC)
+}
+
+/// A text that names shortcuts, with the key that this system has.
+pub fn here(text: &str) -> String {
+    with_keys(text, MAC)
+}
+
+fn with_keys(text: &str, mac: bool) -> String {
+    if mac { text.replace("Ctrl", "Cmd") } else { text.to_owned() }
 }
 
 /// Where Electron keeps an app's data on each system.
@@ -157,4 +166,15 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_keys;
+
+    #[test]
+    fn names_the_key_this_system_has() {
+        let text = "Press Ctrl + K, or Ctrl + / for all";
+        assert_eq!([with_keys(text, true), with_keys(text, false)], ["Press Cmd + K, or Cmd + / for all", text]);
+    }
 }

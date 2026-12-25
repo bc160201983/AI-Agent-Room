@@ -3,7 +3,7 @@
 //! Only the messages in view are drawn, so a room with thousands of them scrolls like a short one.
 
 use crate::figures::{percent, worth};
-use crate::format::{capitalized, grouped};
+use crate::format::{capitalized, grouped, usd};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, mark, mark_tile};
 use crate::text::answer;
@@ -47,8 +47,8 @@ fn facts(message: &RoomMessage, used: Option<&Totals>) -> (String, String) {
     let time = message.duration_ms.map(|n| *n).filter(|n| *n > 0.0);
     let cost = message.cost_usd.map(|n| *n).filter(|n| *n > 0.0);
     let tokens = message.tokens.as_ref().map(|t| *t.input + *t.output).filter(|n| *n > 0.0);
-    let short = [time.map(duration), cost.map(|c| if c < 0.01 { format!("${c:.4}") } else { format!("${c:.2}") })];
-    let full = [time.map(|t| format!("{:.1}s", t / 1000.0)), tokens.map(|n| grouped(n) + " tokens"), cost.map(|c| format!("${c:.4}"))];
+    let short = [time.map(duration), cost.map(usd)];
+    let full = [time.map(|t| format!("{:.1}s", t / 1000.0)), tokens.map(|n| grouped(n) + " tokens"), cost.map(usd)];
     let more = used.map(|used| {
         let count = format!("{} {}", grouped(used.requests as f64), if used.requests == 1 { "request" } else { "requests" });
         [Some(count), used.cache_hit().map(|share| format!("{}% from cache", percent(share))), worth(used).map(|worth| format!("plan work worth {worth}"))]
@@ -131,7 +131,7 @@ impl RoomWindow {
             let key = format!("brief:{}", message.id);
             let open = self.flipped(&key);
             let brief = if room.memory.rolling_brief.is_empty() { marker.brief_preview.clone() } else { room.memory.rolling_brief.clone() };
-            let text = format!("Context Compacted ({} older turns distilled)", *marker.compacted_count);
+            let text = format!("Context compacted ({} older turns distilled)", *marker.compacted_count);
             let about = self.usage.sums.shortened.get(&message.id).map(|one| format!("{}. {}", crate::usage::change(&one.made), capitalized(&crate::usage::details(&one.made, one.used.as_ref()))));
             return div()
                 .child(divider(pressable(SharedString::from(key.clone()), text.clone()).aria_expanded(open).flex().items_center().gap(px(8.)).hover(|s| s.text_color(c(TEXT))).on_click(self.flip(key.clone(), cx)).child(icon(glyph::MINIMIZE_2, 14.0, MUTED)).child(text)))
@@ -262,16 +262,16 @@ impl RoomWindow {
             }, cx)
             .into_any_element()
         };
-        let opinion = choose(Menu::Opinion(message.id.clone()), look("opinion", glyph::CIRCLE_HELP, "Get 2nd Opinion", "Ask another agent to check or improve this answer. The lead stays the same."), "Ask", |this, message, agent, window, cx| {
+        let opinion = choose(Menu::Opinion(message.id.clone()), look("opinion", glyph::CIRCLE_HELP, "Get a second opinion", "Ask another agent to check or improve this answer. The lead stays the same."), "Ask", |this, message, agent, window, cx| {
             let room = this.room().id.clone();
             this.start(&room.clone(), window, cx, move |engine| engine.second_opinion(&room, &message, agent), |_, _, _| {});
         });
-        let hand_off = choose(Menu::HandOff(message.id.clone()), look("hand-off", glyph::ARROW_RIGHT_LEFT, "Hand Off To…", "Make another agent the lead. It goes on with everything the room knows."), "Hand off to", |this, _, agent, window, cx| {
+        let hand_off = choose(Menu::HandOff(message.id.clone()), look("hand-off", glyph::ARROW_RIGHT_LEFT, "Hand off to…", "Make another agent the lead. It goes on with everything the room knows."), "Hand off to", |this, _, agent, window, cx| {
             let room = this.room().id.clone();
             this.start(&room.clone(), window, cx, move |engine| engine.hand_off(&room, agent, ""), |_, _, _| {});
         });
         let id = message.id.clone();
-        let rescue = look("rescue", glyph::FLAME, "War Room Rescue", "Every other agent works on this at the same time, and the best answer is put together.");
+        let rescue = look("rescue", glyph::FLAME, "War Room rescue", "Every other agent works on this at the same time, and the best answer is put together.");
         div()
             .flex()
             .flex_wrap()
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn shows_time_and_cost() {
         let reply = RoomMessage { duration_ms: Some(61_500.0.into()), cost_usd: Some(0.0042.into()), tokens: Some(Tokens { input: 1200.0.into(), ..Default::default() }), ..Default::default() };
-        assert_eq!(facts(&reply, None), ("1m 1s, $0.0042".into(), "61.5s · 1,200 tokens · $0.0042".into()));
+        assert_eq!(facts(&reply, None), ("1m 1s, $0.004".into(), "61.5s · 1,200 tokens · $0.004".into()));
         assert_eq!(facts(&RoomMessage::default(), None), (String::new(), String::new()));
         // What a plan covered isn't shown as money that was spent.
         let used = Totals { requests: 3, cache_input: 1000, cached: Sum { tokens: 904, reported: 3, ..Default::default() }, usd: [(Money::Worth, 0.31)].into(), ..Default::default() };

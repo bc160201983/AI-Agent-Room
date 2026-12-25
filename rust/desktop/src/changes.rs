@@ -32,12 +32,18 @@ fn note(room: &Room, change: &DiffProposal) -> Option<(String, bool)> {
     match change.status {
         ProposalStatus::Pending => {
             let issue = proposal_folder_issue(room.workspace_path.as_deref(), change);
-            Some((issue.or(change.review_note.clone()).unwrap_or_else(|| "Pending approval".into()), true))
+            let asks = issue.is_some() || !suggested(change);
+            Some((issue.or(change.review_note.clone()).unwrap_or_else(|| "Pending approval".into()), asks))
         }
         ProposalStatus::Withdrawn => Some(("The agent undid this change before you answered.".into(), false)),
         ProposalStatus::Applied => Some((format!("Verification · {}", checked(change)), false)),
         _ => None,
     }
+}
+
+/// One of the answers of a Council, which are there to compare. Its colour and button stay quiet.
+fn suggested(change: &DiffProposal) -> bool {
+    change.review_note.as_deref() == Some(COUNCIL_NOTE)
 }
 
 fn checked(change: &DiffProposal) -> &str {
@@ -104,7 +110,7 @@ impl RoomWindow {
         let blocked = issue.clone().or(locked);
         match change.status {
             ProposalStatus::Pending => vec![
-                make(if change_kind(change) == ChangeKind::Delete { "Delete file" } else { "Apply" }.into(), true, "Change applied", blocked, "Writes this change to your project. You can take it back later.", Engine::apply_change),
+                make(if change_kind(change) == ChangeKind::Delete { "Delete file" } else { "Apply" }.into(), !suggested(change), "Change applied", blocked, "Writes this change to your project. You can take it back later.", Engine::apply_change),
                 make("Reject".into(), false, "Change rejected", None, "Leaves your files as they are, and tells the agents not to try the same again.", Engine::reject_change),
                 make("Refresh diff".into(), false, "Diff refreshed. Review the new comparison.", issue, "Compares the change with the file as it is now.", Engine::refresh_change),
             ],
@@ -196,7 +202,7 @@ impl RoomWindow {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(format!("Auto-Review by {} ({})", short_label(&review.reviewer_provider), review.verdict.as_str().replacen('_', " ", 1))))
+                        .child(div().font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(format!("Auto-review by {} ({})", short_label(&review.reviewer_provider), review.verdict.as_str().replacen('_', " ", 1))))
                         .child(div().text_color(c(SOFT)).child(review.comments.clone())),
                 ),
             );
@@ -276,6 +282,9 @@ mod tests {
         assert_eq!(note(&room, &change), Some(("Pending approval".into(), true)));
         change.review_note = Some("Check it".into());
         assert_eq!(note(&room, &change), Some(("Check it".into(), true)));
+        // Three amber cards under a Council would all ask for the user at once.
+        change.review_note = Some(COUNCIL_NOTE.into());
+        assert_eq!(note(&room, &change), Some((COUNCIL_NOTE.into(), false)));
         change.workspace_root = Some("C:\\q".into());
         assert!(note(&room, &change).unwrap().0.starts_with("Reopen the original folder"));
         change.status = ProposalStatus::Applied;

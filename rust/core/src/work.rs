@@ -207,7 +207,9 @@ pub fn step_verb(step: &WorkStep, state: &StepState) -> &'static str {
         return if step.kind == WorkKind::Handoff { "Started" } else { "Updated" };
     }
     let (now, after) = verbs(&step.kind);
-    if *state == StepState::Done { after } else { now }
+    // A command that failed or was stopped isn't running any more.
+    let ended = *state == StepState::Done || (step.kind == WorkKind::Command && *state != StepState::Running);
+    if ended { after } else { now }
 }
 
 /// Shows characters that could hide or reorder part of a command, such as text-direction marks.

@@ -195,7 +195,7 @@ impl RoomWindow {
                     .font_weight(FontWeight::MEDIUM)
                     .child(logo(25.0))
                     .child(div().flex_1().child("AI Agent Room"))
-                    .child(icon_button("hide-sidebar", glyph::PANEL_LEFT, "Hide the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| this.hide_bar(cx)))),
+                    .child(icon_button("hide-sidebar", glyph::PANEL_LEFT, crate::here("Hide the sidebar · Ctrl B")).on_click(cx.listener(|this, _, _, cx| this.hide_bar(cx)))),
             )
             .child(
                 pressable("new-room", "New room")
@@ -212,7 +212,7 @@ impl RoomWindow {
                     .bg(c(CARD))
                     .font_weight(FontWeight::MEDIUM)
                     .hover(|s| s.bg(c(HOVER)))
-                    .tooltip(tip("Ctrl N"))
+                    .tooltip(tip(crate::keys("N")))
                     .on_click(cx.listener(|this, _, window, cx| this.new_room(window, cx)))
                     .child(icon(glyph::PLUS, 16.0, TEXT))
                     .child("New room"),

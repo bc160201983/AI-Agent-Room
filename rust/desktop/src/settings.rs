@@ -421,7 +421,7 @@ impl RoomWindow {
                             .border_t_1()
                             .border_color(c(LINE))
                             .child(foot("cancel-settings", "Cancel", false).child("Cancel").on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))))
-                            .child(foot("save-settings", "Save Settings", true).when(saving, |this| this.child(spinner(15.0, self.beat))).child("Save Settings").on_click(cx.listener(|this, _, window, cx| this.save_settings(window, cx)))),
+                            .child(foot("save-settings", "Save settings", true).when(saving, |this| this.child(spinner(15.0, self.beat))).child("Save settings").on_click(cx.listener(|this, _, window, cx| this.save_settings(window, cx)))),
                     ),
             );
         backdrop("settings-layer", &self.layers.prefs).child(card).into_any_element()
@@ -460,10 +460,10 @@ impl RoomWindow {
             .pb(px(13.))
             .child(words(MUTED, "Turn on the agents you want in your rooms and choose how each one connects.").min_w_0())
             .child(
-                button("detect", "Detect Local CLIs", false)
+                button("detect", "Detect local CLIs", false)
                     .tooltip(tip("Looks again for the claude, codex, agy and gemini programs on this computer, and their versions"))
                     .map(|this| if prefs.looking { this.child(spinner(14.0, self.beat)) } else { this.child(icon(glyph::REFRESH_CW, 14.0, MUTED)) })
-                    .child("Detect Local CLIs")
+                    .child("Detect local CLIs")
                     .on_click(cx.listener(|this, _, window, cx| this.look_for_programs(window, cx))),
             );
         std::iter::once(intro.into_any_element()).chain(prefs.agents.iter().map(|agent| self.connection(prefs, agent, cx).into_any_element())).collect()
@@ -578,7 +578,7 @@ impl RoomWindow {
         let own = id.clone();
         let model = field()
             .child(label("Model".into()).when(can_fetch, |this| {
-                this.child(link(SharedString::from(name("fetch")), if agent.fetching { "Loading…" } else { "Fetch Live" }).text_size(px(13.)).when(!agent.fetching, |this| this.on_click(cx.listener(move |this, _, window, cx| this.fetch_models(&own, window, cx)))))
+                this.child(link(SharedString::from(name("fetch")), if agent.fetching { "Loading…" } else { "Fetch list" }).text_size(px(13.)).when(!agent.fetching, |this| this.on_click(cx.listener(move |this, _, window, cx| this.fetch_models(&own, window, cx)))))
             }))
             .child(well(Input::new(&agent.model).aria_label(format!("{} model", short_label(&id)))).pr(px(3.)).child(list))
             .when(config.mode == ConnectionMode::Api && id != ProviderId::Ollama, |this| this.child(small(price_note(&id, &config.model))));

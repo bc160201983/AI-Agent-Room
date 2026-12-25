@@ -33,18 +33,18 @@ static NOTES: [(&str, &str); 3] = [
 
 const COSTS: &str = "Costs are estimates based on each provider’s listed prices. CLI subscription charges and calls without usage data may differ from the estimate.";
 
-fn text(words: &'static str) -> Div {
-    div().mt(px(3.)).text_size(px(13.5)).line_height(px(21.5)).text_color(c(MUTED)).child(words)
+fn text(words: impl Into<SharedString>) -> Div {
+    div().mt(px(3.)).text_size(px(13.5)).line_height(px(21.5)).text_color(c(MUTED)).child(words.into())
 }
 
 impl RoomWindow {
     pub fn render_guide(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let title = |words: &'static str| div().font_weight(FontWeight::MEDIUM).child(words);
         let articles = GUIDE.iter().map(|(glyph, name, body)| {
-            div().flex().gap(px(14.)).py(px(15.)).border_b_1().border_color(c(LINE)).child(icon(*glyph, 17.0, MUTED).mt(px(2.))).child(div().flex_1().min_w_0().child(title(name)).child(text(body)))
+            div().flex().gap(px(14.)).py(px(15.)).border_b_1().border_color(c(LINE)).child(icon(*glyph, 17.0, MUTED).mt(px(2.))).child(div().flex_1().min_w_0().child(title(name)).child(text(crate::here(body))))
         });
         let keys = [("Enter", "Send"), ("Shift + Enter", "New line"), ("Ctrl + N", "New room"), ("Ctrl + K", "Search"), ("Esc", "Close or stop")];
-        let keys = keys.map(|(keys, does)| div().flex().items_center().gap(px(6.)).child(key(if cfg!(target_os = "macos") { keys.replace("Ctrl", "Cmd") } else { keys.into() })).child(does));
+        let keys = keys.map(|(keys, does)| div().flex().items_center().gap(px(6.)).child(key(crate::here(keys))).child(does));
         dialog(660., "Quick guide", cx)
             .px(px(28.))
             .child(
@@ -52,7 +52,7 @@ impl RoomWindow {
                     div()
                         .pr(px(14.))
                         .children(articles)
-                        .children(NOTES.iter().map(|(name, body)| div().mt(px(18.)).child(title(name)).child(text(body))))
+                        .children(NOTES.iter().map(|(name, body)| div().mt(px(18.)).child(title(name)).child(text(*body))))
                         .child(text(COSTS).mt(px(12.)))
                         .child(div().flex().flex_wrap().justify_between().gap(px(10.)).mt(px(18.)).text_size(px(13.)).text_color(c(MUTED)).children(keys)),
                 ),

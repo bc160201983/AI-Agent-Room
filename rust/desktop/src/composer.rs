@@ -79,8 +79,8 @@ impl Writing {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<RoomWindow>) -> Self {
-        let prompt = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 15).submit_on_enter(true).indent_with_tab(false));
-        let side = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).indent_with_tab(false));
+        let prompt = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 15).submit_on_enter(true));
+        let side = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true));
         cx.subscribe_in(&prompt, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 this.writing.suggesting = true;
@@ -98,7 +98,7 @@ impl Writing {
             _ => {}
         })
         .detach();
-        let remote = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 15).submit_on_enter(true).indent_with_tab(false));
+        let remote = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 15).submit_on_enter(true));
         cx.subscribe_in(&remote, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { shift: false, .. } => this.send_there(window, cx),
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),

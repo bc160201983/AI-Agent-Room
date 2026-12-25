@@ -2,6 +2,7 @@
 
 use crate::catalog::{effective_effort, effort_label, pattern, short_label};
 use crate::changes::current_path;
+use crate::json::total;
 use crate::model::*;
 use std::collections::BTreeSet;
 
@@ -176,11 +177,11 @@ pub struct WorkstreamStats {
 
 impl WorkstreamStats {
     pub fn cost_usd(&self) -> f64 {
-        self.by_role.iter().map(|r| r.cost_usd).sum()
+        total(self.by_role.iter().map(|r| r.cost_usd))
     }
 
     pub fn work_ms(&self) -> f64 {
-        self.by_role.iter().map(|r| r.work_ms).sum()
+        total(self.by_role.iter().map(|r| r.work_ms))
     }
 }
 
@@ -192,8 +193,8 @@ pub fn workstream_stats(room: &Room, running: bool) -> Option<WorkstreamStats> {
         RoleStats {
             title,
             choice: choice.clone(),
-            work_ms: written().filter_map(|m| m.duration_ms).map(|n| *n).sum(),
-            cost_usd: written().filter_map(|m| m.cost_usd).map(|n| *n).sum(),
+            work_ms: total(written().filter_map(|m| m.duration_ms).map(|n| *n)),
+            cost_usd: total(written().filter_map(|m| m.cost_usd).map(|n| *n)),
         }
     };
     let mut by_task: Vec<_> = stream.tasks.iter().filter(|t| *t.cost_usd > 0.0).cloned().collect();

@@ -9,7 +9,7 @@ This guide is about the native app, written in Rust. The older app, built with E
 Install the app from the [latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest), or run it from source: `cd rust`, then `cargo run --release -p agent-room-desktop`. See [Build from source](../README.md#build-from-source) for what you need.
 
 1. Open **Settings** and choose how to connect each agent. Installed CLIs use their own model and effort defaults on a fresh setup. You can select a model or type an ID. A green dot means configuration was detected. Use **Test** to check a connection. **Settings → Manage agents** shows whether each CLI is signed in, its plan limits and its models. See [Managing agents](#managing-agents).
-2. **Test** and **Fetch Live** use the current draft. **Cancel** discards it. A connection test can send a real request to your chosen provider. Save settings when ready.
+2. **Test** and **Fetch list** use the current draft. **Cancel** discards it. A connection test can send a real request to your chosen provider. Save settings when ready.
 3. Attach individual files with **+** or open a project to give agents access to its files. Requests, attachments, selected evidence and relevant command output may be shared with providers involved in the task.
 4. Choose a mode in the message box. Check the recipients and press **Enter** to send. **Ctrl + N** opens a new room. Room drafts, selected files and terminal logs stay separate while the app is open.
 

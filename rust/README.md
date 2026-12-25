@@ -46,7 +46,7 @@ in the figures. **Inspector → Costs** shows them for this room or all rooms.
   known to come from a cache. See also [Going on where an agent was](#going-on-where-an-agent-was).
 - **Compaction** lists each time a conversation was made shorter: tokens before and after, the cost of the summary, how long
   it took and what was kept. The app adds your requests, pinned rules, failed attempts and open steps from its own records,
-  so they don't depend on the summary. Click **Context Compacted** in the conversation to read it.
+  so they don't depend on the summary. Click **Context compacted** in the conversation to read it.
 
 ## Going on where an agent was
 

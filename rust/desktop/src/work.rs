@@ -185,7 +185,7 @@ impl RoomWindow {
                             .text_size(px(13.))
                             .text_color(c(colour))
                             .child(div().min_w_0().truncate().child(one_line(&result)))
-                            .child(if running && !asks { spinner(12.0, self.beat).into_any_element() } else { icon(if done { glyph::CHECK } else { glyph::CIRCLE_ALERT }, 13.0, sign).into_any_element() }),
+                            .child(if running && !asks { spinner(12.0, self.beat).into_any_element() } else { icon(if done && !waiting { glyph::CHECK } else { glyph::CIRCLE_ALERT }, 13.0, sign).into_any_element() }),
                     ),
             )
             .when_some(output.filter(|_| open), |this, output| {

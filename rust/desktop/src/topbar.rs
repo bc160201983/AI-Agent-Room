@@ -58,7 +58,7 @@ impl RoomWindow {
             .border_b_1()
             .border_color(c(LINE))
             .text_color(c(MUTED))
-            .when(!self.fits.bar, |this| this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, "Show the sidebar · Ctrl B").on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
+            .when(!self.fits.bar, |this| this.child(icon_button("show-sidebar", glyph::PANEL_LEFT, crate::here("Show the sidebar · Ctrl B")).on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
             .child(div().id("room-name").max_w(relative(0.34)).min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).tooltip(tip(room.name.clone())).child(room.name.clone()))
             .child(
                 pressable("header-folder", "Project folder")

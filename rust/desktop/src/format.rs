@@ -15,11 +15,6 @@ pub fn grouped(value: f64) -> String {
     if value < 0.0 && digits != "0" { format!("-{text}") } else { text }
 }
 
-/// Small amounts need more digits to say anything.
-pub fn money(value: f64) -> String {
-    if value >= 1.0 { format!("${value:.2}") } else { format!("${value:.3}") }
-}
-
 /// An amount of any size. Something small is never shown as nothing.
 pub fn usd(value: f64) -> String {
     match value {
@@ -104,7 +99,7 @@ mod tests {
     #[test]
     fn writes_numbers_and_folders() {
         assert_eq!([0.0, 999.0, 1000.0, 1_234_567.0, -1500.0].map(grouped), ["0", "999", "1,000", "1,234,567", "-1,500"]);
-        assert_eq!([0.0123, 1.005, 12.5].map(money), ["$0.012", "$1.00", "$12.50"]);
+        assert_eq!([0.0, -0.0, 0.0004, 0.0123, 1.005, 12.5, 1234.5].map(usd), ["$0", "$0", "under $0.001", "$0.012", "$1.00", "$12.50", "$1,234"]);
         assert_eq!([r"C:\a\b\", "/x/y", "z"].map(folder_name), ["b", "y", "z"]);
         let minutes = |n: f64| n * 60_000.0;
         assert_eq!([-1.0, 5.0, 60.0, 135.0, 60.0 * 72.0].map(|n| until(minutes(n))), ["now", "in 5 min", "in 1 h", "in 2 h 15 min", "in 3 days"]);

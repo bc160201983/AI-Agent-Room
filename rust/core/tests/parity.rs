@@ -162,7 +162,9 @@ fn steps_and_plans() {
     merge_step(&mut replaced, WorkStep { target: "z".into(), finished_at: None, kind: WorkKind::Read, ..steps[2].clone() });
     assert_eq!(json!(replaced), data["replaced"]);
     for row in rows(&data["verbs"]) {
-        assert_eq!(step_verb(&read(&row["step"]), &read(&row["state"])), row["verb"], "{row}");
+        // The older app still says "Running" for a command that failed or was stopped.
+        let ended = row["step"]["kind"] == "command" && (row["state"] == "failed" || row["state"] == "stopped");
+        assert_eq!(step_verb(&read(&row["step"]), &read(&row["state"])), if ended { "Ran" } else { text(&row["verb"]) }, "{row}");
     }
     let reported = json!([{ "text": " Do  it ", "status": "completed" }, { "id": "x", "text": "Test", "status": "in_progress", "activeText": "Testing" }, { "text": "", "status": "pending" }, { "text": "?", "status": "odd" }]);
     assert_eq!(json!(make_plan(ProviderId::Claude, PlanSource::Claude, read(&reported), false, 160.0.into())), DATA["plan"]);

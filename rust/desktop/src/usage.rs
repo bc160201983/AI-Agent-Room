@@ -436,8 +436,8 @@ impl RoomWindow {
                 div()
                     .child(
                         div().flex().items_end().justify_between().gap(px(12.)).mb(px(12.))
-                            .child(div().child(words("Paid APIs since reset".into())).child(div().text_size(px(23.)).line_height(px(31.)).child(format!("${:.4}", *self.costs.total_cost_usd))))
-                            .child(small("reset-costs", "Reset Counter", false).child(icon(glyph::ROTATE_CCW, 13.0, TEXT)).child("Reset Counter").tooltip(tip("Sets what counts towards the caps back to zero. The figures above stay.")).on_click(cx.listener(|this, _, window, cx| this.work(window, cx, |engine| engine.reset_costs(), |this, costs, _, cx| {
+                            .child(div().child(words("Paid APIs since reset".into())).child(div().text_size(px(23.)).line_height(px(31.)).child(usd(*self.costs.total_cost_usd))))
+                            .child(small("reset-costs", "Reset counter", false).child(icon(glyph::ROTATE_CCW, 13.0, TEXT)).child("Reset counter").tooltip(tip("Sets what counts towards the caps back to zero. The figures above stay.")).on_click(cx.listener(|this, _, window, cx| this.work(window, cx, |engine| engine.reset_costs(), |this, costs, _, cx| {
                                 this.costs = costs.into();
                                 cx.notify();
                             })))),
@@ -460,7 +460,7 @@ impl RoomWindow {
                             .flex_1()
                             .min_w_0()
                             .child(div().flex().items_baseline().gap(px(5.)).child(short_label(&cfg.id).to_owned()).child(div().text_size(px(12.5)).text_color(c(FAINT)).child(cfg.mode.as_str().to_uppercase())))
-                            .child(words(format!("{} requests, {} tokens, ${:.4}", *used.requests, grouped(*used.input_tokens + *used.output_tokens), *used.cost_usd)).text_size(px(13.))),
+                            .child(words(format!("{}, {} tokens, {}", if *used.requests == 1.0 { "1 request".to_owned() } else { format!("{} requests", grouped(*used.requests)) }, grouped(*used.input_tokens + *used.output_tokens), usd(*used.cost_usd))).text_size(px(13.))),
                     )
                     .child(div().flex_none().flex().items_center().gap(px(10.)).text_size(px(13.5)).text_color(c(MUTED)).child("Order").child(div().w(px(46.)).child(well(Input::new(order.state()).aria_label(label)).h(px(30.)))))
             })))

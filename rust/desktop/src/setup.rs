@@ -191,7 +191,7 @@ impl RoomWindow {
         let check = line(current.and_then(|s| s.check.clone()).unwrap_or_default(), "For example npm test (optional)", window, cx);
         let branch_name = line(current.and_then(|s| s.branch.as_ref()?.name.clone()).unwrap_or_default(), "", window, cx);
         let goal = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx).auto_grow(4, 8).indent_with_tab(false).placeholder("What should be finished, and how will you know it works?");
+            let mut state = TextareaState::new(window, cx).auto_grow(4, 8).placeholder("What should be finished, and how will you know it works?");
             state.set_value(goal, window, cx);
             state
         });

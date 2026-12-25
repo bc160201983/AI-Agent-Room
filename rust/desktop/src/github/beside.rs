@@ -396,7 +396,7 @@ impl RoomWindow {
                 Ok(new) => {
                     let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title").default_value(new.title.clone()));
                     let text = cx.new(|cx| {
-                        let mut state = TextareaState::new(window, cx).auto_grow(5, 14).indent_with_tab(false).placeholder("What it changes, and why");
+                        let mut state = TextareaState::new(window, cx).auto_grow(5, 14).placeholder("What it changes, and why");
                         state.set_value(new.text.clone(), window, cx);
                         state
                     });

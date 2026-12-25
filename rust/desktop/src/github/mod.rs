@@ -110,7 +110,7 @@ struct Fields {
 impl Fields {
     fn new(window: &mut Window, cx: &mut Context<RoomWindow>) -> Self {
         let line = |hint: &'static str, window: &mut Window, cx: &mut Context<RoomWindow>| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let area = |from: usize, to: usize, hint: &'static str, window: &mut Window, cx: &mut Context<RoomWindow>| cx.new(|cx| TextareaState::new(window, cx).auto_grow(from, to).indent_with_tab(false).placeholder(hint));
+        let area = |from: usize, to: usize, hint: &'static str, window: &mut Window, cx: &mut Context<RoomWindow>| cx.new(|cx| TextareaState::new(window, cx).auto_grow(from, to).placeholder(hint));
         let fields = Self {
             search: line("Search issues", window, cx),
             reply: area(1, 10, "Write a reply…", window, cx),

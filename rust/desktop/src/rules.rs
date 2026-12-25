@@ -1,6 +1,6 @@
 //! The rules an orchestrator works under, as the user sets them, and the measurements that came of them.
 
-use crate::format::short_date;
+use crate::format::{short_date, usd};
 use crate::glyphs as glyph;
 use crate::icons::{icon, mark};
 use crate::menu::{Item, Menu, sheet, switch};
@@ -56,7 +56,7 @@ impl RuleFields {
         let benchmark = rules.benchmark.clone();
         let line = |text: String, hint: &'static str, window: &mut Window, cx: &mut Context<RoomWindow>| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text));
         let list = |items: Vec<String>, hint: &'static str, window: &mut Window, cx: &mut Context<RoomWindow>| cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx).auto_grow(3, 6).indent_with_tab(false).placeholder(hint);
+            let mut state = TextareaState::new(window, cx).auto_grow(3, 6).placeholder(hint);
             state.set_value(items.join("\n"), window, cx);
             state
         });
@@ -338,7 +338,7 @@ pub fn agent_history(room: &Room) -> Option<Div> {
                 .child(mark(&id, 16.0))
                 .child(div().flex_1().min_w_0().child(short_label(&id).to_owned()).child(div().text_size(px(13.)).text_color(c(MUTED)).child(words)))
                 .child(div().flex_none().child(duration(time)))
-                .child(div().flex_none().child(format!("${cost:.3}")))
+                .child(div().flex_none().child(usd(cost)))
         }))
     })
 }

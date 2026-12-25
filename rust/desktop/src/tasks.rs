@@ -3,7 +3,7 @@
 use crate::changes::empty;
 use crate::figures::{Sums, short};
 use crate::figures::worth;
-use crate::format::{money, short_date};
+use crate::format::{short_date, usd};
 use crate::glyphs as glyph;
 use crate::icons::{icon, mark, state_icon};
 use crate::text::answer;
@@ -11,6 +11,7 @@ use crate::theme::*;
 use crate::topbar::state_color;
 use crate::window::{RoomWindow, heading, mono, pressable, tip};
 use agent_room_core::catalog::short_label;
+use agent_room_core::json::total;
 use agent_room_core::ledger::Totals;
 use agent_room_core::model::*;
 use agent_room_core::work::duration;
@@ -277,7 +278,7 @@ impl RoomWindow {
                     .gap(px(11.))
                     .mt(px(10.))
                     .text_size(px(13.))
-                    .when(*task.cost_usd > 0.0, |this| this.child(money(*task.cost_usd)))
+                    .when(*task.cost_usd > 0.0, |this| this.child(usd(*task.cost_usd)))
                     .children(took)
                     .child(short_date(*task.finished_at.or(task.started_at).unwrap_or(task.created_at))),
             )
@@ -316,7 +317,7 @@ fn quality(stream: &Workstream) -> Option<Div> {
     let done: Vec<_> = tasks.iter().filter(|t| t.status == TaskStatus::Done).collect();
     let proven = done.iter().filter(|t| t.proof.as_ref().is_some_and(|p| !p.is_empty())).count();
     let approved = tasks.iter().filter(|t| t.gate.as_ref().and_then(|g| g.review.as_ref()).is_some_and(|r| r.verdict == Verdict::Approved)).count();
-    let tries: f64 = tasks.iter().filter_map(|t| t.tries).map(|n| *n).sum();
+    let tries = total(tasks.iter().filter_map(|t| t.tries).map(|n| *n));
     let worse = stream.benchmarks.iter().flatten().filter(|r| r.regression).count();
     let row = |name: &'static str, value: String| div().flex().justify_between().py(px(6.)).border_b_1().border_color(c(LINE)).child(div().text_color(c(MUTED)).child(name)).child(value);
     Some(div().child(heading("Quality")).child(row("Done with evidence", format!("{proven} of {}", done.len()))).child(row("Approved by another agent", approved.to_string())).child(row("Automatic retries", tries.to_string())).child(row("Regressions stopped", worse.to_string())))
@@ -361,7 +362,7 @@ fn insights(room: &Room, running: bool, sums: &Sums) -> Div {
                 .grid()
                 .grid_cols(2)
                 .child(tile("Tasks done", stats.done.to_string(), format!("of {}", stats.total)))
-                .child(tile("Paid APIs", money(stats.cost_usd()), String::new()))
+                .child(tile("Paid APIs", usd(stats.cost_usd()), String::new()))
                 .child(tile("Time working", duration(stats.work_ms()), String::new()))
                 .child(tile("Files changed", stats.files.to_string(), String::new())),
         )
@@ -384,7 +385,7 @@ fn insights(room: &Room, running: bool, sums: &Sums) -> Div {
         .when(!by_task.is_empty(), |this| {
             this.child(div().child(heading("Tokens by task")).child(div().flex().flex_col().gap(px(11.)).children(by_task.into_iter().map(|(task, used)| {
                 let share = (tokens(used) as f64 / most as f64).max(0.01) as f32;
-                let figures = [used.map(|used| short(used.input.tokens + used.output.tokens)), Some(money(*task.cost_usd)).filter(|_| *task.cost_usd > 0.0)].into_iter().flatten().collect::<Vec<_>>().join(", ");
+                let figures = [used.map(|used| short(used.input.tokens + used.output.tokens)), Some(usd(*task.cost_usd)).filter(|_| *task.cost_usd > 0.0)].into_iter().flatten().collect::<Vec<_>>().join(", ");
                 div()
                     .child(div().flex().gap(px(12.)).mb(px(5.)).child(div().flex_1().min_w_0().truncate().child(task.title.clone())).child(div().flex_none().child(figures)))
                     .child(div().h(px(4.)).rounded(px(2.)).bg(c(HOVER)).child(div().h_full().w(relative(share)).rounded(px(2.)).bg(c(MUTED))))
@@ -403,7 +404,7 @@ fn insights(room: &Room, running: bool, sums: &Sums) -> Div {
                 .border_color(c(LINE))
                 .child(div().flex_1().min_w_0().child(role.title.to_string()).child(div().text_size(px(13.)).text_color(c(MUTED)).child(model_name(&role.choice).to_string())))
                 .child(div().flex_none().child(duration(role.work_ms)))
-                .child(div().flex_none().child(money(role.cost_usd)))
+                .child(div().flex_none().child(usd(role.cost_usd)))
         })))
         .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(c(MUTED)).child("Costs are for paid APIs and leave out the side chat. Time includes waiting for your approval."))
 }

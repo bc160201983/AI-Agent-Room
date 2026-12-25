@@ -3,6 +3,9 @@
 use crate::catalog::pattern;
 use crate::model::DiffProposal;
 
+/// What the app writes on a change that a Council agent only suggested. Several agents may suggest a change to the same file.
+pub const COUNCIL_NOTE: &str = "Council suggestion. Review the comparison before applying.";
+
 /// Why a change can't be used with the folder that is open. The app also checks the real path on disk.
 pub fn proposal_folder_issue(folder: Option<&str>, proposal: &DiffProposal) -> Option<String> {
     let Some(root) = proposal.workspace_root.as_deref().filter(|r| !r.is_empty()) else {

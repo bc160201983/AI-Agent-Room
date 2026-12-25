@@ -1,6 +1,6 @@
 //! Several agents' answers side by side, and the one combined from them. Mirrors `src/components/CouncilPanel.tsx`.
 
-use crate::format::grouped;
+use crate::format::{grouped, usd};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, mark, mark_tile, spinner};
 use crate::menu::button;
@@ -10,7 +10,7 @@ use crate::window::{RoomWindow, pressable, small_button, tip};
 use agent_room_core::catalog::short_label;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
-use agent_room_core::work::{Phase, duration, verbs};
+use agent_room_core::work::{Phase, duration, step_verb};
 use gpui_kit::component::ElementExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -51,8 +51,7 @@ fn latest_work<'a>(steps: &'a [WorkStep], agent: &ProviderId, start: f64) -> Opt
 
 fn work_line(step: &WorkStep) -> Div {
     let running = step.state == StepState::Running;
-    let (now, after) = verbs(&step.kind);
-    let words = format!("{} {}", if running { now } else { after }, crate::dock::one_line(&step.target));
+    let words = format!("{} {}", step_verb(step, &step.state), crate::dock::one_line(&step.target));
     let time = duration((now_ms() - *step.finished_at.unwrap_or(step.started_at)).max(0.0));
     div().flex().items_center().gap(px(8.)).mt(px(8.)).text_size(px(13.)).text_color(c(if running { LIVE } else { MUTED })).child(div().flex_1().min_w_0().truncate().child(words)).child(div().flex_none().text_color(c(MUTED)).child(if running { time } else { format!("{time} ago") }))
 }
@@ -137,7 +136,7 @@ impl RoomWindow {
             .map(|this| match (judging, synthesis) {
                 (Some(run), _) => this.child(self.judging(run, war.is_some(), message, cx)),
                 (None, Some(answer)) => this.child(self.combined(message, answer, war.is_some(), busy, cx)),
-                (None, None) if ready > 0 && !busy => this.child(button(SharedString::from(format!("combine-{}", message.id)), "Synthesize with Judge", true).self_start().min_h(px(34.)).child(icon(glyph::SCALE, 15.0, INK)).child("Synthesize with Judge").on_click(self.combine(&message.id, cx))),
+                (None, None) if ready > 0 && !busy => this.child(button(SharedString::from(format!("combine-{}", message.id)), "Synthesize with judge", true).self_start().min_h(px(34.)).child(icon(glyph::SCALE, 15.0, INK)).child("Synthesize with judge").on_click(self.combine(&message.id, cx))),
                 _ => this,
             })
     }
@@ -260,7 +259,7 @@ impl RoomWindow {
                     .border_color(c(LINE))
                     .text_size(px(12.5))
                     .text_color(c(MUTED))
-                    .when(done, |this| this.child(div().id(SharedString::from(format!("facts-{key}"))).min_w_0().truncate().tooltip(tip(format!("{} tokens · ${:.4}", grouped(tokens), *entry.cost_usd))).child(facts)))
+                    .when(done, |this| this.child(div().id(SharedString::from(format!("facts-{key}"))).min_w_0().truncate().tooltip(tip(format!("{} tokens · {}", grouped(tokens), usd(*entry.cost_usd)))).child(facts)))
                     .children(streaming.map(|run| div().flex().items_center().gap(px(7.)).text_color(c(LIVE)).child(div().size(px(6.)).rounded_full().bg(c(LIVE))).child(format!("Live · {}", duration((now_ms() - run.start).max(0.0))))))
                     .when(!done && streaming.is_none(), |this| {
                         let on = !busy && self.connected().iter().any(|a| a.id == entry.provider_id);

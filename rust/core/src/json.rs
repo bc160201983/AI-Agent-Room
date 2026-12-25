@@ -96,6 +96,11 @@ impl AddAssign for Num {
     }
 }
 
+/// Adds numbers up. Rust's own `sum` of nothing is -0, and a window would show that minus.
+pub fn total(values: impl IntoIterator<Item = f64>) -> f64 {
+    values.into_iter().fold(0.0, |sum, value| sum + value)
+}
+
 impl Serialize for Num {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         const SAFE: f64 = 9_007_199_254_740_991.0;
@@ -162,6 +167,11 @@ mod tests {
         assert_eq!(parse::<String>(r#""cut \ud83d""#).unwrap(), "cut \u{fffd}");
         assert_eq!(parse::<String>(r#""\ude00 cut""#).unwrap(), "\u{fffd} cut");
         assert_eq!(parse::<String>(r#""\ud83d\ud83d\ude00""#).unwrap(), "\u{fffd}😀");
+    }
+
+    #[test]
+    fn nothing_adds_up_to_a_plain_zero() {
+        assert_eq!((total([]).to_string(), total([1.5, 2.0])), ("0".to_owned(), 3.5));
     }
 
     #[test]
