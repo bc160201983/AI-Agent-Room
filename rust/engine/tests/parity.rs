@@ -383,7 +383,7 @@ fn asks_and_saves_the_same_as_the_current_engine() {
     let mut played = include_str!("parity.json").to_owned();
     if !cfg!(windows) {
         // The examples were made on Windows. This check says the same in the shell of the other systems.
-        played = played.replace("if (Test-Path bad.txt) { exit 1 }", "test ! -e bad.txt");
+        played = played.replace("if (Test-Path bad.txt) { exit 1 }", "if [ -e bad.txt ]; then exit 1; fi");
     }
     let all: Vec<Value> = serde_json::from_str(&played).unwrap();
     let only = std::env::var("ONLY").ok();
