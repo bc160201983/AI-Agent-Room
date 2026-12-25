@@ -44,6 +44,8 @@ void main() {
     Size size = const Size(412, 892),
     double text = 1,
   }) async {
+    // The shadows of a test are black outlines.
+    debugDisableShadows = false;
     final pushedPage = back ? page : null;
     tester.view
       ..physicalSize = size * 2.5
@@ -80,6 +82,7 @@ void main() {
       File('$folder/$name.png').writeAsBytesSync(bytes!.buffer.asUint8List());
     });
     await tester.pumpWidget(const SizedBox());
+    debugDisableShadows = true;
   }
 
   RoomScreen checkoutRoom(AppState app) => RoomScreen(app: app, pc: app.pcs.first, roomId: 'checkout', name: 'Checkout cleanup');

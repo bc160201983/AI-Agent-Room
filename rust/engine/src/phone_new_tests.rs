@@ -134,7 +134,7 @@ fn reads_a_workstream_and_checks_it_like_the_window() {
         (json!({}), "", "goal"),
         (json!({ "folder": "" }), "Go", "Choose the folder"),
         (json!({ "folder": text(&dir.path().join("gone")) }), "Go", "no longer on the PC"),
-        (json!({ "folder": "//server/share" }), "Go", "Choose a folder on this PC"),
+        (json!({ "folder": if cfg!(windows) { "//server/share" } else { "share" } }), "Go", "Choose a folder on this PC"),
         (json!({ "orchestrator": { "agent": "chatgpt", "model": "gpt-6.3-astra" } }), "Go", "ChatGPT isn’t connected"),
         (json!({ "orchestrator": { "agent": "claude", "model": "--dangerous" } }), "Go", "no longer offers"),
         (json!({ "orchestrator": null }), "Go", "Choose an agent"),

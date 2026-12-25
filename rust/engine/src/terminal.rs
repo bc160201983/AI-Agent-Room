@@ -597,7 +597,8 @@ mod tests {
         let run = |command: &str| run_command(command, &folder, Duration::from_secs(30), &Cancel::new(), &|_, _| ()).unwrap();
         let both = run("echo one && echo two");
         assert_eq!((both.output.split_whitespace().collect::<Vec<_>>(), both.exit_code), (vec!["one", "two"], Some(0)));
-        let failed = run("exit 3 && echo two");
+        // PowerShell 7 would take all of "exit 3 && echo two" for the number to end with.
+        let failed = run(if cfg!(windows) { "cmd /c exit 3 && echo two" } else { "sh -c 'exit 3' && echo two" });
         assert_eq!((failed.output.trim(), failed.exit_code), ("", Some(3)));
         // The number is the program's own, also where PowerShell would only say 1.
         let ends = |command: &str| run(command).exit_code;
@@ -694,7 +695,9 @@ mod tests {
         // Agents sometimes commit by themselves, and sometimes too much.
         fs::write(work.join("first.ts"), "1\n").unwrap();
         let place = copy.display().to_string();
-        assert_eq!(git(&place, &["add", "-f", "packages/app/first.ts", "packages/app/node_modules/inner/index.js"]).code, 0);
+        // Outside Windows, Git takes the link for a file and doesn't look behind it.
+        let much = if cfg!(windows) { "packages/app/node_modules/inner/index.js" } else { "packages/app/node_modules" };
+        assert_eq!(git(&place, &["add", "-f", "packages/app/first.ts", much]).code, 0);
         assert_eq!(with_identity(&place, &["commit", "-q", "--no-verify", "-m", "Mine"]).code, 0);
         assert!(keep_copy(&open, &copy, branch, "TASK-1: unfinished"));
         assert!(!copy.exists() && branches_under(&open, "agent-room/x/") == ["1"]);

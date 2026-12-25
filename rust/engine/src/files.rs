@@ -678,11 +678,12 @@ mod tests {
         let (dir, root) = project(&[("src/a.ts", "x"), ("secrets.json", "key"), (".env", "KEY=1"), (".env.example", "KEY=")]);
         assert_eq!(relative_path(&root, "./src//b/../a.ts").unwrap(), "src/a.ts");
         assert_eq!(relative_path(&root, &dir.path().join("src").join("a.ts").display().to_string()).unwrap(), "src/a.ts");
-        for bad in ["prod.env", "db.env.local", "..", "../x", "src/../../x", "/etc/passwd", "C:\\Windows\\x", "\\\\server\\x", ".env", "a/.git/config", ".git", "SECRETS.JSON", "id_rsa", "x.pem", "src/service-account.json", ".env.local"] {
+        for bad in ["prod.env", "db.env.local", "..", "../x", "src/../../x", "/etc/passwd", ".env", "a/.git/config", ".git", "SECRETS.JSON", "id_rsa", "x.pem", "src/service-account.json", ".env.local"] {
             assert!(project_path(&root, bad).is_err(), "{bad}");
         }
         if cfg!(windows) {
-            for bad in ["secrets.json.", "secrets.json ", ".env. ", ".git./config", "src/a.ts:hidden", "C:a"] {
+            // Elsewhere a backslash is a letter like any other, so these are names inside the project.
+            for bad in ["C:\\Windows\\x", "\\\\server\\x", "secrets.json.", "secrets.json ", ".env. ", ".git./config", "src/a.ts:hidden", "C:a"] {
                 assert!(project_path(&root, bad).is_err(), "{bad}");
             }
             // The short name Windows may give secrets.json, where that is turned on.

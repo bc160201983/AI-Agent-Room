@@ -61,7 +61,7 @@ jobs:
       - name: Get what the window needs
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config cmake clang libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
 
   build:
     name: Build (${{ matrix.name }})
