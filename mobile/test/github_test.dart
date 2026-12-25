@@ -169,19 +169,19 @@ void main() {
     app.pcs.first.projects = [];
     await show(tester, app, HomeScreen(app: app));
     await tap(tester, find.text('Add a project').first);
-    expect(on(AddProjectSheet, 'AI-Agent-Room'), findsOneWidget);
-    expect(on(AddProjectSheet, 'maker/dotfiles'), findsOneWidget);
+    expect(on(ProjectSheet, 'AI-Agent-Room'), findsOneWidget);
+    expect(on(ProjectSheet, 'maker/dotfiles'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'dot');
     await settle(tester);
-    expect(on(AddProjectSheet, 'AI-Agent-Room'), findsNothing);
+    expect(on(ProjectSheet, 'AI-Agent-Room'), findsNothing);
     await tester.enterText(find.byType(TextField), 'https://github.com/$repo');
     await settle(tester);
 
     hub.remote.gitFails = ApiError('GitHub doesn’t know this project.', status: 409);
-    await tap(tester, on(AddProjectSheet, 'Add https://github.com/$repo'));
-    expect(on(AddProjectSheet, 'GitHub doesn’t know this project.'), findsOneWidget);
+    await tap(tester, on(ProjectSheet, 'Add https://github.com/$repo'));
+    expect(on(ProjectSheet, 'GitHub doesn’t know this project.'), findsOneWidget);
     hub.remote.gitFails = null;
-    await tap(tester, on(AddProjectSheet, 'Add https://github.com/$repo'));
+    await tap(tester, on(ProjectSheet, 'Add https://github.com/$repo'));
     expect(hub.remote.sent.last.$1, isNot('/github/follow'));
     expect(hub.remote.sent.where((s) => s.$1 == '/github/follow').last.$2, {'repo': 'https://github.com/$repo'});
     // Its page is open, and the PC knows that it was looked at.

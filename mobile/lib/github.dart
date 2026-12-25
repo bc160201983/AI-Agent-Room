@@ -14,6 +14,13 @@ List<String> _words(dynamic v) => v is List ? [...v.whereType<String>()] : const
 bool sameRepo(String one, String other) => one.toLowerCase() == other.toLowerCase();
 String shortRepo(String repo) => repo.split('/').last;
 
+// A name for a new project the way GitHub writes it, and as the PC does: other characters become a line.
+String repoName(String text) {
+  var name = text.trim().replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '-').replaceAll(RegExp('-+'), '-').replaceAll(RegExp(r'^-|-$'), '');
+  if (name.endsWith('.git')) name = name.substring(0, name.length - 4);
+  return RegExp(r'^\.*$').hasMatch(name) ? '' : name.substring(0, name.length.clamp(0, 100));
+}
+
 // A project in a list.
 class ProjectLine {
   ProjectLine.fromJson(Map<String, dynamic> j)
@@ -427,6 +434,45 @@ class Brief {
   final String? folder;
 }
 
+// What would go to a new project on GitHub, and what stays on the PC.
+class First {
+  First.fromJson(Map<String, dynamic> j)
+    : me = _s(j['me']),
+      name = _s(j['name']),
+      folder = _text(j['folder']),
+      part = j['part'] == true,
+      branch = _s(j['branch']),
+      commits = _i(j['commits']),
+      files = _i(j['files']),
+      bytes = _i(j['bytes']),
+      waiting = _i(j['waiting']),
+      left = [
+        if (j['leftOut'] is List)
+          for (final one in j['leftOut'] as List)
+            if (one is Map) (name: _s(one['name']), why: _s(one['why'])),
+      ],
+      more = _i(j['more']);
+  // The account that is signed in on the PC.
+  final String me;
+  // The name that suits the folder.
+  final String name;
+  // The project's own folder. Without one the project starts on GitHub.
+  final String? folder;
+  // The room's folder is only a part of the project.
+  final bool part;
+  final String branch;
+  // What is in Git already. With nothing there, the files go as a first commit.
+  final int commits;
+  final int files;
+  final int bytes;
+  // Changed files that aren't committed. They don't go along.
+  final int waiting;
+  // What stays on the PC, with 'private', 'large', 'ownProject' or 'packages' as the reason.
+  final List<({String name, String why})> left;
+  // How many more stay there than are named.
+  final int more;
+}
+
 // A pull request to make.
 class NewPull {
   const NewPull({this.title = '', this.text = '', this.branch = '', this.base = '', this.room});
@@ -449,6 +495,8 @@ class Beside {
   Beside.fromJson(Map<String, dynamic> j)
     : repo = _s(j['repo']),
       followed = j['followed'] == true,
+      byHand = j['byHand'] == true,
+      empty = j['empty'] == true,
       issue = _one(j['issue'], Issue.fromJson),
       pull = _one(j['pull'], Pull.fromJson),
       branch = _text(j['branch']),
@@ -464,6 +512,10 @@ class Beside {
   final String repo;
   // The project has a page in the app.
   final bool followed;
+  // The user connected the room to it. Its folder isn't a copy of the project.
+  final bool byHand;
+  // The project is still empty, so nothing of the folder is there yet.
+  final bool empty;
   final Issue? issue;
   final Pull? pull;
   final String? branch;

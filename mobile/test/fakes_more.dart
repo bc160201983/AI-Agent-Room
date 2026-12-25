@@ -290,3 +290,25 @@ FakeRemote withNew(Pc pc) => (pc.remote! as FakeRemote)
       {'agent': 'claude', 'name': 'Week', 'percent': 64},
     ],
   };
+
+// A room where nobody works right now.
+Map<String, dynamic> quietDetail(String id, String name, {bool talk = false}) => {
+  ...room(id, name, at: DateTime.now().subtract(const Duration(hours: 5)).millisecondsSinceEpoch),
+  'messages': <Object>[],
+  'commands': <Object>[],
+  'plans': <Object>[],
+  'live': <String, Object>{},
+  'canDelete': true,
+  'side': sideChat,
+  'overview': {
+    'workedMs': (talk ? 12 : 27) * 60000,
+    'files': talk ? 0 : 6,
+    'members': [
+      {'agent': 'claude', 'role': 'Leads', 'model': 'claude-opus-5-6, high effort', 'tasks': 0, 'workedMs': 8 * 60000, 'tokens': talk ? 61000 : 344000},
+      {'agent': 'chatgpt', 'role': '', 'model': 'gpt-6.3-astra, high effort', 'tasks': 0, 'workedMs': 4 * 60000, 'tokens': talk ? 25000 : 128000},
+    ],
+    'changes': <Object>[],
+    'usage': {'fresh': talk ? 20000 : 90000, 'cached': talk ? 60000 : 360000, 'output': talk ? 6000 : 22000, 'usd': 0, 'worth': 0.4},
+    'memory': <Object>[],
+  },
+};

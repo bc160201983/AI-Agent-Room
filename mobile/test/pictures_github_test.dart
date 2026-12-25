@@ -2,7 +2,9 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:agent_room_remote/models.dart';
 import 'package:agent_room_remote/screens/github.dart';
+import 'package:agent_room_remote/screens/github_connect.dart';
 import 'package:agent_room_remote/screens/github_issue.dart';
 import 'package:agent_room_remote/screens/github_pull.dart';
 import 'package:agent_room_remote/screens/github_release.dart';
@@ -139,6 +141,83 @@ void main() {
       then: () => tester.tap(find.text('Overview')),
     );
     await draw(tester, 'gh-list', app, GitHubScreen(app: app));
+  }, skip: skip);
+
+  testWidgets('a room is connected, and new repositories', (tester) async {
+    // The shadows of a test are black outlines.
+    debugDisableShadows = false;
+    Future<void> tap(Finder what) async {
+      await tester.ensureVisible(what);
+      await tester.tap(what);
+      await settle(tester);
+    }
+
+    late AppState app;
+    Widget room(String id, String name) {
+      app = project();
+      withRooms(FakeHub(app.pcs.first));
+      return RoomScreen(app: app, pc: app.pcs.first, roomId: id, name: name);
+    }
+
+    Widget create({bool alone = false}) {
+      app = project();
+      withRooms(FakeHub(app.pcs.first));
+      return CreateScreen(pc: app.pcs.first, room: alone ? null : RoomDetail.fromJson(quietDetail('shop', 'Shop website')));
+    }
+
+    Future<void> connect() async {
+      await tap(find.text('Overview'));
+      await tap(find.text('Connect to a project'));
+    }
+
+    var page = room('talk', 'Launcher questions');
+    await draw(tester, 'gh-connect-room', app, page, then: () => tap(find.text('Overview')));
+    page = room('talk', 'Launcher questions');
+    await draw(tester, 'gh-connect', app, page, then: connect);
+    page = room('talk', 'Launcher questions');
+    await draw(
+      tester,
+      'gh-connected',
+      app,
+      page,
+      then: () async {
+        await connect();
+        await tap(find.descendant(of: find.byType(ProjectSheet), matching: find.text('GoW-Ascension-Recomp')));
+      },
+    );
+    page = create();
+    await draw(tester, 'gh-create', app, page);
+    page = create();
+    await draw(tester, 'gh-create-public', app, page, then: () => tap(find.text('Public')));
+    page = create();
+    await draw(
+      tester,
+      'gh-create-sure',
+      app,
+      page,
+      then: () async {
+        await tap(find.text('Public'));
+        await tap(find.text('Create public repository'));
+      },
+    );
+    page = room('shop', 'Shop website');
+    await draw(
+      tester,
+      'gh-created',
+      app,
+      page,
+      then: () async {
+        await tap(find.text('Overview'));
+        await tap(find.text('Create a new repository'));
+        await tap(find.text('Create private repository'));
+      },
+    );
+    page = create(alone: true);
+    await draw(tester, 'gh-create-alone', app, page);
+    app = project();
+    withRooms(FakeHub(app.pcs.first));
+    await draw(tester, 'gh-add-new', app, GitHubScreen(app: app), then: () => tap(find.text('Add a project')));
+    debugDisableShadows = true;
   }, skip: skip);
 
   testWidgets('the forms, the sheets and what goes on', (tester) async {

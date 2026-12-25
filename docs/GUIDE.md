@@ -190,6 +190,8 @@ Choose **+** beside **GitHub** in the sidebar and pick a project. If one of your
 
 The app knows files with passwords by their names only, so check the others yourself before you make a repository public. A room without a folder gets a repository with only a README. To make one without a room, choose **+** beside **GitHub** in the sidebar.
 
+**On the phone**, both are in the room under **Overview**: **Connect to a project** and **Create a new repository**. The phone shows the same lists of what goes to GitHub and what stays on the PC, and asks once more before it makes a public one. The PC does the work, so you can leave the page. To make a repository without a room, choose **GitHub → Add a project → Create a new repository**.
+
 **In a connected room or workstream**, **GitHub** in the panel on the right shows the issue the room works on, the branch and the pull request with its checks. Put an issue into your message, make the pull request, and merge it when it is ready. When you make a pull request there, the app commits what isn't committed yet and pushes the branch. It refuses when a file in it looks like one with passwords or keys, such as `.env`, and it never pushes the project's main branch. If the work began from an issue, merging closes that issue.
 
 Everything you post, merge, close or publish is done as you, for everyone who can see the project. The app looks for news every 5 minutes, and alerts you to new issues, comments and pull requests by others.
@@ -219,7 +221,7 @@ The Android app in `mobile/` controls this app from your phone, wherever you are
 - Send a message. While agents work, it goes to them as **Send now**, and they read it at their next step.
 - Approve or decline a command an agent wants to run, from the first screen or in its room.
 - **Stop** the work, or **Continue** a workstream.
-- Look after your projects on [GitHub](#github) through one of your PCs: answer and sort issues, give one to agents, merge pull requests and publish releases. **GitHub** is on the first screen. In a room of such a project, **Overview** has its issue, branch and pull request.
+- Look after your projects on [GitHub](#github) through one of your PCs: answer and sort issues, give one to agents, merge pull requests and publish releases. **GitHub** is on the first screen. In a room of such a project, **Overview** has its issue, branch and pull request. In any other room, it connects the room to a project or creates a repository for it.
 - Delete a room with the bin at the top of it. It asks first, and can archive the room instead, so that you can restore it on the PC. Agents at work there are stopped. Project files stay.
 
 The phone reaches each PC through [Tailscale](https://tailscale.com/). Install it on the PC and the phone, and sign in to both with the same account. Then:

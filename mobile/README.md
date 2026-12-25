@@ -45,10 +45,11 @@ flutter test
 | `test/state_test.dart` | Several PCs at once, against stand-in PCs on this computer: one going off and coming back, alerts, removing, renaming and pairing again |
 | `test/markdown_test.dart` | How replies are formatted |
 | `test/api_test.dart`, `test/pcs_e2e_test.dart` | The PC app's real phone server, with one PC and with several |
+| `test/connect_test.dart` | Connecting a room to GitHub and making a repository: what goes there, private or public, a refusal, a lost answer and older PC apps |
 | `test/github_e2e_test.dart` | GitHub on the PC app's real phone server, with a stand-in for GitHub's program behind it |
 | `test/pictures_test.dart`, `test/pictures_more_test.dart`, `test/pictures_github_test.dart` | Draw the screens to PNG files in the folder named by `PHONE_PICTURES` |
 
-The real phone server is `rust/engine/src/phones.rs`. In `rust/`, `cargo test -p agent-room-engine --lib -- phone_app --ignored --nocapture` runs it with a stand-in app behind it for 50 seconds and prints `address=code`. Set `PHONE_APP_PCS=3` for several, and `PHONE_E2E_PCS` to what each prints, separated by commas, for `test/pcs_e2e_test.dart`. For one PC, `test/api_test.dart` takes `PHONE_E2E` as its address and `PHONE_CODE` as its code. `test/github_e2e_test.dart` takes `PHONE_GITHUB` as `address=code` of a PC app that runs with `AGENT_ROOM_GH` set to a stand-in for `gh`. Without them those tests are skipped, and so are the pictures.
+The real phone server is `rust/engine/src/phones.rs`. In `rust/`, `cargo test -p agent-room-engine --lib -- phone_app --ignored --nocapture` runs it with a stand-in app behind it for 50 seconds and prints `address=code`. Set `PHONE_APP_PCS=3` for several, and `PHONE_E2E_PCS` to what each prints, separated by commas, for `test/pcs_e2e_test.dart`. For one PC, `test/api_test.dart` takes `PHONE_E2E` as its address and `PHONE_CODE` as its code. `test/github_e2e_test.dart` takes `PHONE_GITHUB` as `address=code` of a PC app that runs with `AGENT_ROOM_GH` set to a stand-in for `gh`, and `PHONE_CREATE` for one whose rooms aren't on GitHub yet. Without them those tests are skipped, and so are the pictures.
 
 ## Layout
 

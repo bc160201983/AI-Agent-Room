@@ -11,6 +11,7 @@ import '../ui.dart';
 import '../widgets.dart';
 import 'board.dart';
 import 'dock.dart';
+import 'github_connect.dart';
 import 'github_room.dart';
 import 'message.dart';
 import 'overview.dart';
@@ -367,9 +368,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                               overview: room.overview!,
                               onRefresh: _load,
                               load: (change) async => await _pc.remote?.change(widget.roomId, change.id) ?? (throw ApiError('This PC is no longer connected.')),
-                              github: room.github == null
-                                  ? null
-                                  : RoomGitHub(key: ValueKey(room.github), pc: _pc, room: room, repo: room.github!, onWords: _write),
+                              github: room.github != null
+                                  ? RoomGitHub(key: ValueKey(room.github), pc: _pc, room: room, repo: room.github!, onWords: _write, onChanged: _load)
+                                  : _pc.creates
+                                  ? RoomConnect(pc: _pc, room: room, onChanged: _load)
+                                  : null,
                             ),
                           },
                       ],

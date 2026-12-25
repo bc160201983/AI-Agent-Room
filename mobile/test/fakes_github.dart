@@ -4,6 +4,7 @@ import 'package:agent_room_remote/github.dart' show ProjectLine;
 import 'package:agent_room_remote/state.dart';
 
 import 'fakes.dart';
+import 'fakes_more.dart';
 
 const repo = 'maker/GoW-Ascension-Recomp';
 
@@ -358,6 +359,72 @@ class FakeHub {
     change();
     return pc.desk(name).load();
   }
+}
+
+// What a PC says about the folder of a room that has no place on GitHub yet.
+Map<String, dynamic> firstOfShop() => {
+  'me': 'maker',
+  'name': 'shop',
+  'folder': r'C:\Projects\shop',
+  'part': false,
+  'branch': 'main',
+  'commits': 0,
+  'files': 48,
+  'bytes': 1258291,
+  'waiting': 0,
+  'leftOut': [
+    {'name': '.env', 'why': 'private'},
+    {'name': 'keys/payment.pem', 'why': 'private'},
+    {'name': 'node_modules', 'why': 'packages'},
+  ],
+  'more': 0,
+};
+
+// Rooms that aren't on GitHub, on a PC that can connect them and make new projects. What was asked is in `sent`.
+void withRooms(FakeHub hub) {
+  hub.pc.creates = true;
+  final remote = hub.remote;
+  final all = {
+    'talk': {...quietDetail('talk', 'Launcher questions', talk: true)},
+    'shop': {...quietDetail('shop', 'Shop website')},
+  };
+  remote.details = {...remote.details, ...all};
+  final Map<String, String> made = {};
+  Map<String, dynamic> line(String repo) => {'repo': repo, 'name': repo.split('/').last, 'issues': 0, 'pulls': 0, 'news': 0, 'loading': false};
+  void belongs(String room, String? repo) => all[room]!['github'] = repo;
+  remote.git = {
+    ...remote.git,
+    '/github': (_) => {
+      'there': true,
+      'creates': true,
+      'projects': [hub.line(), for (final repo in made.values.toSet()) line(repo)],
+    },
+    '/github/first': {'me': 'maker', 'name': '', 'branch': '', 'commits': 0, 'files': 0, 'bytes': 0, 'waiting': 0, 'leftOut': <Object>[], 'more': 0},
+    '/github/create': (dynamic body) => {'repo': made['alone'] = 'maker/${body['name']}', 'problem': null},
+    for (final room in all.keys) ...{
+      '/rooms/$room/github': (_) => {
+        'repo': all[room]!['github'],
+        'followed': true,
+        'byHand': room == 'talk',
+        'base': 'main',
+        'uncommitted': 0,
+        'canMake': false,
+        'open': [
+          if (room == 'talk')
+            for (var i = 0; i < 41; i++) {'number': 74 - i, 'title': 'Issue ${74 - i}'},
+        ],
+      },
+      '/rooms/$room/github/connect': (dynamic body) {
+        belongs(room, body['repo'] as String?);
+        return {'repo': body['repo']};
+      },
+      '/rooms/$room/github/first': (_) => firstOfShop(),
+      '/rooms/$room/github/create': (dynamic body) {
+        belongs(room, made[room] = 'maker/${body['name']}');
+        return {'repo': made[room], 'problem': null};
+      },
+    },
+  };
 }
 
 // The same room as in the other pictures, which works on the issue.

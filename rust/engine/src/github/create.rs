@@ -9,6 +9,7 @@ use crate::terminal::{commit_first, commits, ever_there, first_files, git_info, 
 use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::find::on_path;
 use agent_room_core::model::Room;
+use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -31,7 +32,8 @@ pub struct NewRepo {
 }
 
 /// Why something stays on this PC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Why {
     Private,
     Large,
@@ -39,14 +41,15 @@ pub enum Why {
     Packages,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LeftOut {
     pub name: String,
     pub why: Why,
 }
 
 /// What would go to GitHub from a room.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct First {
     /// The account that is signed in.
     pub me: String,
@@ -65,11 +68,12 @@ pub struct First {
     pub waiting: usize,
     pub left_out: Vec<LeftOut>,
     /// What .gitignore gets, so that they stay here.
+    #[serde(skip)]
     pub rules: Vec<String>,
 }
 
 /// A project that was made.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Created {
     pub repo: String,
     /// The project is on GitHub, but something after that didn't work.

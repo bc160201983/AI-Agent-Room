@@ -1,5 +1,6 @@
 // Goes through GitHub on the PC app's real phone server, with a stand-in for GitHub's program behind it. Set PHONE_GITHUB
-// to "address=code" and PHONE_GITHUB_FILE to a file on that PC for the release; without them this test is skipped.
+// to "address=code" and PHONE_GITHUB_FILE to a file on that PC for the release, or PHONE_CREATE to "address=code" of a PC
+// whose rooms aren't on GitHub yet; without them these tests are skipped.
 import 'dart:io';
 
 import 'package:agent_room_remote/api.dart';
@@ -151,6 +152,86 @@ void main() {
       app.dispose();
     },
     skip: given == null ? 'Set PHONE_GITHUB to try a real PC app' : false,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  final empty = Platform.environment['PHONE_CREATE'];
+  test(
+    'connects rooms and makes projects through the PC',
+    () async {
+      HttpOverrides.global = null;
+      FlutterSecureStorage.setMockInitialValues({});
+      Notifier.instance = Notifier();
+      final app = AppState();
+      await app.load();
+      final [address, code] = empty!.split('=');
+      final pc = await app.paired(await pair(address, code, 'Test phone'), as: 'Test phone');
+      await until(() => pc.link == Link.connected && pc.roomsLoaded && pc.creates, 'the line and GitHub');
+      final remote = pc.remote!;
+      String room(String name) => pc.rooms.firstWhere((r) => r.name == name).id;
+      final (shop, talk) = (room('Shop cart'), room('Plans for spring'));
+      Future<First> first(String path) async => First.fromJson(Map<String, dynamic>.from(await remote.github(path) as Map));
+      Future<Beside> beside(String room) async => Beside.fromJson(Map<String, dynamic>.from(await remote.github('/rooms/$room/github') as Map));
+      Future<int> refused(String path, Map<String, dynamic> body) async {
+        try {
+          await remote.github(path, body);
+          return 200;
+        } on ApiError catch (err) {
+          printOnFailure('$err');
+          return err.status;
+        }
+      }
+
+      // What would go there and what stays. Looking changes nothing.
+      expect((await remote.room(shop)).github, isNull);
+      final there = await first('/rooms/$shop/github/first');
+      expect((there.me, there.name, there.commits, there.files > 0, there.bytes > 0), ('mira', 'shop', 0, true, true));
+      expect(there.folder, endsWith('shop'));
+      final stays = {for (final one in there.left) one.name: one.why};
+      expect((stays['.env'], stays['keys/shop.pem'], stays['node_modules']), ('private', 'private', 'packages'));
+
+      // A name that is taken, and then one that isn't. The same request twice makes it once.
+      expect(await refused('/rooms/$shop/github/create', {'request': newId(), 'name': 'Night-Sky', 'about': '', 'public': false}), 409);
+      expect(await refused('/rooms/$shop/github/create', {'request': 'short', 'name': 'corner-shop'}), 400);
+      final request = newId();
+      final what = {'request': request, 'name': 'corner shop', 'about': 'Sells things', 'public': false};
+      final answers = await Future.wait([askPatiently(pc, '/rooms/$shop/github/create', what), askPatiently(pc, '/rooms/$shop/github/create', what)]);
+      expect(answers.map((a) => (a as Map)['repo']), ['mira/corner-shop', 'mira/corner-shop']);
+      expect((answers.first as Map)['problem'], isNull);
+      expect((await remote.room(shop)).github, 'mira/corner-shop');
+      var now = await beside(shop);
+      expect((now.repo, now.followed, now.byHand, now.empty), ('mira/corner-shop', true, false, false));
+      await pc.askProjects();
+      expect(pc.projects.map((p) => p.repo), contains('mira/corner-shop'));
+
+      // A room without a folder is connected to a project that isn't followed yet, and let go again.
+      expect((await remote.room(talk)).github, isNull);
+      expect(await remote.github('/rooms/$talk/github/connect', {'repo': 'https://github.com/mira/Night-Sky'}), {'repo': 'mira/Night-Sky'});
+      expect((await remote.room(talk)).github, 'mira/Night-Sky');
+      now = await beside(talk);
+      expect((now.repo, now.followed, now.byHand, now.empty), ('mira/Night-Sky', true, true, false));
+      await remote.github('/rooms/$talk/github/connect', {'repo': null});
+      expect((await remote.room(talk)).github, isNull);
+      expect(await refused('/rooms/$talk/github/connect', {}), 400);
+
+      // Its new project starts on GitHub, and the room belongs to it by hand.
+      expect((await first('/rooms/$talk/github/first')).folder, isNull);
+      expect(
+        await remote.github('/rooms/$talk/github/create', {'request': newId(), 'name': 'spring', 'about': '', 'public': true}),
+        containsPair('repo', 'mira/spring'),
+      );
+      now = await beside(talk);
+      expect((now.repo, now.byHand), ('mira/spring', true));
+
+      // One without a room.
+      final alone = await first('/github/first');
+      expect((alone.me, alone.name, alone.folder), ('mira', '', null));
+      expect(await remote.github('/github/create', {'request': newId(), 'name': 'tides', 'about': '', 'public': false}), containsPair('repo', 'mira/tides'));
+      await pc.askProjects();
+      expect(pc.projects.map((p) => p.repo), containsAll(['mira/corner-shop', 'mira/spring', 'mira/tides']));
+      app.dispose();
+    },
+    skip: empty == null ? 'Set PHONE_CREATE to try a real PC app' : false,
     timeout: const Timeout(Duration(minutes: 2)),
   );
 }

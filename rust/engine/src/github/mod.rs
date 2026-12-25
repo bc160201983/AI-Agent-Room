@@ -345,6 +345,8 @@ pub struct Hub {
     wake: Condvar,
     /// Requests from devices go one at a time, so that a repeated one waits for the answer of the first.
     turn: Mutex<()>,
+    /// The same for new projects.
+    making: Mutex<()>,
     me: Weak<Hub>,
 }
 
@@ -352,7 +354,7 @@ impl Hub {
     pub fn open(engine: &Arc<Engine>, gh: Arc<dyn Gh>) -> Arc<Self> {
         let store = engine.store.clone();
         let saved = serde_json::from_value(Value::Object(store.read_object(FILE))).unwrap_or_default();
-        Arc::new_cyclic(|me| Hub { engine: Arc::downgrade(engine), store, gh, state: Mutex::new(State { saved, ..Default::default() }), wake: Condvar::new(), turn: Mutex::default(), me: me.clone() })
+        Arc::new_cyclic(|me| Hub { engine: Arc::downgrade(engine), store, gh, state: Mutex::new(State { saved, ..Default::default() }), wake: Condvar::new(), turn: Mutex::default(), making: Mutex::default(), me: me.clone() })
     }
 
     /// Reads the projects now and then every few minutes, for as long as the app runs.
@@ -732,11 +734,20 @@ impl Hub {
 
     /// Does something once, even when a device asks for it twice.
     pub fn act_once(&self, request: &str, repo: &str, act: Act) -> Outcome<Value> {
-        let _turn = locked(&self.turn);
+        self.once(&self.turn, request, || self.act(repo, act))
+    }
+
+    /// Makes a project for a device once. Sending a folder can take minutes, and nothing else waits for it.
+    fn make_once(&self, request: &str, make: impl FnOnce() -> Outcome<Value>) -> Outcome<Value> {
+        self.once(&self.making, request, make)
+    }
+
+    fn once(&self, turn: &Mutex<()>, request: &str, work: impl FnOnce() -> Outcome<Value>) -> Outcome<Value> {
+        let _turn = locked(turn);
         if let Some((_, known)) = locked(&self.state).done.iter().find(|(id, _)| id == request) {
             return known.clone();
         }
-        let result = self.act(repo, act);
+        let result = work();
         let mut state = locked(&self.state);
         state.done.push((request.into(), result.clone()));
         let old = state.done.len().saturating_sub(REMEMBERED);

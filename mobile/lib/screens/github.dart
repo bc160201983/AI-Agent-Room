@@ -4,9 +4,11 @@ import '../api.dart';
 import '../desk.dart';
 import '../form.dart';
 import '../github.dart';
+import '../models.dart';
 import '../state.dart';
 import '../ui.dart';
 import '../widgets.dart';
+import 'github_connect.dart';
 import 'github_find.dart';
 import 'github_issue.dart';
 import 'github_parts.dart';
@@ -60,7 +62,7 @@ class AddProjectRow extends StatelessWidget {
     icon: Icons.add_rounded,
     title: 'Add a project',
     about: 'Its issues, pull requests and releases',
-    onTap: () => showSheet<void>(context, (_) => AddProjectSheet(app: app)),
+    onTap: () => showSheet<void>(context, (_) => ProjectSheet(pcs: app.gitPcs)),
   );
 }
 
@@ -142,17 +144,19 @@ class GitHubScreen extends StatelessWidget {
   );
 }
 
-// Adds a project: one of the user's own, or any other by its name or address.
-class AddProjectSheet extends StatefulWidget {
-  const AddProjectSheet({super.key, required this.app});
-  final AppState app;
+// Adds a project: one of the user's own, or any other by its name or address. With a room it is the project that the room
+// works on, and the ones that are here already come first.
+class ProjectSheet extends StatefulWidget {
+  const ProjectSheet({super.key, required this.pcs, this.room});
+  final List<Pc> pcs;
+  final RoomDetail? room;
   @override
-  State<AddProjectSheet> createState() => _AddProjectSheetState();
+  State<ProjectSheet> createState() => _ProjectSheetState();
 }
 
-class _AddProjectSheetState extends State<AddProjectSheet> {
+class _ProjectSheetState extends State<ProjectSheet> {
   final _text = TextEditingController();
-  late Pc _pc = widget.app.gitPcs.first;
+  late Pc _pc = widget.pcs.first;
   final Map<Pc, Read<List<ProjectChoice>>> _all = {};
   String? _adding;
   String? _problem;
@@ -182,15 +186,16 @@ class _AddProjectSheetState extends State<AddProjectSheet> {
   Future<void> _add(String repo) async {
     if (_adding != null) return;
     final nav = Navigator.of(context);
-    final pc = _pc;
+    final (pc, room) = (_pc, widget.room);
     setState(() {
       _adding = repo;
       _problem = null;
     });
     try {
-      final answer = await pc.line.github('/github/follow', {'repo': repo});
+      final answer = await pc.line.github(room == null ? '/github/follow' : roomPath(room, 'connect'), {'repo': repo});
       await pc.askProjects();
       if (!mounted) return;
+      if (room != null) return nav.pop(repo);
       nav.pop();
       nav.push(MaterialPageRoute<void>(builder: (_) => ProjectScreen(desk: pc.desk(answer is Map ? '${answer['repo']}' : repo))));
     } on ApiError catch (err) {
@@ -202,21 +207,38 @@ class _AddProjectSheetState extends State<AddProjectSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final pcs = widget.app.gitPcs;
+    final (pcs, room) = (widget.pcs, widget.room);
     final read = _choices;
     final words = _text.text.trim();
-    final known = {for (final (_, project) in widget.app.projects) project.repo.toLowerCase()};
+    final here = [
+      if (room != null)
+        for (final project in _pc.projects)
+          if (project.repo.toLowerCase().contains(words.toLowerCase())) project,
+    ];
+    final known = {for (final project in room == null ? _pc.app.projects.map((one) => one.$2) : _pc.projects) project.repo.toLowerCase()};
     final shown = [
       for (final choice in read.value ?? const <ProjectChoice>[])
         if (!known.contains(choice.repo.toLowerCase()) && choice.repo.toLowerCase().contains(words.toLowerCase())) choice,
     ];
     // A name with its owner, or an address, needn't be in the list.
-    final typed = words.contains('/') && !shown.any((choice) => sameRepo(choice.repo, words));
+    final typed = words.contains('/') && ![...shown.map((one) => one.repo), ...here.map((one) => one.repo)].any((repo) => sameRepo(repo, words));
     FormRow row(String repo, String title, String about, IconData icon) =>
         FormRow(lead: _adding == repo ? const Ring(size: 18) : rowGlyph(icon), title: title, about: about, onTap: _adding == null ? () => _add(repo) : null);
+    final rows = [
+      for (final project in here) row(project.repo, project.name, projectAbout(_pc, project), Icons.code_rounded),
+      for (final choice in shown.take(60))
+        row(
+          choice.repo,
+          shortRepo(choice.repo),
+          choice.about.isEmpty ? choice.repo : choice.about,
+          choice.private ? Icons.lock_outline_rounded : Icons.code_rounded,
+        ),
+    ];
     return Sheet(
-      title: 'Add a project',
-      about: 'Its issues, pull requests and releases come here through ${_pc.name}.',
+      title: room == null ? 'Add a project' : 'Connect to GitHub',
+      about: room == null
+          ? 'Its issues, pull requests and releases come here through ${_pc.name}.'
+          : 'Choose the project that ${room.name} works on. Nothing changes on GitHub.',
       slivers: [
         if (pcs.length > 1) ...[
           Sheet.part(
@@ -246,24 +268,35 @@ class _AddProjectSheetState extends State<AddProjectSheet> {
         ),
         Sheet.part(const SizedBox(height: 12)),
         if (typed) ...[
-          Sheet.part(Group([row(words, 'Add $words', 'Any project on GitHub that ${_pc.name} can see', Icons.add_rounded)], sheet: true)),
-          Sheet.part(const SizedBox(height: 12)),
-        ],
-        if (read.value == null)
-          Sheet.part(Nothing(problem: read.problem, onAgain: read.load))
-        else if (shown.isNotEmpty)
           Sheet.part(
             Group([
-              for (final choice in shown.take(60))
-                row(
-                  choice.repo,
-                  shortRepo(choice.repo),
-                  choice.about.isEmpty ? choice.repo : choice.about,
-                  choice.private ? Icons.lock_outline_rounded : Icons.code_rounded,
-                ),
+              row(words, room == null ? 'Add $words' : 'Connect to $words', 'Any project on GitHub that ${_pc.name} can see', Icons.add_rounded),
             ], sheet: true),
-          )
-        else if (!typed)
+          ),
+          Sheet.part(const SizedBox(height: 12)),
+        ],
+        if (room == null && words.isEmpty && _pc.creates) ...[
+          Sheet.part(
+            Group([
+              FormRow(
+                lead: rowGlyph(Icons.add_rounded),
+                title: 'Create a new repository',
+                about: 'It starts with a README',
+                end: chevron,
+                onTap: () {
+                  final (nav, pc) = (Navigator.of(context), _pc);
+                  nav.pop();
+                  openCreate(nav.context, pc);
+                },
+              ),
+            ], sheet: true),
+          ),
+          Sheet.part(const SizedBox(height: 12)),
+        ],
+        if (rows.isNotEmpty) Sheet.part(Group(rows, sheet: true)),
+        if (read.value == null)
+          Sheet.part(Nothing(problem: read.problem, onAgain: read.load))
+        else if (rows.isEmpty && !typed)
           Sheet.part(
             Text(words.isEmpty ? 'All your projects are here already. Type the name of another one.' : 'None of your projects has this name.', style: small),
           ),

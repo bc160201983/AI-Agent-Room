@@ -220,6 +220,7 @@ class WordsBox extends StatelessWidget {
     required this.text,
     this.focus,
     this.hint = '',
+    this.before = '',
     this.problem = '',
     this.lines = 1,
     this.most = 1,
@@ -233,6 +234,8 @@ class WordsBox extends StatelessWidget {
   final TextEditingController text;
   final FocusNode? focus;
   final String hint;
+  // Stands before the words and can't be changed.
+  final String before;
   final String problem;
   final int lines;
   final int most;
@@ -273,23 +276,46 @@ class WordsBox extends StatelessWidget {
                 child: Text(name, style: const TextStyle(color: muted, fontSize: 13, height: 1.3)),
               ),
               const SizedBox(height: 5),
-              TextField(
-                controller: text,
-                focusNode: focus,
-                minLines: lines,
-                maxLines: most,
-                autocorrect: !code,
-                enableSuggestions: !code,
-                textCapitalization: code ? TextCapitalization.none : TextCapitalization.sentences,
-                textInputAction: most > 1 ? TextInputAction.newline : TextInputAction.done,
-                inputFormatters: format,
-                onChanged: onChanged,
-                onSubmitted: onDone == null ? null : (_) => onDone!(),
-                style: TextStyle(color: textColor, fontSize: 16.5, height: 1.45, letterSpacing: code ? 0 : -0.1),
-                decoration: InputDecoration.collapsed(
-                  hintText: hint,
-                  hintStyle: const TextStyle(color: faint),
-                ).copyWith(filled: false),
+              Row(
+                children: [
+                  if (before.isNotEmpty)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 190),
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 0.5),
+                        // The field starts a little after its edge, so this comes closer to it.
+                        child: Transform.translate(
+                          offset: const Offset(3.5, 0),
+                          child: Text(
+                            before,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: muted, fontSize: 16.5, height: 1.45),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: TextField(
+                      controller: text,
+                      focusNode: focus,
+                      minLines: lines,
+                      maxLines: most,
+                      autocorrect: !code,
+                      enableSuggestions: !code,
+                      textCapitalization: code ? TextCapitalization.none : TextCapitalization.sentences,
+                      textInputAction: most > 1 ? TextInputAction.newline : TextInputAction.done,
+                      inputFormatters: format,
+                      onChanged: onChanged,
+                      onSubmitted: onDone == null ? null : (_) => onDone!(),
+                      style: TextStyle(color: textColor, fontSize: 16.5, height: 1.45, letterSpacing: code ? 0 : -0.1),
+                      decoration: InputDecoration.collapsed(
+                        hintText: hint,
+                        hintStyle: const TextStyle(color: faint),
+                      ).copyWith(filled: false),
+                    ),
+                  ),
+                ],
               ),
               if (problem.isNotEmpty) ...[
                 const SizedBox(height: 6),

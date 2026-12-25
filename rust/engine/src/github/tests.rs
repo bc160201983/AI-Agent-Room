@@ -668,6 +668,55 @@ fn a_device_gets_the_same_and_cannot_make_files_public() {
     assert_eq!(act(json!({ "do": "folder", "path": "\\\\server\\share" })).unwrap_err().0, 400);
 }
 
+#[test]
+fn a_device_connects_rooms_and_makes_repositories() {
+    let (desk, far, work) = new_desk("shop");
+    desk.hub.follow(REPO, None).unwrap();
+    put(&work, &["index.html", ".env"]);
+    for n in 0..25 {
+        put(&work, &[&format!("keys/{n:02}.pem")]);
+    }
+    let shop = desk.engine.store.create_room("Shop", Some(work.display().to_string()), false).unwrap();
+    let talk = desk.engine.store.create_room("Talk", None, false).unwrap();
+    let post = |room: &str, what: &str, input: Value| phone::beside(&desk.hub, room, false, &[what], input.as_object().unwrap());
+    let get = |room: &str, parts: &[&str]| phone::beside(&desk.hub, room, true, parts, &Map::new()).unwrap();
+    let list = || phone::route(&desk.hub, true, &[], &Map::new(), &[]).unwrap();
+    assert_eq!(list()["creates"], true);
+
+    // A room is connected by name or address, to a project that needn't be in the app yet, and let go again.
+    assert_eq!(get(&talk.id, &[]), Value::Null);
+    assert_eq!(post(&talk.id, "connect", json!({ "repo": format!("https://github.com/{REPO}") })).unwrap(), json!({ "repo": REPO }));
+    let beside = get(&talk.id, &[]);
+    assert_eq!((&beside["repo"], &beside["byHand"], &beside["open"][0]["number"]), (&json!(REPO), &json!(true), &json!(12)));
+    post(&talk.id, "connect", json!({ "repo": null })).unwrap();
+    assert_eq!(get(&talk.id, &[]), Value::Null);
+    assert_eq!(post(&talk.id, "connect", json!({ "repo": "sky" })).unwrap_err().0, 409);
+    // Without saying which, nothing is let go.
+    assert_eq!(post(&talk.id, "connect", json!({})).unwrap_err().0, 400);
+    assert!(desk.done().is_empty());
+
+    // The device sees what would go and what stays, and not all names when there are many.
+    let first = get(&shop.id, &["first"]);
+    assert_eq!((&first["me"], &first["name"], &first["branch"], &first["commits"], &first["files"], &first["folder"]), (&json!("mira"), &json!("shop"), &json!("main"), &json!(0), &json!(1), &json!(work.display().to_string())));
+    assert_eq!((&first["leftOut"][0], first["leftOut"].as_array().unwrap().len(), &first["more"], &first["rules"]), (&json!({ "name": ".env", "why": "private" }), 20, &json!(6), &Value::Null));
+    assert_eq!(phone::route(&desk.hub, true, &["first"], &Map::new(), &[]).unwrap()["folder"], Value::Null);
+
+    // It is private unless the device says public, and a request that comes twice makes one project.
+    let new = json!({ "request": "phone-request-1", "name": "shop", "about": "Sells things" });
+    assert_eq!(post(&shop.id, "create", json!({ "name": "shop" })).unwrap_err().0, 400);
+    for _ in 0..2 {
+        assert_eq!(post(&shop.id, "create", new.clone()).unwrap(), json!({ "repo": "mira/shop", "problem": null }));
+    }
+    assert_eq!(desk.done(), [r#"POST user/repos {"name":"shop","description":"Sells things","private":true,"auto_init":false}"#]);
+    assert_eq!(names(&far.join("mira/shop.git"), "main"), [".gitignore", "index.html"]);
+    assert_eq!(post(&shop.id, "create", json!({ "request": "phone-request-2", "name": "shop" })).unwrap_err().1["error"], "This folder already belongs to mira/shop on GitHub.");
+    assert_eq!(post(&shop.id, "send", json!({ "request": "phone-request-3" })).unwrap_err().1["error"], "mira/shop isn’t empty any more. Nothing was sent.");
+    let alone = json!({ "request": "phone-request-4", "name": "alone", "public": true });
+    assert_eq!(phone::route(&desk.hub, false, &["create"], alone.as_object().unwrap(), &[]).unwrap()["repo"], "mira/alone");
+    assert!(desk.done()[0].contains(r#""private":false"#));
+    assert_eq!(list()["projects"].as_array().unwrap().len(), 3);
+}
+
 /// A desk whose GitHub can get new projects, and a folder for one.
 fn new_desk(name: &str) -> (Desk, PathBuf, PathBuf) {
     let desk = desk();

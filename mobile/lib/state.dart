@@ -29,6 +29,8 @@ class Pc extends ChangeNotifier {
   // Its projects on GitHub, and whether it has GitHub's program to add more. An older PC app has none.
   List<ProjectLine> projects = [];
   bool github = false;
+  // It can connect rooms to GitHub and make new projects there. Older PC apps can't.
+  bool creates = false;
   final Map<String, Desk> _desks = {};
   Timer? _projectsSoon;
   late OneAtATime _askingProjects = OneAtATime(_fetchProjects);
@@ -313,6 +315,7 @@ class Pc extends ChangeNotifier {
       final answer = await client.github('/github');
       if (answer is! Map || !identical(client, remote) || !identical(asking, _askingProjects)) return;
       github = answer['there'] == true;
+      creates = answer['creates'] == true;
       projects = [
         for (final line in answer['projects'] is List ? answer['projects'] as List : const <dynamic>[])
           if (line is Map) ProjectLine.fromJson(Map<String, dynamic>.from(line)),
@@ -320,7 +323,7 @@ class Pc extends ChangeNotifier {
     } on ApiError catch (err) {
       // What was known stays, unless the PC app there has no GitHub.
       if (err.status != 404 || !identical(client, remote)) return;
-      github = false;
+      github = creates = false;
       projects = [];
     }
     notifyListeners();

@@ -48,6 +48,42 @@ class Read<T> extends ChangeNotifier {
   }
 }
 
+// Names requests, so that pressing again after the answer got lost is the same request, which the PC never does twice.
+class Requests {
+  // Requests whose answer never came, by what they are about. The PC may have done them.
+  final Map<String, (String, String)> _unanswered = {};
+
+  Future<T> once<T>(String about, Map<String, dynamic> what, Future<T> Function(String request) ask) async {
+    final words = jsonEncode(what);
+    final lost = _unanswered[about];
+    final request = lost != null && lost.$1 == words ? lost.$2 : newId();
+    _unanswered[about] = (words, request);
+    try {
+      final answer = await ask(request);
+      _unanswered.remove(about);
+      return answer;
+    } on ApiError catch (err) {
+      // The PC said no, so pressing again is a new try.
+      if (err.status != 0) _unanswered.remove(about);
+      rethrow;
+    }
+  }
+}
+
+// Asks for something that may take the PC many minutes, like sending a whole project. While the PC is at it, the same
+// request is made again and waits for the same answer.
+Future<dynamic> askPatiently(Pc pc, String path, Map<String, dynamic> body) async {
+  for (var turn = 1; ; turn++) {
+    final asked = DateTime.now();
+    try {
+      return await pc.line.github(path, body);
+    } on ApiError catch (err) {
+      final waited = DateTime.now().difference(asked) > const Duration(seconds: 100);
+      if (err.status != 0 || !waited || turn == 15) rethrow;
+    }
+  }
+}
+
 // One project on GitHub, as one PC follows it. The pages about the project share it. It is asked again when the PC says
 // that something changed, and only while a page is open.
 class Desk extends ChangeNotifier {
@@ -59,8 +95,7 @@ class Desk extends ChangeNotifier {
   Timer? _soon;
   bool _gone = false;
   late OneAtATime _asking = OneAtATime(_fetch);
-  // Requests whose answer never came, by what they are about. The PC may have done them.
-  final Map<String, (String, String)> _unanswered = {};
+  final _requests = Requests();
 
   String get name => shortRepo(repo);
   bool job(String name) => page?.jobs.contains(name) ?? false;
@@ -125,25 +160,12 @@ class Desk extends ChangeNotifier {
     return '${state ? 'state' : what} ${act['number'] ?? ''}';
   }
 
-  // Does something on GitHub or on the PC, and gives the number of what it made. Pressing again after the answer got lost
-  // is the same request, which the PC never does twice.
+  // Does something on GitHub or on the PC, and gives the number of what it made.
   Future<int?> act(Map<String, dynamic> act) async {
-    final words = jsonEncode(act);
-    final about = _about(act);
-    final lost = _unanswered[about];
-    final request = lost != null && lost.$1 == words ? lost.$2 : newId();
-    _unanswered[about] = (words, request);
-    try {
-      final answer = await _ask('/act', {'request': request, 'act': act});
-      _unanswered.remove(about);
-      // After it is removed there is no page to read.
-      if (act['do'] != 'unfollow') await load();
-      return answer['number'] is num ? (answer['number'] as num).toInt() : null;
-    } on ApiError catch (err) {
-      // The PC said no, so pressing again is a new try.
-      if (err.status != 0) _unanswered.remove(about);
-      rethrow;
-    }
+    final answer = await _requests.once(_about(act), act, (request) => _ask('/act', {'request': request, 'act': act}));
+    // After it is removed there is no page to read.
+    if (act['do'] != 'unfollow') await load();
+    return answer['number'] is num ? (answer['number'] as num).toInt() : null;
   }
 
   // Tells the PC something that the user needn't hear about when it fails.

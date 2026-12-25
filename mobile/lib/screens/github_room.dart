@@ -10,18 +10,21 @@ import '../state.dart';
 import '../ui.dart';
 import '../widgets.dart';
 import 'github.dart';
+import 'github_connect.dart';
 import 'github_issue.dart';
 import 'github_parts.dart';
 import 'github_pull.dart';
 
 // What GitHub has to do with a room: the issue it works on, its branch, and the pull request with its work.
 class RoomGitHub extends StatefulWidget {
-  const RoomGitHub({super.key, required this.pc, required this.room, required this.repo, required this.onWords});
+  const RoomGitHub({super.key, required this.pc, required this.room, required this.repo, required this.onWords, required this.onChanged});
   final Pc pc;
   final RoomDetail room;
   final String repo;
   // Puts words into the message box of the room, to look over and send.
   final ValueChanged<String> onWords;
+  // Reads the room again, when it may belong to another project now.
+  final Future<void> Function() onChanged;
   @override
   State<RoomGitHub> createState() => _RoomGitHubState();
 }
@@ -75,6 +78,16 @@ class _RoomGitHubState extends State<RoomGitHub> with Follows, Sending {
     await widget.pc.askProjects();
     await Future.wait([_read.load(), desk.load()]);
   });
+
+  Future<void> _disconnect() => send(() async {
+    await widget.pc.line.github(roomPath(widget.room, 'connect'), {'repo': null});
+    await widget.onChanged();
+  });
+
+  // The folder is there now, so there are a branch and maybe work for a pull request.
+  Future<void> _sent() async {
+    if (mounted) await Future.wait([_read.load(), desk.load()]);
+  }
 
   Future<void> _make(Beside beside) async {
     final nav = Navigator.of(context);
@@ -135,6 +148,11 @@ class _RoomGitHubState extends State<RoomGitHub> with Follows, Sending {
     final busy = widget.room.busy;
     final button = beside == null || !beside.followed
         ? null
+        : beside.empty
+        ? FilledButton(
+            onPressed: sending ? null : () => openCreate(context, widget.pc, room: widget.room, into: beside.repo, onMade: _sent),
+            child: const Text('Send this folder to GitHub'),
+          )
         : pull != null && pull.open
         ? may && !pull.draft && pull.fit != 'conflicts'
               ? FilledButton(
@@ -153,23 +171,7 @@ class _RoomGitHubState extends State<RoomGitHub> with Follows, Sending {
       children: [
         Semantics(
           button: true,
-          child: InkWell(
-            onTap: beside?.followed ?? false ? () => openProject(context, desk) : null,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 30, bottom: 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Semantics(header: true, child: const Text('GitHub', style: sectionTitle)),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(desk.name, textAlign: TextAlign.right, maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          child: InkWell(onTap: beside?.followed ?? false ? () => openProject(context, desk) : null, child: RoomPartTitle(desk.name)),
         ),
         if (beside == null)
           _read.problem == null ? const Text('Asking GitHub', style: small) : Note(text: _read.problem!, action: 'Try again', onAction: _read.load)
@@ -219,9 +221,16 @@ class _RoomGitHubState extends State<RoomGitHub> with Follows, Sending {
               FormRow(
                 lead: rowGlyph(Icons.code_rounded),
                 title: 'Open ${desk.name}',
-                about: 'Its issues, pull requests and releases',
+                about: beside.empty ? 'It is still empty' : 'Its issues, pull requests and releases',
                 end: chevron,
                 onTap: () => openProject(context, desk),
+              ),
+            if (beside.byHand)
+              FormRow(
+                lead: sending ? const Ring(size: 18) : rowGlyph(Icons.link_off_rounded),
+                title: 'Disconnect this room',
+                about: 'Nothing changes on GitHub',
+                onTap: sending ? null : _disconnect,
               ),
           ]),
         if (button != null) ...[const SizedBox(height: 12), button],
