@@ -382,6 +382,25 @@ fn starts_work_when_agents_are_idle_and_passes_a_note_when_they_are_busy() {
 }
 
 #[test]
+fn takes_a_message_once_when_its_answer_got_lost() {
+    let (app, key) = Setup::paired();
+    let ask = |route: &str, body: Value| app.call(Some(&key), route, Some(body)).unwrap();
+    let say = |text: &str, request: &str, now: bool| ask("/rooms/a/messages", json!({ "text": text, "now": now, "request": request }));
+    assert_eq!((say("Add a dark mode", "message-1", false).0, say("Add a dark mode", "message-1", false).0), (202, 202));
+    // The agents started with it, so the phone sends it for them now. It is still the same message.
+    app.run();
+    assert_eq!(say("Add a dark mode", "message-1", true).0, 202);
+    let first = say("Use blue", "message-2", true);
+    assert_eq!((first.0, say("Use blue", "message-2", true)), (200, first));
+    // The same words under another name are another message, and what was turned down can be sent again.
+    assert_eq!(say("Use blue", "message-3", true).0, 200);
+    assert_eq!((say("And green", "message-4", false).0, say("And green", "message-4", true).0), (409, 200));
+    let side = json!({ "text": "What is left?", "request": "question-1" });
+    assert_eq!((ask("/rooms/a/side", side.clone()).0, ask("/rooms/a/side", side).0), (202, 202));
+    assert_eq!(app.calls(5), ["send a: Add a dark mode", "note a: Use blue", "note a: Use blue", "note a: And green", "ask a: What is left?"]);
+}
+
+#[test]
 fn sends_a_message_that_the_agents_finished_without_reading_as_the_next_one() {
     let (app, key) = Setup::paired();
     app.run();

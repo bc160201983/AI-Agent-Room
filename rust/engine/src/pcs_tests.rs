@@ -250,12 +250,28 @@ fn passes_on_messages_stop_continue_and_approvals() {
     locked(&office.app.busy).insert("a".into());
     says(pcs.send(id, "a", "Use port 3000", false), "Agents are working");
     pcs.send(id, "a", "Use port 3000", true).unwrap();
+    assert!(locked(&pcs.unanswered).is_empty());
     pcs.stop(id, "a").unwrap();
     office.change(|room| room.workstream = serde_json::from_value(stream(json!([]))).ok());
     pcs.carry_on(id, "a").unwrap();
     locked(&office.app.commands).push(CommandRequest { id: "c2".into(), room_id: "a".into(), provider_id: ProviderId::Claude, command: "npm test".into(), folder: "/x".into(), requested_at: 1.0 });
     pcs.answer(id, "c2", false).unwrap();
     assert_eq!(*locked(&office.app.calls), ["send a: Add a test", "note a: Use port 3000", "stop a", "send a: Continue with the remaining tasks.", "answer c2 false"]);
+}
+
+#[test]
+fn a_message_whose_answer_got_lost_is_not_taken_twice() {
+    let office = other("office");
+    let (desk, pc) = Desk::joined(&office);
+    let send = |text: &str| desk.pcs.send(&pc.id, "a", text, false);
+    send("Add a test").unwrap();
+    // The PC took it, and the line went before it could say so.
+    let name = locked(&office.phones.taken)[0].0.split(' ').nth(1).unwrap().to_owned();
+    locked(&desk.pcs.unanswered).insert(format!("{} a", pc.id), ("Add a test".into(), name));
+    send("Add a test").unwrap();
+    // The same words later on are a new message.
+    send("Add a test").unwrap();
+    assert_eq!(*locked(&office.app.calls), ["send a: Add a test", "send a: Add a test"]);
 }
 
 #[test]

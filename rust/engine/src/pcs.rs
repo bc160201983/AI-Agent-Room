@@ -98,6 +98,8 @@ pub struct Pcs {
     /// The name the other PC shows for this one.
     device: String,
     state: Mutex<State>,
+    /// The last message to each room there that got no good answer, and its name. Sent again, it is still the same message.
+    unanswered: Mutex<HashMap<String, (String, String)>>,
     me: Weak<Pcs>,
 }
 
@@ -156,7 +158,7 @@ impl Pcs {
             Some(Value::Array(rows)) => rows.into_iter().filter_map(|row| serde_json::from_value(row).ok()).collect(),
             _ => vec![],
         };
-        Arc::new_cyclic(|me| Pcs { store, tell, device, state: Mutex::new(State { saved, links: HashMap::new() }), me: me.clone() })
+        Arc::new_cyclic(|me| Pcs { store, tell, device, state: Mutex::new(State { saved, links: HashMap::new() }), unanswered: Mutex::default(), me: me.clone() })
     }
 
     fn save(&self, saved: &[Stored]) -> Outcome<()> {
@@ -278,7 +280,13 @@ impl Pcs {
 
     /// While agents work there, a message goes to them at their next step, as Send now does here.
     pub fn send(&self, pc: &str, room: &str, text: &str, now: bool) -> Outcome<()> {
-        self.ask(pc, &format!("/api/rooms/{}/messages", in_address(room)), Some(&json!({ "text": text, "now": now }))).map(|_| ())
+        let place = format!("{pc} {room}");
+        let before = locked(&self.unanswered).get(&place).filter(|(words, _)| words == text).map(|(_, name)| name.clone());
+        let name = before.unwrap_or_else(|| Uuid::new_v4().to_string());
+        locked(&self.unanswered).insert(place.clone(), (text.to_owned(), name.clone()));
+        self.ask(pc, &format!("/api/rooms/{}/messages", in_address(room)), Some(&json!({ "text": text, "now": now, "request": name })))?;
+        locked(&self.unanswered).remove(&place);
+        Ok(())
     }
 
     pub fn stop(&self, pc: &str, room: &str) -> Outcome<()> {

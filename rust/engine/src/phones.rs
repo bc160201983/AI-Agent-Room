@@ -54,7 +54,7 @@ const OPENED: usize = 4;
 /// Messages waiting on this PC go first, so a device's unread message waits this long after a run.
 const PASS_ON: Duration = Duration::from_millis(500);
 const UNREAD: usize = 20;
-/// How many rooms made for devices are kept in mind.
+/// How many rooms made for devices, and how many of their messages, are kept in mind.
 const REMEMBERED: usize = 50;
 /// Asking the agents' programs about their plans takes seconds, so an answer is used again for this long.
 const LIMITS_LAST: f64 = 5.0 * 60_000.0;
@@ -345,6 +345,8 @@ pub struct Phones {
     /// The rooms that devices had made, by the name each gave its request. One that asks again, because the answer got lost,
     /// gets the same room.
     made: Mutex<Vec<(String, Arc<Room>)>>,
+    /// The messages and questions that were taken, by device and the name it gave them, with the answer.
+    pub(crate) taken: Mutex<Vec<(String, u16, Value)>>,
     me: Weak<Phones>,
 }
 
@@ -535,7 +537,7 @@ impl Phones {
             limits: None,
             checking: false,
         };
-        Arc::new_cyclic(|me| Phones { store, host, find, changed, state: Mutex::new(state), wake: Condvar::new(), binding: Mutex::new(()), made: Mutex::default(), me: me.clone() })
+        Arc::new_cyclic(|me| Phones { store, host, find, changed, state: Mutex::new(state), wake: Condvar::new(), binding: Mutex::new(()), made: Mutex::default(), taken: Mutex::default(), me: me.clone() })
     }
 
     fn save(&self, saved: &Saved) -> Outcome<()> {
@@ -943,14 +945,20 @@ impl Phones {
                 match rest {
                     [] if get => Ok(Reply::Json(200, self.detail(&room))),
                     ["full", ..] if get => Ok(Reply::Json(200, self.full(&room))),
-                    ["messages", ..] if post => self.take_message(&device, &room, &asked(request)?),
+                    ["messages", ..] if post => {
+                        let input = asked(request)?;
+                        self.once(&device, &input, || self.take_message(&device, &room, &input))
+                    }
                     ["github", rest @ ..] => {
                         let hub = self.host.hub().ok_or_else(missing)?;
                         github::phone::beside(&hub, &room.id, get, rest, &if get { Map::new() } else { asked(request)? }).map(|found| Reply::Json(200, found))
                     }
                     ["side"] if post => {
-                        self.host.ask_side(&room.id, message_text(&asked(request)?)?).map_err(|error| trouble(409, error.to_string()))?;
-                        ok(202)
+                        let input = asked(request)?;
+                        self.once(&device, &input, || {
+                            self.host.ask_side(&room.id, message_text(&input)?).map_err(|error| trouble(409, error.to_string()))?;
+                            ok(202)
+                        })
                     }
                     ["changes", id] if get => {
                         let change = room.diff_proposals.iter().find(|change| change.id == *id).ok_or_else(|| trouble(404, "This change is no longer in the room."))?;
@@ -1064,6 +1072,25 @@ impl Phones {
         line.send(": connected\n\n".into());
         locked(&self.state).streams.push(Stream { device, line, full });
         Reply::Open(waiting)
+    }
+
+    /// Takes what a device sends one time, also when it sends it again under the same name because the answer got lost.
+    /// Older devices give no name.
+    fn once(&self, device: &str, input: &Map<String, Value>, take: impl FnOnce() -> Result<Reply, (u16, Value)>) -> Result<Reply, (u16, Value)> {
+        let Some(name) = input.get("request").and_then(Value::as_str).filter(|id| (8..=64).contains(&id.len())) else { return take() };
+        let name = format!("{device} {name}");
+        let mut taken = locked(&self.taken);
+        if let Some((_, status, answer)) = taken.iter().find(|(before, ..)| *before == name) {
+            return Ok(Reply::Json(*status, answer.clone()));
+        }
+        // What was turned down can be sent again.
+        let reply = take()?;
+        if let Reply::Json(status, answer) = &reply {
+            taken.push((name, *status, answer.clone()));
+            let old = taken.len().saturating_sub(REMEMBERED);
+            taken.drain(..old);
+        }
+        Ok(reply)
     }
 
     fn take_message(&self, device: &str, room: &Room, input: &Map<String, Value>) -> Result<Reply, (u16, Value)> {
