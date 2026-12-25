@@ -63,7 +63,12 @@ fn talk(program: &str, args: &[String], folder: &Path) {
         _ => after("--session-id").unwrap_or_else(|| format!("{program}-{}", runs.lines().count())),
     };
     let run = json!({ "args": args, "text": input, "id": id, "again": talk.is_some() });
-    fs::write(folder.join("runs.jsonl"), format!("{runs}{run}\n")).unwrap();
+    let note = || fs::write(folder.join("runs.jsonl"), format!("{runs}{run}\n")).unwrap();
+    // A test stops a run that waits as soon as it is noted. By then the conversation has to have its name and its file.
+    let early = reply["wait"].is_null() || again.is_some() && talk.is_none();
+    if early {
+        note();
+    }
     let old = reply["old"] == true;
     match (program, &again, &talk) {
         ("claude", ..) if old && again.is_none() && after("--session-id").is_some() => refuse("error: unknown option '--session-id'"),
@@ -92,6 +97,9 @@ fn talk(program: &str, args: &[String], folder: &Path) {
             used = used.iter().zip([before, new, 5]).map(|(a, b)| a + b).collect();
         }
         fs::write(folder.join(name(&id)), json!({ "size": before + new, "used": used }).to_string()).unwrap();
+        if !early {
+            note();
+        }
         thread::sleep(Duration::from_millis(ms));
     }
     if let Some(problem) = reply["fail"].as_str() {
