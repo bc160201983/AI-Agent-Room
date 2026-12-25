@@ -1357,7 +1357,8 @@ export class OrchestratorEngine {
     }
     // Read the setting now, so turning it down takes effect during a run.
     const latest = this.current(room.id);
-    const automatic = latest.workstream ? runsWithoutAsking(latest.workstream.autonomy, cmd) : latest.autoCommands === true;
+    const automatic = !latest.commandRules?.ask?.length
+      && (latest.workstream ? runsWithoutAsking(latest.workstream.autonomy, cmd) : latest.autoCommands === true);
     let approved = automatic;
     // Don't ask again for a command the user already declined in this turn.
     if (!approved && !turn.declined.has(cmd)) {

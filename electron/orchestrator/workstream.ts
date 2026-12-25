@@ -160,9 +160,18 @@ export function parseTasks(text: string) {
 // existed show it as a task that started and never reported.
 // A task keeps the same copy name, so its next run finds the work of the last one.
 const copyName = (task: WorkstreamTask) => task.number + '-' + task.id.replace(/\W/g, '').slice(0, 8);
-interface TaskCopy { dir: string; branch: string; work: string }
+// Whether a copy or a branch belongs to one of these tasks. A second copy of a task has a few letters after the name.
+const belongs = (name: string, tasks: string[]) => tasks.some(task => name === task || name.startsWith(task + '-'));
+// Whether a folder has something in it. An empty one may be left where another program is still in it.
+const inUse = (dir: string) => { try { return fs.readdirSync(dir).length > 0; } catch { return false; } };
+interface TaskCopy {
+  dir: string; branch: string; work: string;
+  // The project refused work that had passed, such as over a change the user has there. It stays on its branch.
+  refused?: boolean;
+}
 const realFolder = (folder: string) => { try { return folder && fs.realpathSync(folder); } catch { return ''; } };
 const keptNote = 'The task is not finished. This is kept, and goes in when the task is done.';
+const isKept = (p: DiffProposal) => p.status === 'withdrawn' && p.reviewNote === keptNote;
 
 export const stoppedPartway = (t: WorkstreamTask) =>
   t.status === 'todo' && (t.stoppedAt !== undefined || (t.startedAt !== undefined && !t.result && !t.finishedAt));
@@ -413,21 +422,29 @@ export class WorkstreamRunner {
     // Tasks of a run that was just stopped may still be saving their work under the same names.
     await Promise.allSettled(this.working.get(roomId) ?? []);
     const dir = this.store.copiesDir(roomId);
+    const open = this.room(roomId).workstream.tasks.filter(t => t.status !== 'done').map(copyName);
     for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
-      await this.serial(folder, () => this.keepWork(folder, { dir: path.join(dir, name), branch: this.copyBranch(roomId, name) }, 'Unfinished work'));
+      const copy = path.join(dir, name), branch = this.copyBranch(roomId, name);
+      await this.serial<unknown>(folder, () => belongs(name, open) ? this.git.keepCopy(folder, copy, branch, 'Unfinished work') : this.git.removeCopy(folder, copy, branch));
     }
-    const open = new Set(this.room(roomId).workstream.tasks.filter(t => t.status !== 'done').map(copyName));
     for (const name of await this.git.branchesUnder(folder, this.copyBranch(roomId, ''))) {
-      if (!open.has(name)) await this.serial(folder, () => this.git.deleteBranch(folder, this.copyBranch(roomId, name)));
+      if (!belongs(name, open)) await this.serial(folder, () => this.git.deleteBranch(folder, this.copyBranch(roomId, name)));
     }
   }
 
-  // Saves what an agent made so far on its task's branch and removes the copy. The task's next run continues from there.
-  private async keepWork(folder: string, copy: { dir: string; branch: string }, title: string) {
-    let kept = false;
-    try { kept = fs.existsSync(path.join(copy.dir, '.git')) && await this.git.commitAll(folder, copy.dir, title, await this.git.branchOf(folder)); } catch { /* Nothing that can be saved. */ }
-    await this.git.removeCopy(folder, copy.dir, copy.branch, kept);
-    return kept;
+  // Where a task works. It goes on from the latest work that was kept. An earlier copy that a program still holds open is
+  // in the way, so then it starts from the latest commit.
+  private async newCopy(roomId: string, task: WorkstreamTask, folder: string): Promise<TaskCopy> {
+    const copies = this.store.copiesDir(roomId), own = copyName(task);
+    const kept = (await this.git.branchesUnder(folder, this.copyBranch(roomId, ''))).filter(name => belongs(name, [own]));
+    const name = [...kept, own].find(name => !inUse(path.join(copies, name))) ?? own + '-' + crypto.randomBytes(3).toString('hex');
+    return { dir: path.join(copies, name), work: '', branch: this.copyBranch(roomId, name) };
+  }
+
+  // The changes in the messages of a task.
+  private madeBy(room: Room, taskId: string) {
+    const ids = new Set(room.messages.filter(m => m.workstream?.by === 'agent' && m.workstream.taskId === taskId).flatMap(m => m.diffProposalIds ?? []));
+    return room.diffProposals.filter(p => ids.has(p.id));
   }
 
   private copyBranch(roomId: string, name: string) {
@@ -798,6 +815,11 @@ export class WorkstreamRunner {
       finish('Still being worked on', 'failed');
       return taskName(task) + ' is still being worked on. Wait for its report.';
     }
+    // Branches of finished tasks are cleared away, so this one can't be finished before its work is in.
+    if (status === 'done' && this.madeBy(this.room(roomId), task.id).some(isKept)) {
+      finish('Its work is not in yet', 'failed');
+      return taskName(task) + ' was not set to done, because its work is kept on its own branch and is not in the project yet. Give it out again with run_task to bring it in. If the work is not wanted, set the task to removed.';
+    }
     const note = typeof args.note === 'string' ? args.note.trim().slice(0, 1000) : '';
     const stream = this.save(roomId, s => {
       if (status === 'removed') s.tasks = s.tasks.filter(t => t.id !== task.id);
@@ -825,10 +847,7 @@ export class WorkstreamRunner {
       startedAt: task.startedAt ?? Date.now(), finishedAt: undefined });
     const room = this.room(roomId);
     const folder = plan.folder!;
-    let name = copyName(task);
-    // An earlier copy that a program still holds open is in the way, so this one starts from the latest commit.
-    if (plan.copies && fs.existsSync(path.join(this.store.copiesDir(roomId), name))) name += '-' + crypto.randomBytes(3).toString('hex');
-    const copy: TaskCopy | undefined = plan.copies ? { dir: path.join(this.store.copiesDir(roomId), name), work: '', branch: this.copyBranch(roomId, name) } : undefined;
+    const copy = plan.copies ? await this.newCopy(roomId, task, folder) : undefined;
     let run: AgentRun | undefined;
     let gate: TaskGate | undefined;
     let landed = false;
@@ -860,11 +879,11 @@ export class WorkstreamRunner {
         landed = true;
       }
     } finally {
-      // Work that was stopped, failed or ran out of steps is kept for the task's next run.
+      // Work that was stopped, failed, ran out of steps or was refused by the project is kept for the task's next run.
       if (copy) await this.serial(folder, async () => {
-        if (landed) return this.git.removeCopy(folder, copy.dir, copy.branch);
+        if (landed && !copy.refused) return this.git.removeCopy(folder, copy.dir, copy.branch);
         const root = realFolder(copy.work);
-        if (await this.keepWork(folder, copy, taskName(task) + ': unfinished') && root) this.holdChanges(roomId, task, root, keptNote);
+        if (await this.git.keepCopy(folder, copy.dir, copy.branch, taskName(task) + ': unfinished') && root) this.holdChanges(roomId, task, root, keptNote);
       }).catch(() => undefined);
     }
     signal.throwIfAborted();
@@ -873,7 +892,7 @@ export class WorkstreamRunner {
     const costUsd = Number(((after.workstream.tasks.find(t => t.id === task.id)?.costUsd ?? 0) + (message?.costUsd ?? 0)).toFixed(6));
     const finished = !error && !message?.stepLimit;
     const passed = finished && gate?.check !== 'failed' && gate?.outcome !== 'out';
-    this.setTask(roomId, task.id, { status: passed ? 'done' : error ? 'blocked' : 'todo', costUsd, gate,
+    this.setTask(roomId, task.id, { status: passed ? 'done' : error || copy?.refused ? 'blocked' : 'todo', costUsd, gate,
       result: error ?? (gate && !passed ? gate.detail : message?.content.slice(0, 4000)), finishedAt: passed || error ? Date.now() : undefined });
     if (error) return taskName(task) + ' failed: ' + error + '\nTry again, change the task, or tell the user what is needed.';
 
@@ -918,7 +937,7 @@ export class WorkstreamRunner {
     const title = taskName(task) + ': ' + task.title.slice(0, 120);
     const saved = log.start(provider, 'command', 'git commit');
     const root = realFolder(copy.work)!;
-    if (!await this.git.commitAll(plan.folder!, copy.dir, title, plan.target)) {
+    if (!await this.git.commitAll(plan.folder!, copy.dir, title, 'refs/heads/' + plan.target)) {
       saved('No files changed');
       return done({ check: 'none', outcome: 'empty', detail: 'The agent changed no files, so there was nothing to merge.' });
     }
@@ -949,8 +968,10 @@ export class WorkstreamRunner {
       const merged = await this.git.merge(plan.folder!, copy.branch, plan.target, 'Merge ' + title);
       if (!merged.merged) {
         merging('Not merged', 'failed');
-        this.holdChanges(roomId, task, root, 'It could not be merged.');
-        return done({ check: checked, outcome: 'out', detail: 'Its work was not merged. ' + merged.reason });
+        // It is finished work, and the reason is in the project's own folder. The next run brings it in from its branch.
+        copy.refused = true;
+        return done({ check: checked, outcome: 'out', detail: 'Its work was not merged. ' + merged.reason
+          + '\nThe work is finished and kept on its branch. Run the task again once the folder is ready.' });
       }
       merging('Merged into ' + plan.target);
       this.moveChanges(roomId, task, root, plan.folder!);
@@ -968,25 +989,25 @@ export class WorkstreamRunner {
   private moveChanges(roomId: string, task: WorkstreamTask, copyRoot: string, folder: string) {
     const root = fs.realpathSync(folder);
     this.changeProposals(roomId, task, copyRoot, p => {
-      const { reviewNote, ...rest } = p;
+      const { reviewNote: _note, ...rest } = p;
       // Work kept from a run that was stopped has gone in too.
-      return { ...(p.status === 'withdrawn' && reviewNote === keptNote ? { ...rest, status: 'applied' as const } : p), workspaceRoot: root, sourceFolder: folder };
+      return { ...(isKept(p) ? { ...rest, status: 'applied' as const } : p), workspaceRoot: root, sourceFolder: folder };
     });
   }
 
   // Changes made in a copy that did not go in aren't in the project. Say so in Changes.
   private holdChanges(roomId: string, task: WorkstreamTask, copyRoot: string, note: string) {
-    this.changeProposals(roomId, task, copyRoot, p => p.status === 'applied' || (p.status === 'withdrawn' && p.reviewNote === keptNote)
+    this.changeProposals(roomId, task, copyRoot, p => p.status === 'applied' || isKept(p)
       ? { ...p, status: 'withdrawn', reviewNote: note } : p);
   }
 
   // Changes the task made in its copy, in this run or in one that was stopped.
   private changeProposals(roomId: string, task: WorkstreamTask, copyRoot: string, change: (p: DiffProposal) => DiffProposal) {
     const room = this.room(roomId);
-    const ids = new Set(room.messages.filter(m => m.workstream?.by === 'agent' && m.workstream.taskId === task.id).flatMap(m => m.diffProposalIds ?? []));
+    const made = new Set(this.madeBy(room, task.id));
     const changed: DiffProposal[] = [];
     const diffProposals = room.diffProposals.map(p => {
-      const next = ids.has(p.id) && p.workspaceRoot === copyRoot ? change(p) : p;
+      const next = made.has(p) && p.workspaceRoot === copyRoot ? change(p) : p;
       if (next !== p) changed.push(next);
       return next;
     });

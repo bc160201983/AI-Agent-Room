@@ -411,6 +411,8 @@ export interface Room {
   testCommand: string;
   // Agents in this room run commands without asking. Workstreams use their autonomy instead.
   autoCommands?: boolean;
+  // Commands the user wants to see first, set in the newer app. This app asks for every command in such a room.
+  commandRules?: { ask?: string[] };
   workstream?: Workstream;
   // Questions asked beside an ordinary room's chat. Workstreams keep theirs in the workstream.
   side?: SideMessage[];

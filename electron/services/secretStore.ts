@@ -54,7 +54,10 @@ function normalizeMemory(mem?: Partial<MemoryState>): MemoryState {
 
 function normalizeRoom(raw: Partial<Room>, settings: AppSettings): Room {
   const now = Date.now();
+  const { autoCommands: _autoCommands, workstream: _workstream, side: _side, forkedFrom: _forkedFrom, importedFrom: _importedFrom, ...rest } = raw;
   return {
+    // The newer app keeps more about a room, such as a workstream that was put away. This one saves all of it back.
+    ...rest,
     id: raw.id || crypto.randomUUID(),
     revision: raw.revision ?? 0,
     name: raw.name || 'Default Room',
@@ -458,9 +461,12 @@ export class SecretAndDataStore {
     return path.join(this.dataDir, 'copies', roomId.replace(/[^\w-]/g, ''));
   }
 
-  // Rooms in use, or undefined when the history can't be read, so nothing is dropped by mistake.
+  // Rooms in use, or undefined when the history or one of its rooms can't be read, so nothing is dropped by mistake.
   private roomIds() {
-    try { return new Set(this.listRooms().map(r => r.id)); } catch { return undefined; }
+    try {
+      const ids = new Set(this.listRooms().map(r => r.id));
+      return this.rooms.damaged() ? undefined : ids;
+    } catch { return undefined; }
   }
 
   getCosts(): CostSummary {

@@ -218,6 +218,41 @@ describe('Workstream agents working at once', () => {
     expect(git(root, 'branch', '--list', 'agent-room/*')).toBe('');
   }, 60_000);
 
+  it('keeps finished work that the project refuses, and brings it in on the next run', async () => {
+    const root = repo();
+    let again = false;
+    const heard: string[] = [];
+    const s = team(root, { check: 'node check.js' }, {
+      orchestrator: (req, round) => {
+        heard.push(toolResults(req));
+        if (again) return toolResults(req).includes('TASK-1 is marked done') ? reply('Done.\nWORKSTREAM_END: goal met') : reply('Again', run(1));
+        return round === 1 ? reply('Plan', plan('One | write one.txt')) : round === 2 ? reply('Go', run(1))
+          : round === 3 ? reply('Good enough', call('update_task', { task: 1, status: 'done' })) : reply('Waiting for the user');
+      },
+      agent: req => {
+        // The user makes a file of the same name while the agent works.
+        if (!again) fs.writeFileSync(path.join(root, 'one.txt'), 'mine\n');
+        return again || worked(req) ? reply('Wrote it') : reply('Writing', write('one.txt', '1\n'));
+      },
+    });
+    await s.start();
+    const proposal = () => s.store.getRoom(s.room.id)!.diffProposals.find(p => p.filePath === 'one.txt')!;
+    expect(s.task(1)).toMatchObject({ status: 'blocked', gate: { check: 'passed', outcome: 'out' } });
+    expect(s.task(1).gate!.detail).toContain('The work is finished and kept on its branch.');
+    expect(proposal()).toMatchObject({ status: 'withdrawn', reviewNote: expect.stringContaining('This is kept') });
+    expect(heard.join('\n')).toContain('TASK-1 was not set to done, because its work is kept on its own branch');
+    expect(fs.readFileSync(path.join(root, 'one.txt'), 'utf8')).toBe('mine\n');
+    expect(git(root, 'branch', '--list', 'agent-room/*').split('\n')).toHaveLength(1);
+
+    fs.rmSync(path.join(root, 'one.txt'));
+    again = true;
+    await s.start();
+    expect(s.task(1).status).toBe('done');
+    expect(fs.readFileSync(path.join(root, 'one.txt'), 'utf8')).toBe('1\n');
+    expect(proposal()).toMatchObject({ status: 'applied', workspaceRoot: root });
+    expect(git(root, 'branch', '--list', 'agent-room/*')).toBe('');
+  }, 60_000);
+
   it('sends back the second of two tasks that change the same lines', async () => {
     const root = repo();
     let release!: () => void;
@@ -352,6 +387,50 @@ describe('Git copies', () => {
     expect(git(root, 'ls-files').split('\n')).toEqual(['.gitignore', 'a.ts', 'check.js', 'new.txt']);
     await service.removeCopy(root, copy, 'agent-room/test/1');
     expect(fs.readFileSync(path.join(root, 'node_modules', 'pkg', 'index.js'), 'utf8')).toBe('module.exports = 1\n');
+  }, 60_000);
+
+  it('leave a merge alone that the user is in the middle of', async () => {
+    const root = repo();
+    git(root, 'switch', '-q', '-c', 'other');
+    fs.writeFileSync(path.join(root, 'a.ts'), 'other\n');
+    git(root, 'commit', '-q', '-a', '-m', 'Other');
+    git(root, 'switch', '-q', 'main');
+    fs.writeFileSync(path.join(root, 'a.ts'), 'main\n');
+    git(root, 'commit', '-q', '-a', '-m', 'Main');
+    git(root, 'branch', 'task');
+    expect(() => execFileSync('git', ['merge', 'other'], { cwd: root, stdio: 'pipe' })).toThrow();
+    fs.writeFileSync(path.join(root, 'a.ts'), 'worked out\n');
+    expect(await new GitService().merge(root, 'task', 'main', 'Merge TASK-1')).toMatchObject({ merged: false, reason: expect.stringContaining('Another merge is not finished') });
+    expect(fs.existsSync(path.join(root, '.git', 'MERGE_HEAD'))).toBe(true);
+    expect(fs.readFileSync(path.join(root, 'a.ts'), 'utf8')).toBe('worked out\n');
+  }, 60_000);
+
+  it('are never thrown away with work that is only there', async () => {
+    const root = repo();
+    const service = new GitService();
+    const copy = path.join(folder(), 'copy');
+    const branches = () => git(root, 'branch', '--list', 'agent-room/*');
+    await service.addCopy(root, copy, 'agent-room/test/1');
+    fs.writeFileSync(path.join(copy, 'one.txt'), '1\n');
+    // Git wants to sign and can't.
+    git(root, 'config', 'commit.gpgsign', 'true');
+    git(root, 'config', 'gpg.program', 'no-such-program');
+    expect(await service.keepCopy(root, copy, 'agent-room/test/1', 'Unfinished')).toBe(true);
+    expect(fs.readFileSync(path.join(copy, 'one.txt'), 'utf8')).toBe('1\n');
+    git(root, 'config', '--unset', 'commit.gpgsign');
+    // A Git that was ended halfway left its lock, and the project is on a commit without a branch.
+    fs.writeFileSync(path.resolve(copy, git(copy, 'rev-parse', '--git-path', 'index.lock')), '');
+    git(root, 'checkout', '-q', '--detach');
+    expect(await service.keepCopy(root, copy, 'agent-room/test/1', 'Unfinished')).toBe(true);
+    expect([fs.existsSync(copy), git(root, 'show', 'agent-room/test/1:one.txt')]).toEqual([false, '1']);
+    // Another program held the folder open, so only an empty shell was left of it.
+    fs.mkdirSync(copy);
+    await service.keepCopy(root, copy, 'agent-room/test/1', 'Unfinished');
+    expect(git(root, 'show', 'agent-room/test/1:one.txt')).toBe('1');
+    // Nothing was done in this one.
+    await service.addCopy(root, copy, 'agent-room/test/2');
+    expect(await service.keepCopy(root, copy, 'agent-room/test/2', 'Unfinished')).toBe(false);
+    expect(branches()).toBe('agent-room/test/1');
   }, 60_000);
 
   it('work in the same subfolder that is open', async () => {
@@ -493,6 +572,11 @@ describe('Running commands without asking', () => {
     store.patchRoom(room.id, { autoCommands: false });
     await engine.sendUserMessage(room.id, 'Fetch it again');
     expect(events.filter(e => e.type === 'command_requested')).toHaveLength(1);
+    expect(ran).toHaveBeenCalledTimes(1);
+    // The newer app has a list of commands the user wants to see first. This one can't tell which, so it asks for all.
+    store.saveRoom({ ...store.getRoom(room.id)!, autoCommands: true, commandRules: { ask: ['git push'] } });
+    await engine.sendUserMessage(room.id, 'And again');
+    expect(events.filter(e => e.type === 'command_requested')).toHaveLength(2);
     expect(ran).toHaveBeenCalledTimes(1);
   });
 });

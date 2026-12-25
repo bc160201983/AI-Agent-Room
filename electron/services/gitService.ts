@@ -159,14 +159,16 @@ export class GitService {
   }
 
   // Commits everything the agent changed in its copy. Returns false when the task has changed nothing.
-  // The agent may have committed some of it by itself, so commits that the target doesn't have count too.
+  // The agent may have committed some of it by itself, so commits that the target doesn't have count too. The target is
+  // any name Git knows a commit by.
   async commitAll(folder: string, dir: string, message: string, target?: string) {
     await this.must(dir, ['add', '--all'], 'Could not record the changes');
     // Git takes a link for a file, so a rule for a folder such as node_modules/ doesn't leave it out.
     const links = (await this.dependencies(folder, dir)).filter(d => isLinked(d.link)).map(d => ':(top,literal)' + d.name);
     if (links.length) await this.run(dir, ['rm', '-r', '--cached', '--quiet', '--ignore-unmatch', '--', ...links]);
     if ((await this.run(dir, ['diff', '--cached', '--quiet'])).code === 0) {
-      return !!target && Number((await this.run(dir, ['rev-list', '--count', 'refs/heads/' + target + '..HEAD'])).stdout) > 0;
+      // When Git can't tell, the work may be there, so nothing may be thrown away.
+      return !!target && Number(await this.must(dir, ['rev-list', '--count', target + '..HEAD'], 'Could not look through the commits')) > 0;
     }
     await this.must(dir, [...await this.identity(dir), 'commit', '--no-verify', '-m', message], 'Could not commit the changes');
     return true;
@@ -177,6 +179,10 @@ export class GitService {
     const now = await this.run(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     const current = now.code === 0 ? now.stdout.trim() : '';
     if (expected && current !== expected) return { merged: false, files: [], reason: 'The folder is on ' + (current || 'a detached commit') + ' now, not ' + expected + '.' };
+    // Someone may be in the middle of a merge of their own here. Ours can't start then, and calling it off would call off
+    // theirs, with every clash they already worked out.
+    if ((await this.run(folder, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0)
+      return { merged: false, files: [], reason: 'Another merge is not finished in the folder. Finish it or call it off first.' };
     // The user's hooks check commits people write. One that refuses this message would stop every task's finished work.
     const result = await this.run(folder, [...await this.identity(folder), 'merge', '--no-ff', '--no-edit', '--no-verify', '-m', message, branch]);
     if (result.code === 0) return { merged: true };
@@ -200,9 +206,33 @@ export class GitService {
     if (!keepWork) await this.run(folder, ['branch', '-D', branch]);
   }
 
-  async branchOf(folder: string) {
-    const branch = await this.run(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-    return branch.code === 0 ? branch.stdout.trim() : undefined;
+  // Saves what an agent made so far on its task's branch and removes the copy. Says whether there is work to go on from.
+  async keepCopy(folder: string, dir: string, branch: string, message: string) {
+    if (!fs.existsSync(path.join(dir, '.git'))) {
+      // A folder that another program held open when its copy was put away. The work is on the branch already.
+      await this.removeCopy(folder, dir, branch, true);
+      return false;
+    }
+    // The folder may be on a commit without a branch, such as during a rebase, so its latest commit is what counts.
+    const head = await this.run(folder, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    const save = () => this.commitAll(folder, dir, message, head.stdout.trim() || undefined);
+    let kept: boolean;
+    try {
+      try { kept = await save(); }
+      catch (e) {
+        // A Git that was ended halfway leaves its lock behind. No agent works in this copy any more, so nobody needs it.
+        const lock = (await this.run(dir, ['rev-parse', '--git-path', 'index.lock'])).stdout.trim();
+        if (!lock || !fs.existsSync(path.resolve(dir, lock))) throw e;
+        fs.rmSync(path.resolve(dir, lock), { force: true });
+        kept = await save();
+      }
+    } catch {
+      // Git couldn't save it, such as when it may not sign or the disk is full. This is the only place the work is, so the
+      // copy stays and the next run tries again.
+      return true;
+    }
+    await this.removeCopy(folder, dir, branch, kept);
+    return kept;
   }
 
   // Branches whose names start with this, without it.

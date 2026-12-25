@@ -51,6 +51,34 @@ describe('Room recovery', () => {
     expect(fs.readFileSync(path.join(rooms, saved), 'utf8')).toBe('{bad');
   });
 
+  it('keeps what the newer app noted about a room', () => {
+    const folder = temp();
+    const db = new SecretAndDataStore(folder);
+    const room = db.createRoom('Later');
+    const more = { putAway: { goal: 'Finish it', tasks: [] }, commandRules: { ask: ['git push'], run: [] }, somethingNew: 1 };
+    db.saveRoom({ ...room, ...more });
+    const again = new SecretAndDataStore(folder);
+    again.patchRoom(room.id, { name: 'Renamed' });
+    again.saveRoom(again.getRoom(room.id)!);
+    expect(again.getRoom(room.id)).toMatchObject({ name: 'Renamed', ...more });
+  });
+
+  it('keeps the messages that wait for a room that can’t be read', () => {
+    const folder = temp();
+    const db = new SecretAndDataStore(folder);
+    const [good, bad] = ['Good', 'Damaged'].map(name => db.createRoom(name));
+    const waiting = { [bad.id]: [{ id: 'a', text: 'Check the tests', files: [] }] };
+    db.saveQueues({ ...waiting, gone: [{ id: 'b', text: 'Nobody reads this', files: [] }] });
+    expect(db.getQueues()).toMatchObject(waiting);
+    const rooms = path.join(folder, 'rooms-v2');
+    const file = fs.readdirSync(rooms).find(f => f.endsWith('.json') && fs.readFileSync(path.join(rooms, f), 'utf8').includes(bad.id))!;
+    fs.writeFileSync(path.join(rooms, file), '{broken');
+    const reopened = new SecretAndDataStore(folder);
+    expect(reopened.getRoom(good.id)?.name).toBe('Good');
+    expect(reopened.getQueues()).toMatchObject(waiting);
+    expect(reopened.saveQueues(reopened.getQueues())).toMatchObject(waiting);
+  });
+
   it('keeps the other rooms available when one is damaged, and sets it aside if its backup is damaged too', () => {
     const dir = temp();
     const db = new SecretAndDataStore(dir);
