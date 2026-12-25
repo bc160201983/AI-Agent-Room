@@ -71,8 +71,9 @@ jobs:
       matrix:
         include:
           - { name: Windows, os: windows-latest }
-          # An Intel Mac builds both the Apple silicon and the Intel app. Apple silicon runners are often busy.
-          - { name: macOS, os: macos-15-intel }
+          # Intel Macs build both the Intel and the Apple silicon app. Apple silicon runners are often busy.
+          - { name: macOS x64, os: macos-15-intel, chip: x64, target: x86_64-apple-darwin }
+          - { name: macOS arm64, os: macos-15-intel, chip: arm64, target: aarch64-apple-darwin }
           - { name: Linux, os: ubuntu-24.04 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -102,12 +103,11 @@ jobs:
       - name: Build and package
         if: runner.os == 'macOS'
         run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --locked --release -p agent-room-desktop --target "$target"; done
-          bash package/macos.sh "$VERSION" arm64
-          bash package/macos.sh "$VERSION" x64
+          rustup target add ${{ matrix.target }}
+          cargo build --locked --release -p agent-room-desktop --target ${{ matrix.target }}
+          bash package/macos.sh "$VERSION" ${{ matrix.chip }}
       - name: Start it
-        if: runner.os == 'macOS'
+        if: matrix.chip == 'x64'
         run: node ../.github/scripts/rust-smoke-test.mjs "release/macos-x64/AI Agent Room Rust.app/Contents/MacOS/ai-agent-room"
 
       - name: Build and package

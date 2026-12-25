@@ -376,9 +376,13 @@ mod tests {
             let start = std::time::Instant::now();
             (store.each_room().unwrap(), start.elapsed())
         };
-        let ((first, slow), (second, quick)) = (timed(), timed());
+        let (first, slow) = timed();
+        // The best of a few, because a busy computer can hold up any single one.
+        let again: Vec<_> = (0..10).map(|_| timed()).collect();
+        let quick = again.iter().map(|(_, time)| *time).min().unwrap();
         println!("20 MB of rooms: {slow:?}, then {quick:?}");
-        assert!(first.len() == 2 && first.iter().zip(&second).all(|(a, b)| Arc::ptr_eq(a, b)) && quick < slow / 10);
+        assert!(first.len() == 2 && again.iter().all(|(rooms, _)| rooms.len() == 2 && first.iter().zip(rooms).all(|(a, b)| Arc::ptr_eq(a, b))), "a room was read again");
+        assert!(quick < slow / 10, "{slow:?}, then {quick:?}");
         // What this app and other programs change shows at once, and a broken file doesn't hide the others.
         store.change("a", |room| { room.name = "New".into(); Ok::<_, StoreError>(()) }).unwrap();
         let other = Store::open(dir.path(), Access::ReadWrite);
