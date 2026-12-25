@@ -151,7 +151,9 @@ fn pairs_with_two_pcs_by_code_and_shows_the_rooms_of_each() {
     let code = laptop.code().to_lowercase();
     desk.pcs.add(&laptop.address, &format!("{}-{}", &code[..4], &code[4..])).unwrap();
     let names: Vec<_> = [&office, &laptop].iter().map(|pc| desk.at(&pc.address, PcState::Online)).map(|pc| (pc.name, pc.rooms[0].name.clone())).collect();
-    assert_eq!(names, [(this_pc(), "office login page".to_owned()), (this_pc(), "laptop login page".into())]);
+    // A very long name is cut.
+    let name: String = this_pc().chars().take(60).collect();
+    assert_eq!(names, [(name.clone(), "office login page".to_owned()), (name, "laptop login page".into())]);
     // Each PC lists this one as a PC, under this PC's name.
     let device = office.phones.status().devices.remove(0);
     assert_eq!((device.name.as_str(), device.pc), ("Desk", true));

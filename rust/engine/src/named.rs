@@ -23,6 +23,12 @@ fn user_words(room: &Room) -> impl Iterator<Item = &str> {
     stream.map(|s| s.goal.as_str()).into_iter().chain(side.iter().filter(|m| m.role == MessageRole::User).map(|m| m.content.as_str())).chain(written)
 }
 
+/// On a Mac, /tmp, /var and /etc are links of the system itself to folders in /private. Pictures dragged from a screenshot are there.
+fn real_place(name: String) -> String {
+    let own = |first: &str| cfg!(target_os = "macos") && ["tmp", "var", "etc"].contains(&first);
+    if name.split('/').next().is_some_and(own) { format!("private/{name}") } else { name }
+}
+
 /// The path has to be there in full, not as the start or the end of another one.
 fn names(text: &str, file: &str) -> bool {
     text.match_indices(file).any(|(at, _)| {
@@ -57,7 +63,7 @@ pub fn find_file(room: &Room, root: &str, asked: &str) -> Outcome<(String, Strin
         return fail(OUTSIDE);
     }
     // Private files and links stay closed, also when the user named them.
-    let name = file.components().filter(|c| matches!(c, Component::Normal(_))).map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    let name = real_place(file.components().filter(|c| matches!(c, Component::Normal(_))).map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
     project_path(&drive, &name)?;
     if !file.exists() {
         return fail(format!("File not found: {asked}"));

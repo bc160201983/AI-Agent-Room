@@ -174,5 +174,5 @@ pub fn runs(pid: u32) -> bool {
         .args(if cfg!(windows) { vec!["/NH".into(), "/FI".into(), format!("PID eq {pid}")] } else { vec!["-p".into(), pid.to_string()] })
         .output()
         .unwrap();
-    String::from_utf8_lossy(&list.stdout).contains(&format!(" {pid} "))
+    String::from_utf8_lossy(&list.stdout).split_whitespace().any(|word| word == pid.to_string())
 }

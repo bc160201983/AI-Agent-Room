@@ -380,7 +380,12 @@ fn repeated(asked: &Value, tools_stay: bool) -> (usize, usize) {
 
 #[test]
 fn asks_and_saves_the_same_as_the_current_engine() {
-    let all: Vec<Value> = serde_json::from_str(include_str!("parity.json")).unwrap();
+    let mut played = include_str!("parity.json").to_owned();
+    if !cfg!(windows) {
+        // The examples were made on Windows. This check says the same in the shell of the other systems.
+        played = played.replace("if (Test-Path bad.txt) { exit 1 }", "test ! -e bad.txt");
+    }
+    let all: Vec<Value> = serde_json::from_str(&played).unwrap();
     let only = std::env::var("ONLY").ok();
     let chosen: Vec<_> = all.iter().filter(|p| only.as_ref().is_none_or(|o| p["scenario"]["name"].as_str().unwrap().contains(o.as_str()))).collect();
     assert!(!chosen.is_empty());
