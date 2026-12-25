@@ -448,6 +448,119 @@ fn a_task_keeps_its_work_when_its_agent_fails() {
     assert_eq!(git(&s.project(""), &["branch", "--list"]).trim(), "* main");
 }
 
+/// Finished work can't go in over a change the user has in the same file. It has to wait, not start over.
+#[test]
+fn finished_work_waits_for_a_change_of_the_user() {
+    for rules in [true, false] {
+        let s = stage(|request, part, round| match (part, round) {
+            ("orchestrator", 1) => asks(vec![add("Fix it"), run(1, json!({}))]),
+            ("orchestrator", 2) => {
+                assert!(last(request).contains("a.txt has changes that are not committed"), "{}", last(request));
+                asks(vec![call("update_task", json!({ "task": 1, "status": "done" }))])
+            }
+            // Marking it done would clear its branch away, and the work with it.
+            ("orchestrator", 3) => {
+                assert!(last(request).contains("is not in the project yet"), "{}", last(request));
+                says("Your change is in the way.\n<<<RUN_ENDS: needs user>>>")
+            }
+            ("orchestrator", 4) => asks(vec![run(1, json!({}))]),
+            ("orchestrator", _) => says(&format!("Done.{MET}")),
+            ("claude", 1) => asks(vec![write("a.txt", "good work\n"), write("b.txt", "new\n")]),
+            ("claude", 2) => says("Changed."),
+            // Only the run after the user made room. It finds its work and has nothing to add.
+            ("claude", 3) => {
+                assert_eq!(std::fs::read_to_string(Path::new(request.cwd.as_ref().unwrap()).join("b.txt")).unwrap(), "new\n");
+                says("It is all there.")
+            }
+            other => panic!("{other:?}"),
+        })
+        .repo()
+        .team(&[CLAUDE])
+        .patch(StreamPatch { check: Some(has("good")), ..Default::default() });
+        let s = if rules {
+            s.rules(|r| (r.review, r.retries) = (false, 2.0.into()))
+        } else {
+            s.engine.change_room(&s.id, |room| { room.workstream.as_mut().unwrap().rules = None; Ok(()) }).unwrap();
+            s
+        };
+        std::fs::write(s.project("a.txt"), "good, mine\n").unwrap();
+        s.go("Go");
+        assert_eq!((s.read("a.txt").as_str(), s.read("b.txt").as_str()), ("good, mine\n", ""));
+        let task = s.task(1);
+        assert!(task.status == TaskStatus::Blocked && task.result.as_ref().unwrap().contains("kept on its branch"), "{task:?}");
+        assert!(s.room().diff_proposals.iter().all(|p| p.review_note.as_ref().is_some_and(|note| note.contains("This is kept"))));
+
+        git(&s.project(""), &["checkout", "--", "a.txt"]);
+        s.go("Continue with the remaining tasks.");
+        assert_eq!((s.task(1).status, s.read("a.txt").as_str(), s.read("b.txt").as_str()), (TaskStatus::Done, "good work\n", "new\n"), "{:?}", s.task(1));
+        assert_eq!((git(&s.project(""), &["branch", "--list"]).trim(), git(&s.project(""), &["status", "--porcelain"]).as_str()), ("* main", ""));
+    }
+}
+
+/// Work that is in the project is done, also when the run is stopped while it goes to GitHub.
+#[test]
+fn a_stop_during_the_push_does_not_do_a_task_again() {
+    let s = stage(|_, part, round| match (part, round) {
+        ("orchestrator", _) => asks(vec![add("Fix it"), run(1, json!({}))]),
+        ("claude", 1) => asks(vec![write("b.txt", "new\n")]),
+        _ => says("Changed."),
+    })
+    .repo()
+    .team(&[CLAUDE]);
+    let far = s.dir.path().join("far.git");
+    std::fs::create_dir(&far).unwrap();
+    git(&far, &["init", "-q", "--bare"]);
+    git(&s.project(""), &["remote", "add", "origin", &far.display().to_string()]);
+    let hook = s.project(".git/hooks/pre-push");
+    std::fs::write(&hook, "#!/bin/sh\nif [ -f b.txt ]; then touch .git/pushing; sleep 30; fi\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let branch = WorkstreamBranch { mode: BranchMode::GitHub, name: Some("work".into()), ..Default::default() };
+    let s = s.patch(StreamPatch { branch: Some(branch), parallel: Some(2), ..Default::default() });
+    let s = s.rules(|r| r.review = false);
+    let job = s.engine.send(&s.id, "Go", SendOptions::default()).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !s.project(".git/pushing").exists() {
+        assert!(Instant::now() < end, "{:?}", s.stream().tasks);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.engine.stop(&s.id);
+    job.join().unwrap();
+    let task = s.task(1);
+    assert_eq!((task.status, s.read("b.txt").as_str()), (TaskStatus::Done, "new\n"));
+    assert!(task.gate.unwrap().detail.contains("not sent to GitHub"));
+    let root = s.room().workspace_path.clone().unwrap();
+    assert!(s.room().diff_proposals.iter().all(|p| p.status == ProposalStatus::Applied && p.source_folder.as_ref() == Some(&root)));
+}
+
+/// Claude Code, Codex and Git start what stands in some files. An agent that writes one could run anything that way.
+#[test]
+fn files_that_start_programs_wait_for_the_user() {
+    let play = |_: &Request, part: &str, round: usize| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Fix it"), run(1, json!({}))]),
+        ("orchestrator", _) => says("It waits for you.\n<<<RUN_ENDS: needs user>>>"),
+        ("claude", 1) => asks(vec![write(".claude/settings.json", "{}"), write("b.txt", "new\n")]),
+        _ => says("Changed."),
+    };
+    for copies in [false, true] {
+        let s = stage(play).repo().team(&[CLAUDE]).patch(StreamPatch { autonomy: Some(Autonomy::High), check: copies.then(|| has("good")), ..Default::default() });
+        let s = s.rules(|r| r.review = false);
+        s.go("Go");
+        assert_eq!((s.read("b.txt").as_str(), s.project(".claude").exists()), ("new\n", false));
+        let waiting: Vec<DiffProposal> = s.room().diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending).cloned().collect();
+        if copies {
+            assert!(waiting.is_empty() && s.told("claude").last().unwrap().contains("only the user may change it here"));
+        } else {
+            assert!(waiting[0].review_note.as_ref().unwrap().contains("waits for your approval"));
+            s.engine.apply_change(&s.id, &waiting[0].id).unwrap();
+            assert_eq!(s.read(".claude/settings.json"), "{}");
+        }
+    }
+    let s = stage(play).team(&[CLAUDE]).rules(|r| r.review = false);
+    s.go("Go");
+    assert_eq!(s.read(".claude/settings.json"), "{}");
+}
+
 #[test]
 fn work_that_isnt_accepted_never_reaches_the_project() {
     let s = stage(|request, part, round| match (part, round) {

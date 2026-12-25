@@ -3,7 +3,7 @@
 use super::gh::{Call, Gh, send};
 use super::read::Pull;
 use crate::files::is_private;
-use crate::terminal::{ahead, commit_here, git_info, new_there, push};
+use crate::terminal::{ahead, commit_here, git_info, new_commits, new_there, push};
 use crate::trouble::{Outcome, Trouble, fail, pattern};
 use agent_room_agents::Cancel;
 use agent_room_core::context::js_len;
@@ -89,6 +89,18 @@ pub(super) fn private_place(path: &str) -> bool {
     parts.next().is_some_and(is_private) || parts.any(|folder| folder.starts_with('.') && is_private(folder))
 }
 
+fn private_words(name: &str) -> String {
+    format!("{name} looks like a file with passwords or keys, and this would put it on GitHub. Add it to .gitignore, or take it out of the commits on this branch. Then try again.")
+}
+
+/// Why the commits in a folder should not go to GitHub by themselves.
+pub(crate) fn keeps_private(folder: &str) -> Outcome<()> {
+    match new_commits(folder)?.iter().find(|name| private_place(name)) {
+        Some(name) => fail(private_words(name)),
+        None => Ok(()),
+    }
+}
+
 /// Brings the work in a folder to GitHub, on its branch. Changes that are not committed yet are committed first.
 pub fn share(folder: &str, new: &NewPull) -> Outcome<()> {
     let git = git_info(folder);
@@ -102,8 +114,8 @@ pub fn share(folder: &str, new: &NewPull) -> Outcome<()> {
     if git.origin.is_none() {
         return fail("This folder isn’t connected to GitHub yet. Add your GitHub repository as origin first.");
     }
-    if let Some(name) = new_there(folder)?.into_iter().find(|name| private_place(name)) {
-        return fail(format!("{name} looks like a file with passwords or keys, and this would put it on GitHub. Add it to .gitignore, or take it out of the commits on this branch. Then try again."));
+    if let Some(name) = new_there(folder)?.iter().find(|name| private_place(name)) {
+        return fail(private_words(name));
     }
     if git.dirty {
         commit_here(folder, new.title.trim())?;

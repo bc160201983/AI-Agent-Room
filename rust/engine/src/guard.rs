@@ -6,7 +6,7 @@ use crate::engine::command_label;
 use crate::lead::Place;
 use crate::router::{Prompt, Route, Seen, enabled};
 use crate::run::{Evidence, Live, Run, WorkLog, locked};
-use crate::stream::{Plan, TaskCopy, end_of, stream_of};
+use crate::stream::{Plan, TaskCopy, WAITS, end_of, stream_of};
 use crate::team::pending;
 use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::Turn;
@@ -419,7 +419,9 @@ impl Run {
                 if after.status == TaskStatus::Done {
                     return Ok(if tries > 0 { format!("{report}\n\nIt was accepted after {tries} automatic {}.", if tries == 1 { "retry" } else { "retries" }) } else { report });
                 }
-                if tries >= *rules.retries as usize || self.halted(&plan).is_some() {
+                // An agent can't do anything about a change of the user's that is in the way.
+                let refused = after.gate.as_ref().is_some_and(|g| g.detail.ends_with(WAITS));
+                if tries >= *rules.retries as usize || refused || self.halted(&plan).is_some() {
                     return self.give_up(after, report, tries, &plan, &rules, kept.is_some());
                 }
                 tries += 1;

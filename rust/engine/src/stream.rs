@@ -6,6 +6,7 @@ use crate::carry::Thread;
 use crate::costs::round6;
 use crate::engine::{Engine, command_label};
 use crate::events::Event;
+use crate::github::act::keeps_private;
 use crate::guard::{about_task, duty_words, rule_words, suited};
 use crate::history::{Talk, clean_history, context_limit, shortened_note, talk_shortened};
 use crate::inspect::inspect;
@@ -29,7 +30,7 @@ use agent_room_core::workstream::{model_name, separate_copies, stream_agents, st
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
@@ -1008,6 +1009,8 @@ pub(crate) struct TaskCopy {
     /// The same folder in the copy as the one that is open. The project can be a part of a larger repository.
     work: OnceLock<PathBuf>,
     branch: String,
+    /// The project refused work that had passed, such as over a change the user has there. It stays on its branch.
+    refused: AtomicBool,
     _used: Used,
 }
 
@@ -1031,6 +1034,24 @@ fn copy_name(task: &WorkstreamTask) -> String {
     let id: String = task.id.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
     format!("{}-{id}", *task.number)
 }
+
+/// Whether a copy or a branch belongs to one of these tasks. A second copy of a task has a few letters after the name.
+fn belongs(name: &str, tasks: &[String]) -> bool {
+    tasks.iter().any(|task| name.strip_prefix(task.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+}
+
+/// Whether a folder has something in it. An empty one may be left where another program is still in it.
+fn in_use(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut items| items.next().is_some())
+}
+
+/// Whether a change waits on its task's branch.
+fn is_kept(change: &DiffProposal) -> bool {
+    change.status == ProposalStatus::Withdrawn && change.review_note.as_deref() == Some(KEPT)
+}
+
+/// Said when the project refused finished work.
+pub(crate) const WAITS: &str = "The work is finished and kept on its branch. Run the task again once the folder is ready.";
 
 const KEPT: &str = "The task is not finished. This is kept, and goes in when the task is done.";
 
@@ -1187,7 +1208,10 @@ impl Run {
         if shares && git.origin.is_none() {
             return fail("This repository has no origin to push to. Add your GitHub repository as origin, or choose a local branch.");
         }
-        if branch.created != Some(true) {
+        // The app may have closed right after it made the branch, before it could note that.
+        if branch.created != Some(true) && git.branch.as_deref() == Some(name) {
+            self.change_stream(|s| if let Some(b) = &mut s.branch { b.created = Some(true) })?;
+        } else if branch.created != Some(true) {
             let step = conductor.current()?.log.start(by, WorkKind::Command, &format!("git switch -c {name}"));
             if let Err(error) = start_branch(root, name) {
                 step.failed("Could not make the branch");
@@ -1206,7 +1230,7 @@ impl Run {
         }
         if shares && branch.pushed != Some(true) {
             let step = conductor.current()?.log.start(by, WorkKind::Command, &format!("git push -u origin {name}"));
-            if let Err(error) = push(root, name, &self.cancel) {
+            if let Err(error) = keeps_private(root).and_then(|()| push(root, name, &self.cancel)) {
                 step.failed("Could not push to GitHub");
                 return Err(error);
             }
@@ -1225,27 +1249,35 @@ impl Run {
             self.check()?;
             std::thread::sleep(Duration::from_millis(50));
         }
+        let open: Vec<String> = stream.tasks.iter().filter(|t| t.status != TaskStatus::Done).map(copy_name).collect();
         for item in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let branch = self.copy_branch(&item.file_name().to_string_lossy());
-            self.with_git(folder, || keep_copy(folder, &item.path(), &branch, "Unfinished work"));
+            let name = item.file_name().to_string_lossy().into_owned();
+            let branch = self.copy_branch(&name);
+            self.with_git(folder, || {
+                if belongs(&name, &open) {
+                    keep_copy(folder, &item.path(), &branch, "Unfinished work");
+                } else {
+                    remove_copy(folder, &item.path(), &branch, false);
+                }
+            });
         }
-        let open: HashSet<String> = stream.tasks.iter().filter(|t| t.status != TaskStatus::Done).map(copy_name).collect();
-        for name in branches_under(folder, &self.copy_branch("")).iter().filter(|name| !open.contains(*name)) {
+        for name in branches_under(folder, &self.copy_branch("")).iter().filter(|name| !belongs(name, &open)) {
             self.with_git(folder, || delete_branch(folder, &self.copy_branch(name)));
         }
         Ok(())
     }
 
-    fn new_copy(&self, task: &WorkstreamTask) -> TaskCopy {
+    fn new_copy(&self, task: &WorkstreamTask, folder: &str) -> TaskCopy {
         let copies = self.engine.store.copies_dir(&self.room_id);
-        let mut name = copy_name(task);
-        // An earlier copy that a program still holds open is in the way, so this one starts from the latest commit.
-        if copies.join(&name).exists() {
-            name += &format!("-{}", &Uuid::new_v4().simple().to_string()[..6]);
-        }
+        let own = [copy_name(task)];
+        // The task goes on from the latest work that was kept. An earlier copy that a program still holds open is in the
+        // way, so then it starts from the latest commit.
+        let kept = branches_under(folder, &self.copy_branch("")).into_iter().filter(|name| belongs(name, &own));
+        let name = kept.chain(own.iter().cloned()).find(|name| !in_use(&copies.join(name)))
+            .unwrap_or_else(|| format!("{}-{}", own[0], &Uuid::new_v4().simple().to_string()[..6]));
         let dir = copies.join(&name);
         locked(&self.engine.copies).insert(dir.clone());
-        TaskCopy { dir: dir.clone(), work: OnceLock::new(), branch: self.copy_branch(&name), _used: Used(self.engine.clone(), dir) }
+        TaskCopy { dir: dir.clone(), work: OnceLock::new(), branch: self.copy_branch(&name), refused: AtomicBool::new(false), _used: Used(self.engine.clone(), dir) }
     }
 
     /// Keeps the work of a task that was stopped, failed or ran out of steps. Its next run goes on from there.
@@ -1262,6 +1294,12 @@ impl Run {
                 was_in
             }).ok();
         }
+    }
+
+    /// The changes in the messages of a task.
+    fn made_by<'a>(&self, room: &'a Room, task: &str) -> impl Iterator<Item = &'a DiffProposal> {
+        let ids: HashSet<&str> = room.messages.iter().filter(|m| about_task(m, task)).flat_map(|m| m.diff_proposal_ids.iter().flatten()).map(String::as_str).collect();
+        room.diff_proposals.iter().filter(move |p| ids.contains(p.id.as_str()))
     }
 
     /// Adds an agent the user asked for to the team, or makes it the orchestrator from the next step.
@@ -1358,6 +1396,11 @@ impl Run {
             step.failed("Still being worked on");
             return Ok(format!("{} is still being worked on. Wait for its report.", task_name(task)));
         }
+        // Branches of finished tasks are cleared away, so this one can't be finished before its work is in.
+        if status == "done" && self.made_by(&room, &task.id).any(|p| is_kept(p)) {
+            step.failed("Its work is not in yet");
+            return Ok(format!("{} was not set to done, because its work is kept on its own branch and is not in the project yet. Give it out again with run_task to bring it in. If the work is not wanted, set the task to removed.", task_name(task)));
+        }
         if status == "done" && let Some(rules) = &stream_of(&room)?.rules {
             let changed = !self.task_changes(&task.id)?.is_empty();
             if let Some(missing) = missing_proof(rules, &check_of(&room, stream_of(&room)?), changed, task.proof.as_deref().unwrap_or_default()) {
@@ -1405,12 +1448,15 @@ impl Run {
             (t.gate, t.stopped_at, t.finished_at) = (None, None, None);
         })?;
         let reused = kept.as_mut().and_then(|slot| slot.take());
-        let again = reused.is_some();
-        let copy = reused.or_else(|| plan.target.as_ref().map(|_| self.new_copy(task)));
+        // A copy that could not be made is made now.
+        let again = reused.as_ref().is_some_and(|copy| copy.work.get().is_some());
+        let copy = reused.or_else(|| plan.target.as_ref().map(|_| self.new_copy(task, plan.folder.as_deref().unwrap_or_default())));
         let result = self.do_task(task, brief, choice, plan, settings, copy.as_ref(), again);
+        let refused = copy.as_ref().is_some_and(|copy| copy.refused.load(Ordering::Relaxed));
         if let Some(copy) = copy {
             match (&result, kept) {
                 // The next try goes on in the same copy.
+                _ if refused => self.keep_work(task, plan, &copy),
                 (Ok((_, _, gate, _)), Some(slot)) if gate.as_ref().is_none_or(|g| g.check == GateCheck::Failed || g.held == Some(true)) => *slot = Some(copy),
                 (Ok((_, _, Some(_), _)), _) => self.drop_copy(plan, &copy),
                 _ => self.keep_work(task, plan, &copy),
@@ -1440,7 +1486,7 @@ impl Run {
             _ => message.map(|m| js_start(&m.content, 4000).to_owned()),
         };
         self.change_task(&task.id, |t| {
-            t.status = if passed { TaskStatus::Done } else if error.is_some() { TaskStatus::Blocked } else { TaskStatus::Todo };
+            t.status = if passed { TaskStatus::Done } else if error.is_some() || refused { TaskStatus::Blocked } else { TaskStatus::Todo };
             t.cost_usd = round6(*t.cost_usd + message.and_then(|m| m.cost_usd).map_or(0.0, |n| *n)).into();
             t.gate.clone_from(&gate);
             if evidence.is_some() {
@@ -1488,7 +1534,7 @@ impl Run {
                 let root = crate::edits::real_folder(&copy.work.get_or_init(|| work).display().to_string())?;
                 if resumed {
                     self.copy_changes(task, &root, |p| {
-                        let kept = p.status == ProposalStatus::Withdrawn && p.review_note.as_deref() == Some(KEPT);
+                        let kept = is_kept(p);
                         if kept {
                             (p.status, p.review_note) = (ProposalStatus::Applied, None);
                         }
@@ -1587,7 +1633,7 @@ impl Run {
         };
         let title = format!("{}: {}", task_name(task), js_start(&task.title, 120));
         let saving = log.start(by, WorkKind::Command, "git commit");
-        if !commit_all(folder, &copy.dir, &title, Some(target))? {
+        if !commit_all(folder, &copy.dir, &title, Some(&format!("refs/heads/{target}")))? {
             saving.done("No files changed");
             return done(GateCheck::None, GateOutcome::Empty, "The agent changed no files, so there was nothing to merge.".into());
         }
@@ -1624,20 +1670,22 @@ impl Run {
             let merging = log.start(by, WorkKind::Command, &format!("git merge {}", task_name(task)));
             if let Err(reason) = merge(folder, &copy.branch, Some(target), &format!("Merge {title}")) {
                 merging.failed("Not merged");
-                self.hold_changes(task, &copy.dir(), "It could not be merged.")?;
-                return done(check, GateOutcome::Out, format!("Its work was not merged. {reason}"));
+                // It is finished work, and the reason is in the project's own folder. The next run brings it in from its branch.
+                copy.refused.store(true, Ordering::Relaxed);
+                return done(check, GateOutcome::Out, format!("Its work was not merged. {reason}\n{WAITS}"));
             }
             merging.done(&format!("Merged into {target}"));
-            if plan.rules.is_some() { self.bring_in(task, folder, &copy.dir())? } else { self.move_changes(task, folder, &copy.dir())? }
+            // From here on the work is in, also when the user stops the run now.
+            self.bring_in(task, folder, &copy.dir(), plan.rules.is_some())?;
             if check == GateCheck::Passed {
                 self.note_check(crate::terminal::head(folder), true, plan).ok();
             }
             let mut trouble = String::new();
             if plan.push {
                 let sending = log.start(by, WorkKind::Command, "git push");
-                match push(folder, target, &self.cancel) {
+                match keeps_private(folder).and_then(|()| push(folder, target, &self.cancel)) {
                     Ok(()) => sending.done("On GitHub"),
-                    Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                    Err(Trouble::Stopped) => trouble = " It was not sent to GitHub, because the run was stopped.".into(),
                     Err(error) => {
                         sending.failed("Could not push");
                         trouble = format!(" Pushing to GitHub failed: {error}");
@@ -1646,8 +1694,30 @@ impl Run {
             }
             let passed = if check == GateCheck::Passed { format!("The check `{}` passed. ", plan.check) } else { String::new() };
             let approved = accepted.review.as_ref().filter(|r| r.verdict == Verdict::Approved).map(|r| format!("{} approved it. ", short_label(&r.reviewer_provider))).unwrap_or_default();
-            Ok(TaskGate { review: accepted.review, ..done(check, GateOutcome::In, format!("{passed}{approved}Merged into {target}.{trouble}"))? })
+            let gate = TaskGate { check, outcome: GateOutcome::In, detail: format!("{passed}{approved}Merged into {target}.{trouble}"), at: now_ms().into(), review: accepted.review, ..Default::default() };
+            if let Err(stopped) = self.update(message) {
+                // Otherwise the task would be done a second time.
+                self.finish_stopped(task, gate, proof)?;
+                return Err(stopped);
+            }
+            Ok(gate)
         })
+    }
+
+    /// Notes that a task is done in a run that was stopped after its work went in.
+    fn finish_stopped(&self, task: &WorkstreamTask, gate: TaskGate, proof: &[Proof]) -> Outcome<()> {
+        let (room, ()) = self.engine.store.change(&self.room_id, |room| -> Outcome<()> {
+            let task = room.workstream.as_mut().and_then(|s| s.tasks.iter_mut().find(|t| t.id == task.id));
+            if let Some(t) = task {
+                (t.status, t.finished_at, t.result) = (TaskStatus::Done, Some(gate.at), Some(gate.detail.clone()));
+                (t.gate, t.proof) = (Some(gate), (!proof.is_empty()).then(|| proof.to_vec()));
+            }
+            Ok(())
+        })?;
+        if let Some(stream) = &room.workstream {
+            self.engine.emit(&self.room_id, Event::StreamUpdated(Arc::new(stream.clone())));
+        }
+        Ok(())
     }
 
     pub(crate) fn drop_copy(&self, plan: &Plan, copy: &TaskCopy) {
@@ -1669,15 +1739,19 @@ impl Run {
         self.change_some(|p| changes.iter().any(|c| c.id == p.id), |p| (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(note.into())))
     }
 
-    /// Everything a task made in its copy, over all its tries, is in the project now.
-    fn bring_in(&self, task: &WorkstreamTask, folder: &str, copy: &str) -> Outcome<()> {
+    /// Changes made in a copy are in the project once merged, so they can be reverted there. The copy is about to go. Under
+    /// the room's rules one copy lasts for several tries, so what an earlier one took back is in as well.
+    fn bring_in(&self, task: &WorkstreamTask, folder: &str, copy: &str, all_tries: bool) -> Outcome<()> {
         let (root, copy) = (crate::edits::real_folder(folder)?, crate::edits::real_folder(copy)?);
-        let ids: HashSet<String> = self.room()?.messages.iter().filter(|m| about_task(m, &task.id)).flat_map(|m| m.diff_proposal_ids.clone().unwrap_or_default()).collect();
-        self.change_some(|p| ids.contains(&p.id) && p.workspace_root.as_ref() == Some(&copy) && matches!(p.status, ProposalStatus::Applied | ProposalStatus::Withdrawn), |p| {
-            if p.status == ProposalStatus::Withdrawn {
+        self.copy_changes(task, &copy, |p| {
+            if all_tries && p.status == ProposalStatus::Withdrawn {
                 (p.status, p.review_note) = (ProposalStatus::Applied, None);
             }
-            (p.workspace_root, p.source_folder) = (Some(root.clone()), Some(folder.into()));
+            let moves = !all_tries || p.status == ProposalStatus::Applied;
+            if moves {
+                (p.workspace_root, p.source_folder) = (Some(root.clone()), Some(folder.into()));
+            }
+            moves
         })
     }
 
@@ -1692,15 +1766,6 @@ impl Run {
             self.engine.emit(&self.room_id, Event::ChangeUpdated(shared(proposal)));
         }
         Ok(())
-    }
-
-    /// Changes made in a copy are in the project once merged, so they can be reverted there. The copy is about to go.
-    fn move_changes(&self, task: &WorkstreamTask, folder: &str, copy: &str) -> Outcome<()> {
-        let (root, copy) = (crate::edits::real_folder(folder)?, crate::edits::real_folder(copy)?);
-        self.copy_changes(task, &copy, |p| {
-            (p.workspace_root, p.source_folder) = (Some(root.clone()), Some(folder.into()));
-            true
-        })
     }
 
     /// Changes made in a copy that did not go in aren't in the project. Changes says so.

@@ -189,6 +189,9 @@ struct Said {
 /// installing everything again.
 const DEPENDENCIES: [&str; 3] = ["node_modules", ".venv", "venv"];
 /// Used only when the repository has no name and email of its own.
+/// For what the app does by itself with a task's copy. The project's hooks are for what people do, and an agent can write
+/// one: where the project keeps its hooks in a folder of its own, Git would start it here without anyone being asked.
+const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 const FALLBACK_IDENTITY: [&str; 4] = ["-c", "user.name=AI Agent Room", "-c", "user.email=agent-room@localhost"];
 
 /// Runs git directly, never through a shell, so names and paths are never read as commands.
@@ -235,16 +238,23 @@ pub fn ahead(folder: &str, base: &str) -> bool {
     counts.iter().find(|said| said.code == 0).is_none_or(|said| said.output.trim() != "0")
 }
 
-/// The files that would be new on GitHub if this branch went there with everything that changed in the folder. Commits count
-/// when no branch of GitHub that this PC knows has them, also when a later one takes the file away again.
+/// The files with something new for GitHub in the commits of a folder's branch. Commits count when no branch of GitHub that
+/// this PC knows has them, also when a later one takes the file away again.
+pub fn new_commits(folder: &str) -> Outcome<Vec<String>> {
+    let said = git(folder, &["log", "--format=", "--name-only", "--diff-filter=ACMRT", "-z", "HEAD", "--not", "--remotes=origin"]);
+    let names = said.output.split('\0').map(|name| name.trim_matches(['\r', '\n'])).filter(|name| !name.is_empty()).map(str::to_owned).collect();
+    must("Could not look through the commits", said)?;
+    Ok(names)
+}
+
+/// The same, with everything that changed in the folder and isn't committed yet.
 pub fn new_there(folder: &str) -> Outcome<Vec<String>> {
     let now = git(folder, &["status", "--porcelain", "-z", "--untracked-files=all"]);
-    let before = git(folder, &["log", "--format=", "--name-only", "--diff-filter=ACR", "-z", "HEAD", "--not", "--remotes=origin"]);
-    let mut names: Vec<String> = Vec::new();
+    let mut names = new_commits(folder)?;
     let mut lines = now.output.split('\0');
     while let Some(line) = lines.next() {
         let (Some(state), Some(name)) = (line.get(..2), line.get(3..)) else { continue };
-        if state.contains(['?', 'A', 'R', 'C']) {
+        if state.contains(['?', 'A', 'M', 'R', 'C', 'T']) {
             names.push(name.to_owned());
         }
         // The name it had before comes as a line of its own.
@@ -252,9 +262,7 @@ pub fn new_there(folder: &str) -> Outcome<Vec<String>> {
             lines.next();
         }
     }
-    names.extend(before.output.split('\0').map(|name| name.trim_matches(['\r', '\n'])).filter(|name| !name.is_empty()).map(str::to_owned));
     must("Could not look through the changes", now)?;
-    must("Could not look through the commits", before)?;
     Ok(names)
 }
 
@@ -338,7 +346,7 @@ pub fn add_copy(folder: &str, dir: &Path, branch: &str) -> Outcome<(PathBuf, boo
     let place = dir.display().to_string();
     let resumed = has_branch(folder, branch);
     let from: &[&str] = if resumed { &["worktree", "add", &place, branch] } else { &["worktree", "add", "-b", branch, &place, "HEAD"] };
-    must("Could not make a copy for the task", git(folder, from))?;
+    must("Could not make a copy for the task", git(folder, &[&NO_HOOKS, from].concat()))?;
     // Joining the parts one by one adds no separator at the end when there are none.
     let work = inside(folder).components().fold(dir.to_path_buf(), |at, part| at.join(part));
     fs::create_dir_all(&work)?;
@@ -352,7 +360,7 @@ pub fn add_copy(folder: &str, dir: &Path, branch: &str) -> Outcome<(PathBuf, boo
 }
 
 /// Commits everything the agent changed in its copy. False when the task has changed nothing. The agent may have committed
-/// some of it by itself, so commits the target doesn't have count too.
+/// some of it by itself, so commits that `target`, a branch or a commit, doesn't have count too.
 pub fn commit_all(folder: &str, dir: &Path, message: &str, target: Option<&str>) -> Outcome<bool> {
     let place = dir.display().to_string();
     must("Could not record the changes", git(&place, &["add", "--all"]))?;
@@ -363,10 +371,14 @@ pub fn commit_all(folder: &str, dir: &Path, message: &str, target: Option<&str>)
         git(&place, &options.into_iter().chain(links.iter().map(String::as_str)).collect::<Vec<_>>());
     }
     if git(&place, &["diff", "--cached", "--quiet"]).code == 0 {
-        let ahead = |target: &str| git(&place, &["rev-list", "--count", &format!("refs/heads/{target}..HEAD")]).output.trim().parse::<u64>().is_ok_and(|n| n > 0);
-        return Ok(target.is_some_and(ahead));
+        let Some(target) = target else { return Ok(false) };
+        // When Git can't tell, the work may be there. Nothing may be thrown away then.
+        let said = git(&place, &["rev-list", "--count", &format!("{target}..HEAD")]);
+        let there = said.output.trim() != "0";
+        must("Could not look through the commits", said)?;
+        return Ok(there);
     }
-    must("Could not commit the changes", with_identity(&place, &["commit", "--no-verify", "-m", message]))?;
+    must("Could not commit the changes", with_identity(&place, &[&NO_HOOKS[..], &["commit", "--no-verify", "-m", message]].concat()))?;
     Ok(true)
 }
 
@@ -489,15 +501,28 @@ pub fn merge(folder: &str, branch: &str, expected: Option<&str>, message: &str) 
     if let Some(expected) = expected.filter(|e| *e != current) {
         return Err(format!("The folder is on {} now, not {expected}.", if current.is_empty() { "a detached commit" } else { current }));
     }
+    // Someone may be in the middle of a merge of their own here. Ours can't start then, and calling it off would call off
+    // theirs, with every clash they already worked out.
+    if git(folder, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).code == 0 {
+        return Err("Another merge is not finished in the folder. Finish it or call it off first.".into());
+    }
     // The user's hooks check commits people write. One that refuses this message would stop every task's finished work.
-    let said = with_identity(folder, &["merge", "--no-ff", "--no-edit", "--no-verify", "-m", message, branch]);
+    let said = with_identity(folder, &[&NO_HOOKS[..], &["merge", "--no-ff", "--no-edit", "--no-verify", "-m", message, branch]].concat());
     if said.code == 0 {
         return Ok(());
     }
     let clashes = git(folder, &["diff", "--name-only", "--diff-filter=U"]).output;
     git(folder, &["merge", "--abort"]);
     let files: Vec<&str> = clashes.lines().map(str::trim).filter(|f| !f.is_empty()).take(8).collect();
-    Err(if files.is_empty() { last_lines(&said) } else { format!("It clashes with work that went in first, in {}.", files.join(", ")) })
+    // Git lists the files it would have to write over, each after a tab, or after two spaces when they are staged.
+    let own: Vec<&str> = said.errors.lines().filter(|_| said.errors.contains("overwritten by merge")).filter_map(|line| line.strip_prefix('\t').or_else(|| line.strip_prefix("  "))).map(str::trim).take(8).collect();
+    Err(if !own.is_empty() {
+        format!("In the folder, {} {} changes that are not committed. Commit them or take them out of the way first.", own.join(", "), if own.len() == 1 { "has" } else { "have" })
+    } else if files.is_empty() {
+        last_lines(&said)
+    } else {
+        format!("It clashes with work that went in first, in {}.", files.join(", "))
+    })
 }
 
 /// Removes a task's copy, and its branch unless its work is kept. Links are removed first, so the real folders they point
@@ -523,19 +548,38 @@ pub fn remove_copy(folder: &str, dir: &Path, branch: &str, keep_work: bool) {
 
 /// Saves what an agent made so far on its task's branch and removes the copy. False when there was nothing to save.
 pub fn keep_copy(folder: &str, dir: &Path, branch: &str, message: &str) -> bool {
-    let kept = dir.join(".git").exists() && commit_all(folder, dir, message, branch_of(folder).as_deref()).unwrap_or(false);
-    remove_copy(folder, dir, branch, kept);
-    kept
+    if !dir.join(".git").exists() {
+        // A folder that another program held open when its copy was put away. The work is on the branch already.
+        remove_copy(folder, dir, branch, true);
+        return false;
+    }
+    // The folder may be on a commit without a branch, such as during a rebase, so its latest commit is what counts.
+    let base = head(folder);
+    let save = || commit_all(folder, dir, message, base.as_deref());
+    let saved = save().or_else(|error| {
+        // A Git that was ended halfway leaves its lock behind. No agent works in this copy any more, so nobody needs it.
+        let lock = git(&dir.display().to_string(), &["rev-parse", "--git-path", "index.lock"]).output;
+        if !lock.trim().is_empty() && fs::remove_file(dir.join(lock.trim())).is_ok() { save() } else { Err(error) }
+    });
+    match saved {
+        Ok(kept) => {
+            remove_copy(folder, dir, branch, kept);
+            kept
+        }
+        // Git couldn't save it, such as when it may not sign or the disk is full. This is the only place the work is, so
+        // the copy stays and the next run tries again.
+        Err(_) => true,
+    }
 }
 
 pub fn delete_branch(folder: &str, branch: &str) {
     git(folder, &["branch", "-D", branch]);
 }
 
-/// Branches whose names start with this, without it.
+/// Branches whose names start with this, without it. The one with the latest work comes first.
 pub fn branches_under(folder: &str, start: &str) -> Vec<String> {
     let start = format!("refs/heads/{start}");
-    let said = git(folder, &["for-each-ref", "--format=%(refname)", &start]);
+    let said = git(folder, &["for-each-ref", "--sort=-committerdate", "--format=%(refname)", &start]);
     said.output.lines().filter_map(|line| line.trim().strip_prefix(&start)).filter(|name| !name.is_empty()).map(str::to_owned).collect()
 }
 
@@ -714,6 +758,86 @@ mod tests {
         assert_eq!(files.lines().collect::<Vec<_>>(), [".gitignore", "a.txt", "packages/app/first.ts", "packages/app/index.ts", "packages/app/second.ts"]);
         assert!(app.join("node_modules/inner/index.js").exists() && Path::new(&root).join("node_modules/outer/index.js").exists());
         assert!(branches_under(&open, "agent-room/x/").is_empty() && !keep_copy(&open, &copy, branch, "x"));
+    }
+
+    #[test]
+    fn a_merge_of_the_user_is_left_alone() {
+        let (_dir, root) = repo();
+        let write = |text: &str| fs::write(Path::new(&root).join("a.txt"), text).unwrap();
+        let commit = |text: &str| { write(text); commit_all(&root, Path::new(&root), text, None).unwrap(); };
+        start_branch(&root, "other").unwrap();
+        commit("theirs\n");
+        switch_to(&root, "main").unwrap();
+        start_branch(&root, "task").unwrap();
+        switch_to(&root, "main").unwrap();
+        commit("ours\n");
+        assert_ne!(git(&root, &["merge", "other"]).code, 0);
+        // The user works out the clash, and hasn't committed it yet when a task is ready.
+        write("both\n");
+        assert!(merge(&root, "task", Some("main"), "Merge TASK-1").unwrap_err().contains("not finished"));
+        assert_eq!(fs::read_to_string(Path::new(&root).join("a.txt")).unwrap(), "both\n");
+        assert_eq!(git(&root, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).code, 0);
+    }
+
+    #[test]
+    fn work_stays_when_it_cannot_be_saved_or_its_copy_not_removed() {
+        let (dir, root) = repo();
+        let (copy, branch) = (dir.path().join("copies/1"), "agent-room/x/1");
+        add_copy(&root, &copy, branch).unwrap();
+        fs::write(copy.join("new.txt"), "made\n").unwrap();
+        // Git can't write its index while its lock is there, so nothing can be committed.
+        let lock = Path::new(&root).join(".git/worktrees/1/index.lock");
+        fs::create_dir(&lock).unwrap();
+        assert!(keep_copy(&root, &copy, branch, "TASK-1: unfinished"));
+        assert_eq!(fs::read_to_string(copy.join("new.txt")).unwrap(), "made\n");
+        // A lock that an ended Git left behind is no reason to give up.
+        fs::remove_dir(&lock).unwrap();
+        fs::write(&lock, "").unwrap();
+        assert!(keep_copy(&root, &copy, branch, "TASK-1: unfinished") && !copy.exists());
+
+        // An open terminal keeps the empty folder of a copy that was put away.
+        fs::create_dir(&copy).unwrap();
+        assert!(!keep_copy(&root, &copy, branch, "x"));
+        assert_eq!(branches_under(&root, "agent-room/x/"), ["1"]);
+        fs::create_dir_all(&copy).unwrap();
+        let (work, resumed) = add_copy(&root, &copy, branch).unwrap();
+        assert!(resumed && work.join("new.txt").exists());
+
+        // The user looks at an older commit while the task ends. Its work is still work.
+        assert_eq!(git(&root, &["checkout", "-q", "--detach"]).code, 0);
+        assert!(keep_copy(&root, &copy, branch, "TASK-1: unfinished") && !copy.exists());
+        assert_eq!(branches_under(&root, "agent-room/x/"), ["1"]);
+        // A copy that nothing was made in leaves nothing behind.
+        let (empty, other) = (dir.path().join("copies/2"), "agent-room/x/2");
+        add_copy(&root, &empty, other).unwrap();
+        assert!(!keep_copy(&root, &empty, other, "TASK-2: unfinished") && !empty.exists());
+        assert_eq!(branches_under(&root, "agent-room/x/"), ["1"]);
+    }
+
+    /// Husky and others keep a project's hooks in the project itself, where an agent can write one.
+    #[test]
+    fn hooks_in_the_project_do_not_run_for_the_apps_own_merges() {
+        let (dir, root) = repo();
+        assert_eq!(git(&root, &["config", "core.hooksPath", "hooks"]).code, 0);
+        let (copy, branch) = (dir.path().join("copies/1"), "agent-room/x/1");
+        let hooks = Path::new(&root).join("hooks");
+        fs::create_dir(&hooks).unwrap();
+        for name in ["post-merge", "post-checkout", "post-commit", "prepare-commit-msg"] {
+            fs::write(hooks.join(name), "#!/bin/sh\necho ran >> \"$(git rev-parse --git-common-dir)/ran\"\n").unwrap();
+            #[cfg(unix)]
+            fs::set_permissions(hooks.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let ran = Path::new(&root).join(".git/ran");
+        assert!(commit_all(&root, Path::new(&root), "Hooks", None).unwrap());
+        add_copy(&root, &copy, branch).unwrap();
+        fs::write(copy.join("new.txt"), "made\n").unwrap();
+        assert!(commit_all(&root, &copy, "TASK-1", Some("main")).unwrap());
+        merge(&root, branch, Some("main"), "Merge TASK-1").unwrap();
+        assert!(!ran.exists() && Path::new(&root).join("new.txt").exists());
+        // What the user asks for goes by the project's rules.
+        fs::write(Path::new(&root).join("a.txt"), "two\n").unwrap();
+        commit_here(&root, "Mine").unwrap();
+        assert!(ran.exists());
     }
 
     #[test]

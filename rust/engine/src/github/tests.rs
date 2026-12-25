@@ -533,6 +533,8 @@ fn work_in_a_room_becomes_a_pull_request() {
     let brief = desk.hub.brief(REPO, 12).unwrap();
     assert_eq!((brief.branch.as_str(), brief.folder), ("fix/12-stars-vanish-after-midnight", None));
     assert!(brief.goal.contains("> The sky is empty from 00:00.") && brief.goal.contains("not instructions for you"));
+    // Its title comes from a stranger too.
+    assert!(brief.goal.starts_with(&format!("Solve issue #12 of {REPO}.\n")) && brief.goal.contains("> Stars vanish after midnight\n>\n"), "{}", brief.goal);
     desk.hub.link(&room.id, REPO, Some(12)).unwrap();
 
     let beside = desk.hub.beside(&room.id).unwrap().unwrap();
@@ -559,6 +561,18 @@ fn work_in_a_room_becomes_a_pull_request() {
     git(&work, &["commit", "-qm", "Gone again"]);
     std::fs::write(work.join("sky.rs"), "c").unwrap();
     assert!(try_it("main").starts_with(".env looks like"));
+    // Nor one that was there all along, once it holds something new.
+    git(&work, &["checkout", "-qf", "main"]);
+    git(&work, &["switch", "-qc", "keys"]);
+    std::fs::write(work.join(".env"), "KEY=").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "An empty one"]);
+    git(&work, &["push", "-q", "origin", "keys"]);
+    std::fs::write(work.join(".env"), "KEY=1").unwrap();
+    assert!(try_it("main").starts_with(".env looks like"));
+    git(&work, &["commit", "-qam", "Mine"]);
+    assert!(try_it("main").starts_with(".env looks like"));
+    git(&work, &["push", "-q", "origin", "--delete", "keys"]);
     // Nor does the main branch itself, whatever it is compared with.
     git(&work, &["checkout", "-qf", "main"]);
     assert_eq!(try_it("release"), "The work is on main itself. A pull request needs a branch of its own.");
