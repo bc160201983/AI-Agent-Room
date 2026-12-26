@@ -9,7 +9,7 @@ use crate::composer::Draft;
 use crate::menu::{Item, Menu, button, sheet, small, switch, tab, tick, title};
 use crate::rules::{Page, RuleFields};
 use crate::theme::*;
-use crate::window::{RoomWindow, backdrop, icon_button, pressable, tip};
+use crate::window::{OVER, RoomWindow, backdrop, icon_button, pressable, tip};
 use agent_room_core::autonomy::AUTONOMY_LEVELS;
 use agent_room_core::catalog::{effective_effort, effort_label, effort_levels, offered_models, short_label};
 use agent_room_core::make::{StreamPatch, WorkstreamSetup};
@@ -491,7 +491,7 @@ impl RoomWindow {
             .flex()
             .flex_col()
             .w(width)
-            .max_h(view.height * 0.92)
+            .max_h((view.height * 0.92).min(view.height - px(OVER)))
             .border_1()
             .border_color(c(EDGE_STRONG))
             .rounded(R_SHEET)

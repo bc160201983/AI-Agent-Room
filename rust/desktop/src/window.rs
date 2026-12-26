@@ -756,7 +756,7 @@ impl RoomWindow {
         // A click beside the card closes it. A file with changes asks first.
         Some(
             backdrop("dialog", &self.layers.dialog)
-                .when(top, |this| this.items_start().pt(relative(0.07)))
+                .when(top, |this| this.items_start().pt((window.viewport_size().width * 0.07).max(px(OVER))))
                 .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
                 .child(div().id("dialog-card").flex().justify_center().max_w_full().occlude().on_click(|_, _, cx| cx.stop_propagation()).child(card))
                 .into_any_element(),
@@ -923,6 +923,7 @@ impl Render for RoomWindow {
                     this.hide_bar(cx);
                     this.focus_prompt(window, cx);
                 })))
+                .children(crate::frame::grip())
                 .child(div().absolute().top_0().left_0().bottom_0().occlude().bg(c(RAIL)).shadow(float()).child(self.render_sidebar(&room, cx)))
                 .child(self.edge(Edge::Bar, cx))
             })
@@ -932,6 +933,7 @@ impl Render for RoomWindow {
             .children(self.render_dialog(window, cx))
             .children(self.picture.as_ref().map(|picture| self.render_picture(picture, window, cx)))
             .when(self.leaving, |this| this.child(self.leaving(cx)))
+            .children(crate::frame::grip().filter(|_| self.setup.is_some() || self.prefs.is_some() || self.dialog.is_some() || self.picture.is_some() || self.leaving))
             .when_some(self.toast.clone(), |this, (_, text)| this.child(self.toast(text, cx)))
             .children(self.window_buttons(window))
     }
@@ -947,9 +949,12 @@ pub fn notice_bar(glyph: Glyph, color: u32) -> Div {
     div().flex().items_center().gap(px(8.)).flex_none().min_h(px(36.)).py(px(4.)).pl(px(16.)).pr(px(8.)).border_b_1().border_color(c(LINE)).text_color(c(SOFT)).line_height(px(18.)).child(icon(glyph, 16.0, color))
 }
 
+/// The top of the window that a dialog leaves free, because the window's own buttons are there.
+pub const OVER: f32 = if crate::frame::OWN { TOP } else { 0.0 };
+
 /// Covers the window behind a dialog.
 pub fn backdrop(id: &'static str, keys: &FocusHandle) -> impl IntoElement + ParentElement + Styled + StatefulInteractiveElement + FluentBuilder + use<> {
-    div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(c(SHADE)).focus_trap(id, keys)
+    div().absolute().inset_0().occlude().flex().items_center().justify_center().pt(px(OVER)).bg(c(SHADE)).focus_trap(id, keys)
 }
 
 /// A card that asks something. Its buttons are added below the words.

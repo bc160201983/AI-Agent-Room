@@ -361,6 +361,7 @@ impl RoomWindow {
                     return self.tell(self.no_agents().into(), cx);
                 }
                 self.write("", None, window, cx);
+                self.typed(cx);
             }
             return self.open_side(question, window, cx);
         }
@@ -376,6 +377,7 @@ impl RoomWindow {
         }
         let files = std::mem::take(self.files());
         self.write("", None, window, cx);
+        self.typed(cx);
         self.writing.recalled = None;
         let words = if text.trim().is_empty() { REVIEW_FILES.to_owned() } else { text.trim().to_owned() };
         if self.live.busy(&room.id) {
@@ -400,6 +402,7 @@ impl RoomWindow {
             return self.tell(self.no_agents().into(), cx);
         }
         self.writing.side.update(cx, |state, cx| state.set_value("", window, cx));
+        self.typed(cx);
         self.ask_side(text, window, cx);
     }
 
@@ -450,6 +453,7 @@ impl RoomWindow {
                         Err(problem) => this.tell(problem, cx),
                     }
                 }
+                this.typed(cx);
                 cx.notify();
             })
             .ok();
@@ -1013,6 +1017,7 @@ impl RoomWindow {
                     )
                     .child(small_button(SharedString::from(format!("remove-{}", file.name)), glyph::X, 14.0, format!("Remove {}", file.name)).on_click(cx.listener(move |this, _, _, cx| {
                         this.files().retain(|f| f.name != name);
+                        this.typed(cx);
                         cx.notify();
                     })))
             })

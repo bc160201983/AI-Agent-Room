@@ -380,6 +380,7 @@ impl RoomWindow {
                         this.fill_reply(window, cx);
                     }
                     this.github.written.remove(&reply_place(&of, number, true));
+                    this.typed(cx);
                     this.open_worker(&room, window, cx);
                     this.send_to(&room, words, window, cx);
                 }

@@ -563,6 +563,8 @@ pub fn keep_copy(folder: &str, dir: &Path, branch: &str, message: &str) -> bool 
     });
     match saved {
         Ok(kept) => {
+            // Without a commit to compare with, the work may be on the branch.
+            let kept = kept || base.is_none();
             remove_copy(folder, dir, branch, kept);
             kept
         }

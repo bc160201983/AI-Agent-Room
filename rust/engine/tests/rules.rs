@@ -824,6 +824,21 @@ fn a_room_can_work_on_a_branch_of_its_own() {
 }
 
 #[test]
+fn a_new_branch_is_never_one_that_was_there_before() {
+    let shop = |name: &str, base: Option<&str>| WorkstreamBranch { mode: BranchMode::Local, name: Some(name.into()), base: base.map(str::to_owned), ..Default::default() };
+    let s = stage(|_, _, _| says(&format!("Done.{MET}"))).repo().patch(StreamPatch { branch: Some(shop("main", None)), ..Default::default() });
+    // The folder is on it, which doesn't make it the workstream's own.
+    s.go("Go");
+    assert!(s.room().messages.last().unwrap().content.contains("already exists"), "{}", s.room().messages.last().unwrap().content);
+    assert_eq!(s.stream().branch.unwrap(), shop("main", None));
+    // The app closed right after it made the branch, before it could note that.
+    git(&s.project(""), &["switch", "-c", "agents/shop"]);
+    s.engine.change_room(&s.id, |room| Ok(room.workstream.as_mut().unwrap().branch = Some(shop("agents/shop", Some("main"))))).unwrap();
+    s.go("Go on");
+    assert_eq!(s.stream().branch.unwrap().created, Some(true));
+}
+
+#[test]
 fn a_locked_project_is_only_read_until_it_is_unlocked() {
     let s = stage(|request, part, round| match (part, round) {
         ("orchestrator", 1) => asks(vec![add("Look into it"), run(1, json!({}))]),

@@ -14,7 +14,7 @@ use crate::lead::{AgentTask, Asked, Effort, Job, Place};
 use crate::reviews::shared;
 use crate::router::{Prompt, Route, Seen, enabled};
 use crate::run::{Again, Evidence, Live, Patience, Run, WorkLog, locked};
-use crate::terminal::{GitInfo, Ran, add_copy, branches_under, commit_all, delete_branch, git_info, keep_copy, merge, push, remove_copy, run_command, start_branch, switch_to};
+use crate::terminal::{GitInfo, Ran, add_copy, branches_under, commit_all, delete_branch, git_info, head, keep_copy, merge, push, remove_copy, run_command, start_branch, switch_to};
 use crate::tools::{READING, tool};
 use crate::trouble::{Outcome, Trouble, fail, pattern};
 use agent_room_agents::{Fields, Tool, Turn, is_file_tool};
@@ -1208,18 +1208,21 @@ impl Run {
         if shares && git.origin.is_none() {
             return fail("This repository has no origin to push to. Add your GitHub repository as origin, or choose a local branch.");
         }
-        // The app may have closed right after it made the branch, before it could note that.
-        if branch.created != Some(true) && git.branch.as_deref() == Some(name) {
+        // The app may have closed right after it made the branch, before it could note that. Where it began is noted first,
+        // so a branch that was there before isn't taken for the new one.
+        if branch.created != Some(true) && branch.base.as_deref().is_some_and(|base| base != name) && git.branch.as_deref() == Some(name) {
             self.change_stream(|s| if let Some(b) = &mut s.branch { b.created = Some(true) })?;
         } else if branch.created != Some(true) {
             let step = conductor.current()?.log.start(by, WorkKind::Command, &format!("git switch -c {name}"));
+            let base = git.branch.clone().or_else(|| head(root));
+            self.change_stream(|s| if let Some(b) = &mut s.branch { b.base = base })?;
             if let Err(error) = start_branch(root, name) {
+                self.change_stream(|s| if let Some(b) = &mut s.branch { b.base = None })?;
                 step.failed("Could not make the branch");
                 return Err(error);
             }
             step.done(&format!("Made the branch from {}", git.branch.as_deref().unwrap_or("the current commit")));
-            let base = git.branch.clone();
-            self.change_stream(|s| if let Some(b) = &mut s.branch { (b.created, b.base) = (Some(true), base) })?;
+            self.change_stream(|s| if let Some(b) = &mut s.branch { b.created = Some(true) })?;
         } else if git.branch.as_deref() != Some(name) {
             let step = conductor.current()?.log.start(by, WorkKind::Command, &format!("git switch {name}"));
             if let Err(error) = switch_to(root, name) {

@@ -213,7 +213,7 @@ impl Store {
         let Ok(bytes) = fs::read(&file) else { return Ok(()) };
         let empty = bytes.iter().all(|byte| *byte == 0 || byte.is_ascii_whitespace());
         let kept = self.base.join(format!("{name}.damaged"));
-        if !empty && !kept.exists() && std::str::from_utf8(&bytes).ok().and_then(|text| json::parse::<Map<String, Value>>(text).ok()).is_none() {
+        if !empty && !kept.exists() && std::str::from_utf8(&bytes).ok().and_then(|text| json::parse::<Value>(text).ok()).is_none_or(|value| !value.is_object() && !value.is_array()) {
             fs::copy(&file, &kept)?;
         }
         Ok(())
@@ -507,6 +507,19 @@ mod tests {
         let (_dir, broken) = self::store(&[]);
         fs::write(broken.base.join("settings.json"), "{ half").unwrap();
         assert_eq!(broken.settings(), default_settings());
+    }
+
+    #[test]
+    fn keeps_a_copy_of_a_damaged_file_only() {
+        let (dir, store) = store(&[("notifications.json", json!([{ "id": "a" }])), ("settings.json", json!({ "editor": "zed" }))]);
+        fs::write(store.base.join("costs.json"), "{ half").unwrap();
+        for name in ["notifications.json", "settings.json", "costs.json"] {
+            store.write_json(name, &json!({})).unwrap();
+        }
+        let mut kept: Vec<_> = fs::read_dir(&store.base).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|name| name.ends_with(".damaged")).collect();
+        kept.sort();
+        assert_eq!(kept, ["costs.json.damaged"]);
+        drop(dir);
     }
 
     #[test]

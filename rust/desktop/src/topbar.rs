@@ -91,7 +91,7 @@ impl RoomWindow {
             .child(slash())
             .child(named_page("room-name", room_tile(room.is_workstream()), room.name.clone().into(), room.name.clone()))
             .children(self.connection_mark(cx))
-            .child(crate::frame::handle(div().flex_1().h_full()))
+            .child(crate::frame::handle(div().flex_1().min_w(px(crate::frame::GRIP)).h_full()))
             .when(health.active > 0 && wide >= 860.0, |this| {
                 this.child(
                     value("context", format!("{percent}% context"))

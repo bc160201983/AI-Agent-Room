@@ -196,6 +196,7 @@ impl RoomWindow {
             state.set_value(if typed.is_empty() { draft } else { format!("{typed}\n\n{draft}") }, window, cx);
             state.focus(window, cx);
         });
+        self.typed(cx);
         self.on_page(Act::DropReply { number }, "", window, cx, |_, _, _, _| {});
     }
 
@@ -216,6 +217,7 @@ impl RoomWindow {
             if let Some(project) = this.github.open.as_ref().filter(|project| project.repo == repo && project.number() == Some(number)) {
                 project.fields.reply.update(cx, |state, cx| if state.value().trim() == sent { state.set_value("", window, cx) });
             }
+            this.typed(cx);
             this.read_shown(window, cx);
         });
     }
@@ -368,6 +370,7 @@ impl RoomWindow {
     pub(super) fn show_made(&mut self, repo: &str, what: Making, made: Value, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(place) = form_place(repo, what) {
             self.github.written.remove(&place);
+            self.typed(cx);
         }
         // The user may be somewhere else by now.
         let Some(project) = self.github.open.as_mut().filter(|project| project.repo == repo && project.making == Some(what)) else { return };

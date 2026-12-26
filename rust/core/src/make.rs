@@ -191,7 +191,9 @@ impl Store {
                     if let Some(problem) = setup_problem(None, None, Some(&branch), None) {
                         return message(problem);
                     }
-                    stream.branch = (branch.mode != BranchMode::Current).then_some(branch);
+                    // The branch it works on already can go to GitHub, or stay here from now on.
+                    let made = stream.branch.take().filter(|b| b.name == branch.name).unwrap_or_default();
+                    stream.branch = (branch.mode != BranchMode::Current).then(|| WorkstreamBranch { created: made.created, base: made.base, pushed: made.pushed, ..branch });
                 }
             }
             if let Some(autonomy) = patch.autonomy.filter(Autonomy::known) {
@@ -332,6 +334,28 @@ mod tests {
         assert_eq!((room.memory.goal.as_str(), &stream.agent.provider_id, stream.check.as_deref(), &stream.autonomy, stream.parallel), ("New goal", &ProviderId::ChatGpt, None, &Autonomy::Low, Some(2.0.into())));
         assert!(store.patch_stream(&room.id, StreamPatch { agents: Some(vec![]), ..Default::default() }).is_err());
         assert!(store.fork(&room.id, "x").is_err());
+    }
+
+    #[test]
+    fn the_branch_it_works_on_can_go_to_github_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Access::ReadWrite);
+        let branch = |mode: BranchMode, name: &str| Some(WorkstreamBranch { mode, name: Some(name.into()), ..Default::default() });
+        let room = store.create_workstream(&WorkstreamSetup { branch: branch(BranchMode::Local, "agents/shop"), ..setup() }).unwrap();
+        store
+            .change(&room.id, |room| {
+                let made = room.workstream.as_mut().unwrap().branch.as_mut().unwrap();
+                (made.created, made.base) = (Some(true), Some("main".into()));
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        let change = |branch| {
+            let room = store.patch_stream(&room.id, StreamPatch { branch, ..Default::default() }).unwrap();
+            room.workstream.as_ref().unwrap().branch.clone().map(|b| (b.mode, b.created, b.base))
+        };
+        assert_eq!(change(branch(BranchMode::GitHub, "agents/shop")), Some((BranchMode::GitHub, Some(true), Some("main".into()))));
+        // Another name is another branch, which isn't made yet.
+        assert_eq!(change(branch(BranchMode::GitHub, "agents/cart")), Some((BranchMode::GitHub, None, None)));
     }
 
     #[test]

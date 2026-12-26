@@ -267,11 +267,16 @@ fn a_message_whose_answer_got_lost_is_not_taken_twice() {
     send("Add a test").unwrap();
     // The PC took it, and the line went before it could say so.
     let name = locked(&office.phones.taken)[0].0.split(' ').nth(1).unwrap().to_owned();
-    locked(&desk.pcs.unanswered).insert(format!("{} a", pc.id), ("Add a test".into(), name));
+    let lost = |at: Instant| locked(&desk.pcs.unanswered).insert(format!("{} a", pc.id), ("Add a test".into(), name.clone(), at));
+    lost(Instant::now());
     send("Add a test").unwrap();
     // The same words later on are a new message.
     send("Add a test").unwrap();
     assert_eq!(*locked(&office.app.calls), ["send a: Add a test", "send a: Add a test"]);
+    // Also when the answer to the first one never came.
+    lost(Instant::now().checked_sub(SAME_MESSAGE).unwrap());
+    send("Add a test").unwrap();
+    assert_eq!(locked(&office.app.calls).len(), 3);
 }
 
 #[test]

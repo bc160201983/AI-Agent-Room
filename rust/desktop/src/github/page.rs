@@ -311,7 +311,7 @@ impl RoomWindow {
             )
             .child(crate::topbar::slash())
             .child(crate::topbar::named_page("project-name", tile(glyph::GITHUB, GREY, 20.0), title_of(&project.repo).into(), project.repo.clone()))
-            .child(crate::frame::handle(div().flex_1().h_full()))
+            .child(crate::frame::handle(div().flex_1().min_w(px(crate::frame::GRIP)).h_full()))
             .children(overview.filter(|_| self.fits.top() >= 640.0).map(|overview| aside(format!("{} stars, {} forks", grouped(overview.stars as f64), grouped(overview.forks as f64))).flex_none()))
             .child(
                 div()

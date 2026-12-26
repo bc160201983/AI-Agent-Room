@@ -290,6 +290,7 @@ impl RoomWindow {
         self.with_pcs(window, cx, move |pcs| pcs.send(&pc, &room, &text, now).map(|()| text), move |this, sent, window, cx| {
             if let Ok(text) = &sent && this.writing.away_drafts.get(&of).is_some_and(|draft| draft.trim() == text) {
                 this.writing.away_drafts.remove(&of);
+                this.typed(cx);
             }
             let Some(remote) = this.remote.as_mut().filter(|remote| remote.key() == of) else {
                 if let Err(problem) = sent {
@@ -302,6 +303,7 @@ impl RoomWindow {
                 Ok(text) => {
                     // Something else may be written there by now.
                     this.writing.remote.update(cx, |state, cx| if state.value().trim() == text { state.set_value("", window, cx) });
+                    this.typed(cx);
                     this.ask_remote(window, cx);
                 }
                 Err(problem) => remote.problem = Some(problem.to_string()),
@@ -359,7 +361,7 @@ impl RoomWindow {
             .child(crate::topbar::slash())
             .child(crate::topbar::named_page("room-name", crate::sidebar::room_tile(stream), title.clone().into(), title))
             .when(!tasks.is_empty(), |this| this.child(div().flex_none().px(px(6.)).child(format!("{done} of {} done", plural(tasks.len(), "task", "tasks")))))
-            .child(crate::frame::handle(div().flex_1().h_full()))
+            .child(crate::frame::handle(div().flex_1().min_w(px(crate::frame::GRIP)).h_full()))
             .child(
                 div()
                     .id("remote-state")

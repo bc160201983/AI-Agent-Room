@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const FILE: &str = "pcs.json";
@@ -31,6 +31,8 @@ const LIMIT: Duration = Duration::from_secs(15);
 const SETTLE: Duration = Duration::from_millis(300);
 /// A list that didn't arrive is asked for again after this, also when nothing happens there.
 const ASK_AGAIN: Duration = Duration::from_secs(5);
+/// How long the same words after a lost answer count as the same message, and not as a new one.
+const SAME_MESSAGE: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PcState {
@@ -99,7 +101,7 @@ pub struct Pcs {
     device: String,
     state: Mutex<State>,
     /// The last message to each room there that got no good answer, and its name. Sent again, it is still the same message.
-    unanswered: Mutex<HashMap<String, (String, String)>>,
+    unanswered: Mutex<HashMap<String, (String, String, Instant)>>,
     me: Weak<Pcs>,
 }
 
@@ -281,9 +283,10 @@ impl Pcs {
     /// While agents work there, a message goes to them at their next step, as Send now does here.
     pub fn send(&self, pc: &str, room: &str, text: &str, now: bool) -> Outcome<()> {
         let place = format!("{pc} {room}");
-        let before = locked(&self.unanswered).get(&place).filter(|(words, _)| words == text).map(|(_, name)| name.clone());
+        // Much later, the same words are a new message.
+        let before = locked(&self.unanswered).get(&place).filter(|(words, _, at)| words == text && at.elapsed() < SAME_MESSAGE).map(|(_, name, _)| name.clone());
         let name = before.unwrap_or_else(|| Uuid::new_v4().to_string());
-        locked(&self.unanswered).insert(place.clone(), (text.to_owned(), name.clone()));
+        locked(&self.unanswered).insert(place.clone(), (text.to_owned(), name.clone(), Instant::now()));
         self.ask(pc, &format!("/api/rooms/{}/messages", in_address(room)), Some(&json!({ "text": text, "now": now, "request": name })))?;
         locked(&self.unanswered).remove(&place);
         Ok(())

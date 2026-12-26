@@ -231,6 +231,8 @@ export class GitService {
       // copy stays and the next run tries again.
       return true;
     }
+    // Without a commit to compare with, the work may be on the branch.
+    kept ||= !head.stdout.trim();
     await this.removeCopy(folder, dir, branch, kept);
     return kept;
   }

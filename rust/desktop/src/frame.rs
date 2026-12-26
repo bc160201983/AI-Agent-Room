@@ -13,9 +13,17 @@ pub const OWN: bool = cfg!(windows);
 /// How wide the three buttons of the window are together.
 pub const BUTTONS: f32 = if OWN { 126.0 } else { 0.0 };
 
+/// The least room between the name in the top line and its buttons, so that there is always something to move the window by.
+pub const GRIP: f32 = if OWN { 48.0 } else { 0.0 };
+
 /// The part of the top line where nothing else is. The window can be moved with it.
 pub fn handle(this: Div) -> Div {
     this.when(OWN, |this| this.window_control_area(WindowControlArea::Drag))
+}
+
+/// Moves the window while something else covers it. A click there doesn't reach what is below.
+pub fn grip() -> Option<Div> {
+    OWN.then(|| handle(div().absolute().top_0().left_0().right_0().h(px(TOP)).occlude()))
 }
 
 impl RoomWindow {
