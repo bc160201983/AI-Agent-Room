@@ -206,7 +206,7 @@ impl RoomWindow {
             act("new-workstream", glyph::WORKFLOW, "New workstream".into(), |this, window, cx| this.new_stream(window, cx)).keys(crate::keys("Shift N")),
             act("add-project", glyph::GITHUB, "Add a GitHub project…".into(), |this, window, cx| this.follow_project(window, cx)),
             act("find", glyph::SEARCH, "Find in chat".into(), |this, window, cx| this.open_find(window, cx)).keys(crate::keys("F")).blocked(room.messages.is_empty(), "Nothing to find yet"),
-            act("side", glyph::MESSAGE_CIRCLE_QUESTION, "Open the side chat".into(), |this, window, cx| this.open_side(String::new(), window, cx)).detail("Ask without interrupting. Or type /btw in the message box."),
+            act("side", crate::inspector::side_name(room.workstream.is_some()).1, if room.workstream.is_some() { "Talk to the orchestrator" } else { "Open the side chat" }.into(), |this, window, cx| this.open_side(String::new(), window, cx)).detail(if room.workstream.is_some() { "Without stopping the work. Or type /btw in the message box." } else { "Ask without interrupting. Or type /btw in the message box." }),
         ]);
         if room.board().is_some() {
             all.push(act("tasks", glyph::LIST_TODO, "Open tasks".into(), |this, _, cx| this.set_panel(Some(Panel::Tasks), cx)));

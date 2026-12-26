@@ -2,6 +2,16 @@
 
 Each section below is also the notes for that version's GitHub release.
 
+## 2.2.0
+
+### New
+
+- **The side chat is the orchestrator itself.** Where a room has an orchestrator, the panel is now called **Orchestrator**. Before, a second conversation with the same model answered there, which knew only the goal, the tasks and the latest messages. Now the one that runs the work answers: it knows its plan, what it read and said, and what each agent is doing right now. It also remembers in its work what you said there. What you ask it to change goes into the work at its next step, as before.
+
+### Fixes
+
+- The side panel and the pages in Settings no longer scroll a little further than what is in them.
+
 ## 2.1.0 — 2026-12-26
 
 The desktop app has a new look, light and dark, and takes better care of your work: a power cut, a lost connection or a busy Git folder no longer costs you anything.

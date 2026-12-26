@@ -37,14 +37,20 @@ fn item() -> Div {
     div().py(px(6.)).border_b_1().border_color(c(LINE)).line_height(px(19.))
 }
 
+/// What the panel for questions is called. Where a room has an orchestrator, you talk to it there.
+pub fn side_name(stream: bool) -> (&'static str, crate::icons::Glyph) {
+    if stream { ("Orchestrator", glyph::WORKFLOW) } else { ("Side chat", glyph::MESSAGE_CIRCLE_QUESTION) }
+}
+
 impl RoomWindow {
     pub fn render_panel(&mut self, panel: Panel, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.follow_fields(room, window, cx);
         let pending = room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending).count();
         let stream = room.board().is_some();
+        let (side, side_glyph) = side_name(room.workstream.is_some());
         let tabs = [
             (Panel::Tasks, "Tasks", glyph::LIST_TODO),
-            (Panel::Side, "Side chat", glyph::MESSAGE_CIRCLE_QUESTION),
+            (Panel::Side, side, side_glyph),
             (Panel::Memory, "Memory", glyph::BRAIN),
             (Panel::Changes, "Changes", glyph::FILE_DIFF),
             (Panel::Terminal, "Terminal", glyph::SQUARE_TERMINAL),
@@ -94,7 +100,10 @@ impl RoomWindow {
             .child(div().flex_1().min_h_0().map(|this| match panel {
                 // The terminal's output scrolls by itself.
                 Panel::Terminal => this.child(body.p(px(12.))),
-                Panel::Side => this.child(body.p(px(12.)).id("side-list").size_full().overflow_y_scroll().track_scroll(&self.side_list).vertical_scrollbar(&self.side_list)),
+                Panel::Side => {
+                    // The bar stands beside the list. Inside, its height would count as something to scroll to.
+                    this.relative().child(body.p(px(12.)).id("side-list").size_full().overflow_y_scroll().track_scroll(&self.side_list)).vertical_scrollbar(&self.side_list)
+                }
                 // Every room and panel has its own place to scroll to.
                 _ => this.child(div().size_full().overflow_y_scrollbar().id(SharedString::from(format!("body-{panel:?}-{}", room.id))).child(body.p(px(12.)))),
             }))
@@ -108,7 +117,7 @@ impl RoomWindow {
         let stream = room.workstream.is_some();
         if side.is_empty() && !asking {
             let (title, about, ideas) = if stream {
-                ("Ask the orchestrator", "Ask about this work, or tell the orchestrator what to change. Questions are answered here. Instructions go to the orchestrator, which acts on them at its next step.", ["What has changed so far?", "What is left to do?", "Is anything stuck or risky?"])
+                ("Talk to the orchestrator", "This is the orchestrator itself. It knows all of the work, and it remembers what you say here. The work goes on while you talk. Tell it what to change, and it acts on that at its next step.", ["What are you doing now?", "What is left to do?", "Is anything stuck or risky?"])
             } else {
                 ("Ask on the side", "Ask about this conversation without adding to it. Nothing here changes files. You can also type /btw in the message box.", ["Summarize this conversation", "What is left to do?", "Is anything risky in these changes?"])
             };
@@ -130,8 +139,8 @@ impl RoomWindow {
                     return answer(SharedString::from(format!("side-{}", message.id)), text, 13.0, cx).into_any_element();
                 }
                 let passed = match &message.passed {
-                    Some(SidePassed::Read) => Some("Passed to the orchestrator"),
-                    Some(SidePassed::Started) => Some("Sent to the orchestrator. It started the work"),
+                    Some(SidePassed::Read) => Some("Taken into the work"),
+                    Some(SidePassed::Started) => Some("This started the work"),
                     _ => None,
                 };
                 div()
@@ -152,7 +161,7 @@ impl RoomWindow {
                     .into_any_element()
             })
             .collect();
-        div().flex().flex_col().gap(px(16.)).children(messages.into_iter().map(|message| div().flex_none().w_full().child(message))).when(asking, |this| this.child(div().flex().flex_none().items_center().gap(px(8.)).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child("Looking…")))
+        div().flex().flex_col().gap(px(16.)).children(messages.into_iter().map(|message| div().flex_none().w_full().child(message))).when(asking, |this| this.child(div().flex().flex_none().items_center().gap(px(8.)).text_color(c(LIVE)).child(spinner(13.0, self.beat)).child(if stream { "Thinking…" } else { "Looking…" })))
     }
 
     /// Where a side question is written, and who answers it.
@@ -163,7 +172,7 @@ impl RoomWindow {
         let agent = room.workstream.as_ref().map(|s| (s.orchestrator.provider_id.clone(), model_name(&s.orchestrator))).or(lead);
         let ready = agent.is_some() && !self.writing.side.read(cx).value().trim().is_empty();
         let send = |id: &'static str, label: &'static str| pressable(id, label).size(px(28.)).flex_none().flex().items_center().justify_center().rounded_full().tooltip(tip(label));
-        div().flex_none().mx(px(12.)).mb(px(12.)).pt(px(8.)).pr(px(8.)).pb(px(8.)).pl(px(12.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_CARD).bg(c(RAISED)).child(div().mx(px(-8.)).child(Textarea::new(&self.writing.side).appearance(false).bordered(false).p_0().aria_label("Side chat question").text_size(BASE).line_height(px(20.)))).child(
+        div().flex_none().mx(px(12.)).mb(px(12.)).pt(px(8.)).pr(px(8.)).pb(px(8.)).pl(px(12.)).border_1().border_color(c(EDGE_STRONG)).rounded(R_CARD).bg(c(RAISED)).child(div().mx(px(-8.)).child(Textarea::new(&self.writing.side).appearance(false).bordered(false).p_0().aria_label(if room.workstream.is_some() { "Message to the orchestrator" } else { "Side chat question" }).text_size(BASE).line_height(px(20.)))).child(
             div()
                 .flex()
                 .items_center()

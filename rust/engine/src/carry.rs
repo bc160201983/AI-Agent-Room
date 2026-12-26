@@ -16,6 +16,8 @@ use uuid::Uuid;
 const RECENT_MS: f64 = 3_600_000.0;
 const MOST_FILES: usize = 40;
 const MOST_STEPS: usize = 8;
+/// How the side chat's answers are named among the messages that a conversation knows.
+pub(crate) const ASIDE: &str = "side/";
 
 /// A piece of work that agents can go on with. Each agent has a conversation of its own about it.
 pub(crate) struct Thread {
@@ -68,7 +70,8 @@ impl Drop for Once<'_> {
 /// The room's messages that a conversation doesn't know. None when it knows some that are gone.
 fn missed<'r>(room: &'r Room, known: &Known) -> Option<Vec<&'r RoomMessage>> {
     let there: HashSet<&str> = room.messages.iter().map(|m| m.id.as_str()).collect();
-    let all = known.seen.iter().all(|id| there.contains(id.as_str()));
+    // The side chat keeps only its latest messages, so older ones that it knows may be gone.
+    let all = known.seen.iter().all(|id| id.starts_with(ASIDE) || there.contains(id.as_str()));
     all.then(|| active_messages(room).0.into_iter().filter(|m| !known.seen.contains(&m.id)).collect())
 }
 
@@ -168,7 +171,7 @@ mod tests {
         let message = |id: &str| RoomMessage { id: id.into(), ..Default::default() };
         let mut room = Room { messages: ["a", "b", "c", "d"].map(message).into(), compacted_before_message_id: Some("c".into()), ..Default::default() };
         let mut known = Known::default();
-        known.seen = vec!["a".into(), "c".into()];
+        known.seen = vec!["a".into(), "c".into(), format!("{ASIDE}gone")];
         // Older messages that it missed are in the room's memory, which its instructions have.
         assert_eq!(missed(&room, &known).unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["d"]);
         room.messages.remove(0);

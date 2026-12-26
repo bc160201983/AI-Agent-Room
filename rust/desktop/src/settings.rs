@@ -435,7 +435,10 @@ impl RoomWindow {
                     .child(
                         div().flex().flex_none().items_center().justify_between().pt(px(12.)).pr(px(16.)).pb(px(8.)).pl(px(24.)).child(div().text_size(TITLE).font_weight(FontWeight::MEDIUM).child(title)).child(icon_button("close-settings", glyph::X, "Close settings").on_click(cx.listener(|this, _, window, cx| this.leave_settings(window, cx)))),
                     )
-                    .child(div().id(SharedString::from(format!("settings-{title}"))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).px(px(24.)).pt(px(4.)).pb(px(32.)).children(body).vertical_scrollbar(&scroll))
+                    .child(
+                        // The bar stands beside the page. Inside, its height would count as something to scroll to.
+                        div().relative().flex_1().min_h_0().child(div().id(SharedString::from(format!("settings-{title}"))).size_full().overflow_y_scroll().track_scroll(&scroll).px(px(24.)).pt(px(4.)).pb(px(32.)).children(body)).vertical_scrollbar(&scroll),
+                    )
                     .children(failure.map(|text| words(PROBLEM, text).flex_none().px(px(24.)).py(px(8.))))
                     .when(leaving, |this| this.child(leave_row("Your changes are not saved.", |this, _, cx| this.pref(cx, |_| {}), Self::close_settings, cx)))
                     .child(

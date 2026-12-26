@@ -355,7 +355,7 @@ impl RoomWindow {
             if !question.is_empty() {
                 // The question stays in the box until it can be asked.
                 if self.live.answering.contains(&self.room().id) {
-                    return self.tell("The side chat is still answering. Ask this when it is done.".into(), cx);
+                    return self.tell(if self.room().workstream.is_some() { "The orchestrator is still answering. Ask this when it is done." } else { "The side chat is still answering. Ask this when it is done." }.into(), cx);
                 }
                 if self.connected().is_empty() {
                     return self.tell(self.no_agents().into(), cx);
@@ -681,8 +681,8 @@ impl RoomWindow {
         if stream {
             add("tasks", "Open the task list", glyph::LIST_TODO, "", Command::Show(Panel::Tasks));
         }
-        add("btw", "Ask on the side: /btw then your question", glyph::MESSAGE_CIRCLE_QUESTION, "", Command::Btw);
-        add("side", if stream { "Ask or tell the orchestrator, without stopping the work" } else { "Open the side chat" }, glyph::MESSAGE_CIRCLE_QUESTION, "", Command::Side);
+        add("btw", if stream { "Talk to the orchestrator: /btw then your message" } else { "Ask on the side: /btw then your question" }, crate::inspector::side_name(stream).1, "", Command::Btw);
+        add("side", if stream { "Talk to the orchestrator, without stopping the work" } else { "Open the side chat" }, crate::inspector::side_name(stream).1, "", Command::Side);
         add("changes", "Review proposed changes", glyph::FILE_DIFF, "", Command::Show(Panel::Changes));
         add("terminal", "Run a build or test command", glyph::SQUARE_TERMINAL, "", Command::Show(Panel::Terminal));
         add("memory", "Open room memory", glyph::BRAIN, "", Command::Show(Panel::Memory));

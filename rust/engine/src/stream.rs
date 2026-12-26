@@ -2,7 +2,7 @@
 //! goal is met. Mirrors `electron/orchestrator/workstream.ts`.
 
 use crate::attachments::images_for;
-use crate::carry::Thread;
+use crate::carry::{ASIDE, Thread};
 use crate::costs::round6;
 use crate::engine::{Engine, command_label};
 use crate::events::Event;
@@ -14,6 +14,7 @@ use crate::lead::{AgentTask, Asked, Effort, Job, Place};
 use crate::reviews::shared;
 use crate::router::{Prompt, Route, Seen, enabled};
 use crate::run::{Again, Evidence, Live, Patience, Run, WorkLog, locked};
+use crate::side::{Exchange, exchanges, said_aside};
 use crate::terminal::{GitInfo, Ran, add_copy, branches_under, commit_all, delete_branch, git_info, head, keep_copy, merge, push, remove_copy, run_command, start_branch, switch_to};
 use crate::tools::{READING, tool};
 use crate::trouble::{Outcome, Trouble, fail, pattern};
@@ -103,6 +104,71 @@ pub(crate) struct Plan {
     pub review: bool,
 }
 
+/// What an orchestrator knows. In the side chat it answers from this, so it is the same one there.
+pub(crate) struct Mind {
+    pub system: String,
+    /// The steps of its run so far.
+    pub talk: Talk,
+    /// The room as it was when the run began, and the files that came with the message.
+    pub start: Arc<Room>,
+    pub attached: String,
+    /// The answers in the side chat that it remembers.
+    pub aside: HashSet<String>,
+}
+
+impl Mind {
+    /// What it would know if a run started now. Nothing is prepared for one.
+    pub fn at_rest(room: &Arc<Room>, stream: &Workstream, settings: &AppSettings) -> Self {
+        let agents = team_of(settings, stream).unwrap_or_else(|_| stream_agents(stream).into_iter().cloned().collect());
+        let mut git = writable(room).map(git_info).unwrap_or_default();
+        // The branch it would work on, which may not be there yet.
+        if let Some(name) = stream.branch.as_ref().filter(|b| b.mode != BranchMode::Current).and_then(|b| b.name.clone()) {
+            git.branch = Some(name);
+        }
+        Mind { system: instructions(room, stream, &plan_of(room, stream, agents, &git)), talk: Talk::default(), start: room.clone(), attached: String::new(), aside: remembered(stream) }
+    }
+
+    /// Everything it said, read and heard. `budget` is for the messages from before its run.
+    pub fn conversation(&self, budget: f64) -> Outcome<Talk> {
+        const FILES: usize = 12_000;
+        let start = &self.start;
+        let mut talk = self.talk.after(orchestrator_history(start, &active_messages(start).0, &exchanges(&stream_of(start)?.side), budget, js_start(&self.attached, FILES)));
+        talk.settle("Not finished yet, so there is no result so far.");
+        Ok(talk)
+    }
+}
+
+/// The answers of a side chat, as they are remembered.
+fn remembered(stream: &Workstream) -> HashSet<String> {
+    exchanges(&stream.side).into_iter().map(|(_, answer)| answer.id.clone()).collect()
+}
+
+/// The folder of a room whose project may be changed.
+fn writable(room: &Room) -> Option<&str> {
+    room.workspace_path.as_deref().filter(|_| !room.read_only_workspace)
+}
+
+/// How a run would work with these agents and this state of the project.
+fn plan_of(room: &Room, stream: &Workstream, agents: Vec<AgentChoice>, git: &GitInfo) -> Plan {
+    let root = writable(room);
+    let target = git.branch.clone().filter(|_| git.repo && git.commits);
+    let copies = separate_copies(stream, target.is_some());
+    Plan {
+        folder: room.workspace_path.clone(),
+        agents,
+        parallel: if copies { stream_parallel(stream, true) as usize } else { 1 },
+        target: target.filter(|_| copies),
+        check: check_of(room, stream),
+        push: copies && root.is_some() && stream.branch.as_ref().is_some_and(|b| b.mode == BranchMode::GitHub),
+        // Nothing runs in a project that is read only, not even the user's benchmark.
+        rules: stream.rules.clone().map(|r| StreamRules { benchmark: r.benchmark.filter(|_| root.is_some()), ..r }),
+        mode: stream.task_mode.clone(),
+        started: now_ms(),
+        baseline: None,
+        review: false,
+    }
+}
+
 pub(crate) fn available(settings: &AppSettings, choice: &AgentChoice, part: &str) -> Outcome<AppSettings> {
     if !enabled(settings, &choice.provider_id) {
         return fail(format!("The {part} uses {}, which is not connected. Connect it in Settings, or choose another model beside the message box.", short_label(&choice.provider_id)));
@@ -190,7 +256,7 @@ fn tools_used(steps: &[WorkStep]) -> String {
 /// The room's messages as the orchestrator reads them: which tools it used, and which task each report is for, so after
 /// a stop it can see where the work was.
 /// `messages` are the ones of the room to tell.
-fn orchestrator_history(room: &Room, messages: &[&RoomMessage], budget: f64, attached: &str) -> Vec<Turn> {
+fn orchestrator_history(room: &Room, messages: &[&RoomMessage], aside: &[Exchange], budget: f64, attached: &str) -> Vec<Turn> {
     let tasks: HashMap<&str, &WorkstreamTask> = room.tasks().iter().map(|t| (t.id.as_str(), t)).collect();
     let mut latest: HashMap<&str, &str> = HashMap::new();
     for message in &room.messages {
@@ -198,7 +264,7 @@ fn orchestrator_history(room: &Room, messages: &[&RoomMessage], budget: f64, att
             latest.insert(id, &message.id);
         }
     }
-    let shown: Vec<Cow<RoomMessage>> = messages.iter().map(|&message| {
+    let mut shown: Vec<Cow<RoomMessage>> = messages.iter().map(|&message| {
         let Some(by) = &message.workstream else { return Cow::Borrowed(message) };
         if by.by == StreamPart::Orchestrator {
             if !message.content.trim().is_empty() || message.steps().is_empty() {
@@ -222,6 +288,17 @@ fn orchestrator_history(room: &Room, messages: &[&RoomMessage], budget: f64, att
         let words = message.content.trim();
         Cow::Owned(RoomMessage { content: format!("Report on {name}{how}:\n{}", if words.is_empty() { "(no report yet)" } else { words }), ..message.clone() })
     }).collect();
+    // What was said in the side chat comes where it was said. The message a run starts with stays the last one.
+    let last = |shown: &[Cow<RoomMessage>]| shown.len() - usize::from(shown.last().is_some_and(|m| m.role == MessageRole::User));
+    for (asked, answer) in aside {
+        let end = last(&shown);
+        let place = shown[..end].iter().position(|m| *m.timestamp > *answer.timestamp).unwrap_or(end);
+        let words = |role: MessageRole, said: &SideMessage| Cow::Owned(RoomMessage {
+            provider_id: room.workstream.as_ref().filter(|_| role == MessageRole::Assistant).map(|s| s.orchestrator.provider_id.clone()),
+            content: format!("[In the side chat]: {}", said.content), timestamp: answer.timestamp, role, ..Default::default()
+        });
+        shown.splice(place..place, [words(MessageRole::User, asked), words(MessageRole::Assistant, answer)]);
+    }
     clean_history(&shown.iter().map(AsRef::as_ref).collect::<Vec<_>>(), budget, attached)
 }
 
@@ -495,6 +572,8 @@ struct Conductor<'a> {
     known: String,
     /// The user's words in this run. Only agents named there can join the team through use_agent.
     said: String,
+    /// The answers in the side chat that it knows of.
+    aside: HashSet<String>,
 }
 
 /// What of a workstream can change while it runs.
@@ -615,6 +694,29 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// What the user and the orchestrator said in the side chat meanwhile belongs to this conversation too.
+    fn remember_side(&mut self) -> Outcome<()> {
+        let room = self.run.room()?;
+        let fresh: Vec<Exchange> = exchanges(&stream_of(&room)?.side).into_iter().filter(|(_, answer)| !self.aside.contains(&answer.id)).collect();
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        self.talk.say(&format!("While the work ran, you also talked with the user in the side chat. Keep to what you said there. It needs no other answer.\n\n{}", said_aside(&fresh)));
+        for (asked, answer) in fresh {
+            self.said += &format!("\n{}", asked.content);
+            self.aside.insert(answer.id.clone());
+        }
+        Ok(())
+    }
+
+    /// Lets the side chat know everything the orchestrator knows now.
+    fn share(&self) {
+        if self.run.check().is_ok() {
+            let mind = Mind { system: self.system.clone(), talk: self.talk.clone(), start: self.start.clone(), attached: self.attached.into(), aside: self.aside.clone() };
+            self.run.engine.keep_mind(&self.run.room_id, mind);
+        }
+    }
+
     fn work(&mut self, tidier: &Tidier) -> Outcome<()> {
         let run = self.run;
         let mut patience = Patience::default();
@@ -666,6 +768,8 @@ impl Conductor<'_> {
             }
             let open = self.current()?;
             self.read_notes(&mut sent)?;
+            self.remember_side()?;
+            self.share();
             let room = run.room()?;
             let tasks = room.tasks();
             run.status(format!("Orchestrator · {}", if tasks.is_empty() { "planning".into() } else { format!("{} of {} tasks done", tasks.iter().filter(|t| t.status == TaskStatus::Done).count(), tasks.len()) }));
@@ -679,13 +783,15 @@ impl Conductor<'_> {
             if self.thread.run.is_empty() {
                 self.thread.run.clone_from(&message_id);
             }
-            let knows = self.told(&room);
+            let knows: Vec<String> = self.told(&room).into_iter().chain(self.aside.iter().map(|id| format!("{ASIDE}{id}"))).collect();
             let team = std::iter::once(agent.clone()).chain(self.plan.agents.iter().map(|a| a.provider_id.clone())).collect();
             let route = Route { message_id: Some(message_id), phase: Some(Phase::Answer), only: Some(team), purpose: Purpose::Orchestrator, ..Default::default() };
             let answer = run.call(&agent, &self.lead, &route, &Seen { log: Some(&open.log), ..Default::default() }, &|config| Prompt {
                 sealed: None,
                 carry: run.carry(&self.thread, config, knows.clone(), |known| run.since_then(&self.start, &config.id, known, |missed| {
-                    orchestrator_history(&self.start, missed, *self.settings.context_budget_tokens, self.attached)
+                    let side = self.start.workstream.as_ref().map_or(&[][..], |s| &s.side);
+                    let aside: Vec<Exchange> = exchanges(side).into_iter().filter(|(_, answer)| !known.seen.contains(&format!("{ASIDE}{}", answer.id))).collect();
+                    orchestrator_history(&self.start, missed, &aside, *self.settings.context_budget_tokens, self.attached)
                 })),
                 system: self.system.clone(),
                 closing: ending.clone(),
@@ -773,6 +879,7 @@ impl Conductor<'_> {
                 return self.publish();
             }
             self.talk.turns.push(Turn::reply(&answer.reply));
+            self.share();
             self.publish()?;
 
             let mut pictures = vec![None; calls.len()];
@@ -1109,7 +1216,7 @@ impl Run {
         let room = self.room()?;
         let stream = stream_of(&room)?;
         let orchestrator = stream.orchestrator.clone();
-        let talk = Talk::new(orchestrator_history(&room, &active_messages(&room).0, *settings.context_budget_tokens, attached));
+        let talk = Talk::new(orchestrator_history(&room, &active_messages(&room).0, &exchanges(&stream.side), *settings.context_budget_tokens, attached));
         let mut conductor = Conductor {
             thread: Thread::new(&room, "orchestrator", "", &talk),
             start: room.clone(),
@@ -1125,6 +1232,7 @@ impl Run {
             open: None,
             known: choices(stream),
             said: room.messages.iter().rev().find(|m| m.role == MessageRole::User).map(|m| m.content.clone()).unwrap_or_default(),
+            aside: remembered(stream),
         };
         match self.prepare(&room, stream, settings, &mut conductor) {
             Ok(plan) => conductor.plan = plan,
@@ -1147,14 +1255,11 @@ impl Run {
     fn prepare(&self, room: &Room, stream: &Workstream, settings: &AppSettings, conductor: &mut Conductor) -> Outcome<Plan> {
         let agents = team_of(settings, stream)?;
         let by = conductor.orchestrator.provider_id.clone();
-        let folder = room.workspace_path.clone();
-        let root = folder.as_deref().filter(|_| !room.read_only_workspace);
+        let root = writable(room);
         let mut git = root.map(git_info).unwrap_or_default();
         self.check()?;
-        let mut shares = false;
         if let (Some(branch), Some(root)) = (stream.branch.as_ref().filter(|b| b.mode != BranchMode::Current), root) {
             git = self.prepare_branch(root, branch, git, &by, conductor)?;
-            shares = branch.mode == BranchMode::GitHub;
         }
         let target = git.branch.clone().filter(|_| git.repo && git.commits);
         let copies = separate_copies(stream, target.is_some());
@@ -1167,20 +1272,7 @@ impl Run {
                 conductor.current()?.log.did(&by, WorkKind::Command, "git status", "Changes not committed yet stay in the folder. Each task starts from the last commit");
             }
         }
-        let mut plan = Plan {
-            folder: folder.clone(),
-            agents,
-            parallel: if copies { stream_parallel(stream, true) as usize } else { 1 },
-            target: target.filter(|_| copies),
-            check: check_of(room, stream),
-            push: copies && shares,
-            // Nothing runs in a project that is read only, not even the user's benchmark.
-            rules: stream.rules.clone().map(|r| StreamRules { benchmark: r.benchmark.filter(|_| root.is_some()), ..r }),
-            mode: stream.task_mode.clone(),
-            started: now_ms(),
-            baseline: None,
-            review: false,
-        };
+        let mut plan = plan_of(room, stream, agents, &git);
         if root.is_some() && plan.rules.as_ref().is_some_and(|r| r.review) && plan.agents.iter().any(|a| self.reviewers(&a.provider_id, &plan, settings).is_ok_and(|r| r.is_empty())) {
             return fail("Independent review is on, but nobody except the agent that does the work is connected. Connect another agent, or switch the review off in the orchestrator settings.");
         }

@@ -43,7 +43,7 @@ struct Script {
 
 impl Brain for Script {
     fn complete(&self, request: &Request) -> Result<Reply, AgentError> {
-        let side = request.system_prompt.contains("in a side chat") && self.replies.get("side").is_some();
+        let side = ["in a side chat", "=== SIDE CHAT ==="].iter().any(|words| request.system_prompt.contains(words)) && self.replies.get("side").is_some();
         let who = if side { "side" } else { request.provider.as_str() }.to_owned();
         let names = |tools: &[agent_room_agents::Tool]| tools.iter().filter(|t| t.name != "remember_for_project").map(|t| t.name.clone()).collect::<Vec<_>>();
         let place = {
@@ -410,7 +410,9 @@ fn asks_and_saves_the_same_as_the_current_engine() {
     }
     let all: Vec<Value> = serde_json::from_str(&played).unwrap();
     let only = std::env::var("ONLY").ok();
-    let chosen: Vec<_> = all.iter().filter(|p| only.as_ref().is_none_or(|o| p["scenario"]["name"].as_str().unwrap().contains(o.as_str()))).collect();
+    // There the side chat is a conversation of its own. Here the orchestrator itself answers, which `rules.rs` tests.
+    let own = |p: &&Value| p["scenario"]["name"] != "questions beside a workstream";
+    let chosen: Vec<_> = all.iter().filter(own).filter(|p| only.as_ref().is_none_or(|o| p["scenario"]["name"].as_str().unwrap().contains(o.as_str()))).collect();
     assert!(!chosen.is_empty());
     let mut wrong = Vec::new();
     let (mut mine, mut theirs) = ((0, 0), (0, 0));

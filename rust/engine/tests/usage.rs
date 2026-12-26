@@ -93,7 +93,7 @@ impl Providers {
 impl Brain for Providers {
     fn complete(&self, request: &Request) -> Result<Reply, AgentError> {
         let system = &request.system_prompt;
-        let part = if system.contains("You are the ORCHESTRATOR") { "orchestrator" } else if system.starts_with("Distill") { "summary" } else if system.contains("You review the work") || system.starts_with("Review this diff") { "review" } else { request.provider.as_str() }.to_owned();
+        let part = if system.contains("=== SIDE CHAT ===") { "side" } else if system.contains("You are the ORCHESTRATOR") { "orchestrator" } else if system.starts_with("Distill") { "summary" } else if system.contains("You review the work") || system.starts_with("Review this diff") { "review" } else { request.provider.as_str() }.to_owned();
         let round = {
             let mut rounds = self.rounds.lock().unwrap();
             let round = rounds.entry(part.clone()).or_default();

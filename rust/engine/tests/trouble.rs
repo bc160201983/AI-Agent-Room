@@ -27,7 +27,7 @@ struct Cast {
 impl Brain for Cast {
     fn complete(&self, request: &Request) -> Result<Reply, AgentError> {
         let system = &request.system_prompt;
-        let part = if system.contains("You are the ORCHESTRATOR") { "orchestrator" } else if system.starts_with("Distill") { "summary" } else if system.contains("in a side chat") { "side" } else { request.provider.as_str() }.to_owned();
+        let part = if system.contains("=== SIDE CHAT ===") { "side" } else if system.contains("You are the ORCHESTRATOR") { "orchestrator" } else if system.starts_with("Distill") { "summary" } else if system.contains("in a side chat") { "side" } else { request.provider.as_str() }.to_owned();
         let round = {
             let mut rounds = self.rounds.lock().unwrap();
             let round = rounds.entry(part.clone()).or_default();

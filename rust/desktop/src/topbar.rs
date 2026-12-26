@@ -180,7 +180,7 @@ impl RoomWindow {
             .child(link("goal-tasks", glyph::LIST_TODO, progress(tasks), Panel::Tasks).when(!tasks.is_empty(), |this| {
                 this.child(div().flex().gap(px(2.)).children(tasks.iter().map(|task| div().w(px(dot)).h(px(4.)).rounded(R_MARK).bg(c(state_color(&task_state(task, running)))))))
             }))
-            .child(link("goal-side", glyph::MESSAGE_CIRCLE_QUESTION, "Side chat".into(), Panel::Side))
+            .child(link("goal-side", glyph::WORKFLOW, "Orchestrator".into(), Panel::Side))
     }
 }
 

@@ -20,6 +20,8 @@ use crate::phone_new::New;
 use crate::reviews::shared;
 use crate::router::{Prompt, Route, Seen, enabled, ordered_team, pipeline_team};
 use crate::run::{Live, Run, Waits, WorkLog, locked};
+use crate::side::NO_ANSWER;
+use crate::stream::Mind;
 use crate::trouble::{Outcome, Trouble, fail, pattern};
 use agent_room_agents::{Cancel, Conversations, Turn};
 use agent_room_core::catalog::short_label;
@@ -76,6 +78,8 @@ struct State {
     /// In a workstream the orchestrator reads the user's messages too, before its next turn.
     for_orchestrator: HashMap<String, Vec<Note>>,
     orchestrating: HashSet<String>,
+    /// What each orchestrator at work knows right now. In the side chat it answers from that.
+    minds: HashMap<String, Arc<Mind>>,
     /// Rooms whose run ends once the agents finish what they are doing.
     pausing: HashSet<String>,
     /// The message each agent is writing. Agents working on tasks at the same time each have their own.
@@ -361,6 +365,7 @@ impl Engine {
             state.notes.remove(room_id);
             state.for_orchestrator.remove(room_id);
             state.orchestrating.remove(room_id);
+            state.minds.remove(room_id);
             let keys: Vec<_> = state.tracked.keys().filter(|(room, _)| room == room_id).cloned().collect();
             keys.into_iter().filter_map(|key| state.tracked.remove(&key)).collect()
         };
@@ -447,7 +452,20 @@ impl Engine {
         } else {
             state.orchestrating.remove(room_id);
             state.for_orchestrator.remove(room_id);
+            state.minds.remove(room_id);
         }
+    }
+
+    /// Keeps what the orchestrator at work knows, for the side chat.
+    pub(crate) fn keep_mind(&self, room_id: &str, mind: Mind) {
+        let mut state = locked(&self.state);
+        if state.orchestrating.contains(room_id) {
+            state.minds.insert(room_id.into(), Arc::new(mind));
+        }
+    }
+
+    pub(crate) fn mind(&self, room_id: &str) -> Option<Arc<Mind>> {
+        locked(&self.state).minds.get(room_id).cloned()
     }
 
     /// No agent works while the orchestrator takes its turn, so messages no agent read yet are done with too.
@@ -709,7 +727,7 @@ impl Engine {
 
     // --- Side chat
 
-    /// Asks a question beside the work. In a workstream, instructions go on to the orchestrator.
+    /// Asks a question beside the work. With an orchestrator, it is the one that answers, and it takes instructions along.
     pub fn ask_side(self: &Arc<Self>, room_id: &str, question: &str) -> Outcome<JoinHandle<()>> {
         let text = question.trim().to_owned();
         if text.is_empty() {
@@ -742,8 +760,8 @@ impl Engine {
             }
             let (words, error) = match result {
                 Ok(words) => (words, None),
-                Err(Trouble::Stopped) => ("Stopped before an answer arrived.".into(), None),
-                Err(error) => (format!("Could not answer. {error}"), Some(error.to_string())),
+                Err(Trouble::Stopped) => (NO_ANSWER[0].into(), None),
+                Err(error) => (format!("{} {error}", NO_ANSWER[1]), Some(error.to_string())),
             };
             let _ = engine.add_side(&run.room_id, MessageRole::Assistant, &words);
             engine.emit(&run.room_id, Event::SideEnded { error });
@@ -777,8 +795,8 @@ impl Engine {
         Ok(id)
     }
 
-    /// Passes an instruction from the side chat to the orchestrator: as a note while it works, otherwise as a message
-    /// that starts it.
+    /// Takes an instruction from the side chat into the work: as a note while the orchestrator works, otherwise as a
+    /// message that starts it.
     pub(crate) fn pass_on(self: &Arc<Self>, room_id: &str, text: &str) -> Passed {
         if self.is_running(room_id) {
             return if self.add_note(room_id, &Uuid::new_v4().to_string(), text) { Passed::Read } else { Passed::Busy };

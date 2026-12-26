@@ -32,7 +32,7 @@ impl Brain for Cast {
     fn complete(&self, request: &Request) -> Answer {
         let system = &request.system_prompt;
         let who = request.provider.as_str();
-        let part = if system.contains("You are the ORCHESTRATOR") { "orchestrator".into() } else if system.starts_with("You review the work") { format!("review {who}") } else if system.starts_with("You plan one task") { format!("plan {who}") } else if system.starts_with("Blind Council") { "judge".into() } else { who.to_owned() };
+        let part = if system.contains("=== SIDE CHAT ===") { "side".into() } else if system.contains("You are the ORCHESTRATOR") { "orchestrator".into() } else if system.starts_with("You review the work") { format!("review {who}") } else if system.starts_with("You plan one task") { format!("plan {who}") } else if system.starts_with("Blind Council") { "judge".into() } else { who.to_owned() };
         let words = request.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
         self.asked.lock().unwrap().push((part.clone(), format!("{system}\n{words}")));
         let round = { let mut rounds = self.rounds.lock().unwrap(); let n = rounds.entry(part.clone()).or_default(); *n += 1; *n };
@@ -674,6 +674,129 @@ fn a_pause_lets_the_agent_finish_and_continue_picks_up() {
     assert_eq!(s.task(2).status, TaskStatus::Done);
     // The message only continued, so the goal stayed.
     assert_eq!(s.stream().goal, "Go");
+}
+
+#[test]
+fn the_side_chat_is_the_orchestrator_itself() {
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => Ok(Reply { text: "The cart comes first, because the total is wrong.".into(), ..asks(vec![add("Fix the cart\nFix the tax")]).unwrap() }),
+        ("orchestrator", 2) => asks(vec![run(1, json!({}))]),
+        ("orchestrator", 3) => says("Paused here.\n<<<RUN_ENDS: user asked>>>"),
+        ("claude", 1) => { wait.lock().unwrap().recv().unwrap(); asks(vec![call("read_file", json!({ "path": "a.txt" }))]) }
+        ("claude", _) => says("The cart is right."),
+        ("side", 1) => {
+            // Every call of its last reply has an answer, or a paid API would refuse the question.
+            let open: Vec<_> = request.messages.iter().flat_map(|m| &m.tool_calls).filter(|c| !request.messages.iter().any(|m| m.tool_call_id.as_ref() == Some(&c.id))).collect();
+            assert!(open.is_empty() && request.messages.last().unwrap().content.ends_with("Why the cart first?"));
+            assert_eq!(request.tools.iter().filter(|t| ["run_task", "add_tasks", "act_on_it"].contains(&t.name.as_str())).map(|t| t.name.as_str()).collect::<Vec<_>>(), ["act_on_it"]);
+            says("Because its total is wrong.")
+        }
+        ("side", 2) => says("I put the cart first.\n<<<RUN_ENDS: goal met>>>"),
+        _ => says("Fine."),
+    })
+    .team(&[CLAUDE]);
+    let s = s.rules(|r| r.review = false);
+    let running = s.engine.send(&s.id, "Mend the shop", SendOptions::default()).unwrap();
+    s.until("the agent", |e| matches!(e, Event::Status { text } if text.contains("step 1")));
+    s.engine.ask_side(&s.id, "Why the cart first?").unwrap().join().unwrap();
+    assert!(s.engine.is_running(&s.id));
+    // It knows its instructions, what it said and did in this run, and what goes on now.
+    let asked = &s.told("side")[0];
+    for words in ["You are the ORCHESTRATOR of a room", "The cart comes first, because the total is wrong.", "Current tasks:\nTASK-1 [todo] Fix the cart", "Not finished yet, so there is no result so far.", "[The work goes on.", "TASK-1 [doing] (Claude) Fix the cart", "- TASK-1 Fix the cart: Claude is starting"] {
+        assert!(asked.contains(words), "{words} is not in {asked}");
+    }
+    go.send(()).unwrap();
+    running.join().unwrap();
+    // In its work it remembers what it said there.
+    let told = s.told("orchestrator");
+    assert!(told.len() == 3 && !told[1].contains("side chat"));
+    assert_eq!(told[2].matches("The user: Why the cart first?\nYou: Because its total is wrong.").count(), 1);
+
+    // It also answers when nothing runs, and still knows everything.
+    s.engine.ask_side(&s.id, "What did you do?").unwrap().join().unwrap();
+    let asked = &s.told("side")[1];
+    for words in ["[The work is not running.", "Report on TASK-1", "[In the side chat]: Because its total is wrong.", "TASK-2 [todo] Fix the tax"] {
+        assert!(asked.contains(words), "{words} is not in {asked}");
+    }
+    let side: Vec<String> = s.stream().side.iter().map(|m| m.content.clone()).collect();
+    assert_eq!(side, ["Why the cart first?", "Because its total is wrong.", "What did you do?", "I put the cart first."]);
+    // The next run knows both answers, each once, and the message that started it still comes last.
+    s.go("Do what we agreed on the side");
+    let next = &s.told("orchestrator")[3];
+    for words in ["[In the side chat]: Why the cart first?", "[In the side chat]: I put the cart first."] {
+        assert_eq!(next.matches(words).count(), 1, "{words} in {next}");
+    }
+    assert!(next.ends_with("Do what we agreed on the side"), "{next}");
+}
+
+#[test]
+fn an_agents_own_conversation_hears_what_was_said_in_the_side_chat() {
+    type Went = Vec<(String, String, Vec<String>, Option<Vec<String>>)>;
+    let went: Arc<Mutex<Went>> = Arc::default();
+    let play = |went: Arc<Mutex<Went>>| move |request: &Request, part: &str, _: usize| {
+        if part == "side" {
+            return says("Whole cents only.");
+        }
+        let carry = request.carry.as_ref().unwrap();
+        went.lock().unwrap().push((carry.name.clone(), carry.run.clone(), carry.seen.clone(), carry.instead.as_ref().map(|told| told.iter().map(|turn| turn.content.clone()).collect())));
+        says(&format!("Noted.{MET}"))
+    };
+    let s = stage(play(went.clone()));
+    s.engine.ask_side(&s.id, "Do we round?").unwrap().join().unwrap();
+    s.go("Mend the shop");
+    let (name, run, seen, instead) = went.lock().unwrap().remove(0);
+    // Its first request tells it everything, also what was said before.
+    let first = &s.told("orchestrator")[0];
+    assert!(instead.is_none() && first.contains("[In the side chat]: Whole cents only.") && seen.iter().filter(|id| id.starts_with("side/")).count() == 1);
+
+    // Its program kept that conversation, and the app starts again later.
+    s.engine.ask_side(&s.id, "And the tax?").unwrap().join().unwrap();
+    let known = json!({ name: { "id": "kept", "at": s.room().messages[0].timestamp, "run": run, "ended": true, "seen": seen, "size": 10 } });
+    std::fs::write(s.dir.path().join("data").join("conversations.json"), known.to_string()).unwrap();
+    let store = Arc::new(Store::open(s.dir.path().join("data"), Access::ReadWrite));
+    let cast = Arc::new(Cast { play: Box::new(play(went.clone())), rounds: Mutex::default(), asked: Mutex::default() });
+    let engine = Engine::new(store, cast, Arc::new(|_| None), Arc::new(|_, _| {}));
+    engine.send(&s.id, "Go on", SendOptions::default()).unwrap().join().unwrap();
+    // It hears only the words it doesn't know.
+    let told = went.lock().unwrap()[0].3.clone().expect("it goes on in its own conversation").join("\n");
+    assert!(told.contains("[In the side chat]: And the tax?") && !told.contains("Do we round?") && !told.contains("Mend the shop"), "{told}");
+}
+
+#[test]
+fn an_instruction_in_the_side_chat_goes_into_the_work() {
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Fix the cart\nFix the tax")]),
+        ("orchestrator", 2) => asks(vec![run(1, json!({}))]),
+        ("orchestrator", 3) => {
+            let words = &request.messages.last().unwrap().content;
+            assert!(words.contains("the user sent this message") && words.contains("Skip the tax") && words.contains("(you also got this as a message for the work): Skip the tax\nYou: I will leave the tax out."), "{words}");
+            asks(vec![call("update_task", json!({ "task": 2, "status": "removed" }))])
+        }
+        ("claude", 1) => { wait.lock().unwrap().recv().unwrap(); says("Done.") }
+        ("side", 1 | 3) => asks(vec![call("act_on_it", json!({}))]),
+        ("side", 2) => says("I will leave the tax out."),
+        ("side", _) => says("I go on."),
+        _ => says(&format!("Done.{MET}")),
+    })
+    .team(&[CLAUDE]);
+    let s = s.rules(|r| (r.review, r.evidence) = (false, false));
+    let running = s.engine.send(&s.id, "Mend the shop", SendOptions::default()).unwrap();
+    s.until("the agent", |e| matches!(e, Event::Status { text } if text.contains("step 1")));
+    s.engine.ask_side(&s.id, "Skip the tax").unwrap().join().unwrap();
+    go.send(()).unwrap();
+    running.join().unwrap();
+    assert_eq!(s.stream().tasks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Fix the cart"]);
+    assert_eq!(s.stream().side[0].passed, Some(SidePassed::Read));
+    // When nothing runs, it starts the work.
+    s.engine.ask_side(&s.id, "Go on with the tax").unwrap().join().unwrap();
+    s.until("the end", |e| matches!(e, Event::RunEnded { .. }));
+    s.until("the next end", |e| matches!(e, Event::RunEnded { .. }));
+    assert_eq!(s.stream().side[2].passed, Some(SidePassed::Started));
+    assert!(s.room().messages.iter().any(|m| m.role == MessageRole::User && m.content == "Go on with the tax"));
 }
 
 #[test]

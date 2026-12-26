@@ -372,7 +372,7 @@ impl RoomWindow {
             .bg(c(RAISED))
             .shadow(float())
             .child(choice("quote", "Quote").child(div().text_size(SMALL).text_color(c(MUTED)).child(crate::keys("L"))).on_click(cx.listener(|this, _, window, cx| this.quote_selection(window, cx))))
-            .child(choice("ask-aside", "Ask in side chat").on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx))))
+            .child(choice("ask-aside", if self.room().workstream.is_some() { "Ask the orchestrator" } else { "Ask in side chat" }).on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx))))
             .into_any_element()
     }
 }

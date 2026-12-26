@@ -58,7 +58,7 @@ When an agent reaches its plan limit, or its service or your connection is down,
 
 Agent CLIs run with their own edit and shell tools turned off, so every change goes through the app. Some agents take that for a read-only project. The app tells them it isn't, and tells the orchestrator to give the task again when an agent says it can't write.
 
-**Side chat** is a direct line to the orchestrator. It answers questions about the work there, while the work continues. When you ask for a change, such as “skip task 7” or “use Claude for the tasks”, it passes your message word for word to the orchestrator running the work, which acts on it at its next step, and your message shows **Passed to the orchestrator**. If the work isn’t running, the message starts it. The side chat can read the project, but it doesn’t change files or tasks itself.
+**Orchestrator**, in the side panel, is where you talk to the orchestrator beside its work. It is the same one that runs the work: it knows its plan, what it read and said, and what each agent is doing right now. The work goes on while you talk, and it remembers what was said there, in this run and in later ones. When you ask for a change, such as “skip task 7” or “use Claude for the tasks”, your message goes into the work word for word, and the orchestrator acts on it at its next step. Your message then shows **Taken into the work**. If the work isn’t running, the message starts it. There it can read the project, but it changes files and tasks only in the work itself.
 
 ### Autonomy
 
@@ -214,7 +214,7 @@ Issues are written by strangers, so the agents that sort, draft replies and writ
 
 - The bell lists approvals, finished replies and failures. **Settings → General** chooses which kinds to keep, whether to show desktop alerts while you are away, and a sound. Clicking a desktop alert opens its room.
 - **Fork** on a reply, or **Room actions → Fork room**, copies the room up to that reply into a new room. Workstreams can't be forked. Both rooms use the same project folder.
-- The side chat works in every room. Start a message with `/btw`, or select text in a reply and choose **Ask in side chat**. **Quote** (Ctrl + L) adds the selected text to your message.
+- **Side chat** works in every room. Start a message with `/btw`, or select text in a reply and choose **Ask in side chat**. Where a room has an orchestrator, this place is called **Orchestrator**, and you talk to the orchestrator itself. **Quote** (Ctrl + L) adds the selected text to your message.
 - In the Rust app, **Tab** and **Shift + Tab** go through every button, with a line around the one you are on, and the arrow keys go through an open menu. **Enter** or **Space** chooses.
 - **Ctrl + K** searches rooms, actions and project files. **Ctrl + /** lists every shortcut, and **Ctrl + F** finds text in the chat.
 - **Room actions → Open in** opens the project in an installed editor such as VS Code, Cursor, Windsurf or Zed. Choose the editor in **Settings → General**.

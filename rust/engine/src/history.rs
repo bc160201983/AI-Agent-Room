@@ -110,6 +110,7 @@ struct Line {
     note: bool,
 }
 
+#[derive(Clone)]
 struct Shortened {
     /// The instructions before the summary was added.
     before: String,
@@ -119,7 +120,7 @@ struct Shortened {
 }
 
 /// A run's conversation with one agent. It starts with the instructions, and grows with every step.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Talk {
     pub turns: Vec<Turn>,
     /// Where the instructions end.
@@ -188,6 +189,26 @@ impl Talk {
 
     pub fn size(&self) -> usize {
         size_of(&self.turns)
+    }
+
+    /// The same steps after another beginning, for an agent that is asked something beside its work.
+    pub fn after(&self, beginning: Vec<Turn>) -> Self {
+        let mut talk = Talk::new(beginning);
+        if let Some(past) = &self.past {
+            talk.say(past.content.strip_prefix(&past.before).unwrap_or(&past.content).trim());
+            talk.head = talk.turns.len();
+        }
+        // An agent's own thoughts only go back to it with exactly what came before them.
+        talk.turns.extend(self.turns.iter().skip(self.head).map(|turn| Turn { replay: None, ..turn.clone() }));
+        talk
+    }
+
+    /// Gives the last reply's tool calls that have no result yet these words, so that something else can be asked.
+    pub fn settle(&mut self, words: &str) {
+        let Some(at) = self.turns.iter().rposition(|turn| turn.role == Role::Assistant) else { return };
+        let (reply, results) = (&self.turns[at], &self.turns[at + 1..]);
+        let open: Vec<Turn> = reply.tool_calls.iter().filter(|call| !results.iter().any(|turn| turn.tool_call_id.as_ref() == Some(&call.id))).map(|call| Turn::result(call, words)).collect();
+        self.turns.extend(open);
     }
 
     /// Adds words from the user or the app between the agent's steps. They always stay whole.
@@ -327,4 +348,32 @@ pub fn project_words(notes: Vec<agent_room_core::project::ProjectNote>) -> Strin
         return String::new();
     }
     format!("What is remembered about this project, from every room:\n{}", notes.iter().map(|n| format!("- {}", n.text)).collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_steps_go_on_after_another_beginning() {
+        let call = |id: &str| ToolCall { id: id.into(), name: "read_file".into(), ..Default::default() };
+        let mut talk = Talk::new(vec![Turn::user(format!("A long beginning{}", "y".repeat(984)))]);
+        for at in 0..4 {
+            let calls = vec![call(&format!("a{at}")), call(&format!("b{at}"))];
+            talk.turns.push(Turn { role: Role::Assistant, content: format!("Step {at}"), tool_calls: calls.clone(), ..Default::default() });
+            talk.turns.extend(calls.iter().take(if at == 3 { 1 } else { 2 }).map(|call| Turn::result(call, "x".repeat(20))));
+        }
+        assert_eq!(talk.shorten(2200, ""), 2);
+        let mut other = talk.after(vec![Turn::user("Short")]);
+        // What was shortened comes along once, and the call without a result gets one.
+        assert!(other.turns[0].content.starts_with("Short\n\n[This conversation grew too long") && other.turns[0].content.contains("You wrote: Step 1"));
+        assert!(!other.turns[0].content.contains("A long beginning"));
+        other.settle("Wait");
+        assert_eq!(other.turns.iter().skip(1).map(|turn| (turn.tool_call_id.as_deref(), &turn.content[..4])).collect::<Vec<_>>(), [(None, "Step"), (Some("a2"), "xxxx"), (Some("b2"), "xxxx"), (None, "Step"), (Some("a3"), "xxxx"), (Some("b3"), "Wait")]);
+        let size = other.turns.len();
+        other.settle("Wait");
+        assert_eq!(other.turns.len(), size);
+        // The work's own conversation stays as it was.
+        assert!(talk.turns[0].content.starts_with("A long beginning") && talk.turns.len() == 6);
+    }
 }

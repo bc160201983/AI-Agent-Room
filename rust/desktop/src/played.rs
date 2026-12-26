@@ -203,7 +203,7 @@ impl Brain for Played {
         if system.starts_with("You help the owner of the GitHub project") {
             return for_github(request);
         }
-        let part = if system.contains("You are the ORCHESTRATOR") { "orchestrator" } else if system.starts_with("Distill") { "summary" } else if system.contains("in a side chat") { "side" } else if system.starts_with("You review the work") { "reviewer" } else if system.starts_with("You plan one task") { "planner" } else { request.provider.as_str() }.to_owned();
+        let part = if system.contains("=== SIDE CHAT ===") { "side" } else if system.contains("You are the ORCHESTRATOR") { "orchestrator" } else if system.starts_with("Distill") { "summary" } else if system.contains("in a side chat") { "side" } else if system.starts_with("You review the work") { "reviewer" } else if system.starts_with("You plan one task") { "planner" } else { request.provider.as_str() }.to_owned();
         let asked = request.messages.iter().rev().find(|m| m.role == Role::User && !m.note).map(|m| m.content.clone()).unwrap_or_default();
         let round = {
             let mut rounds = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -230,6 +230,20 @@ impl Brain for Played {
             ("orchestrator", 3) if ruled => write(request, "Rounding once is clear. Now the change, planned and reviewed.", vec![call("run_task", json!({ "task": 2, "instructions": "Fix the total", "mode": "pipeline", "agent": "claude" }))]),
             ("orchestrator", 4) if ruled => write(request, "", vec![call("run_task", json!({ "task": 3, "instructions": "Add the test", "mode": "lead", "agent": "chatgpt" }))]),
             ("summary", _) => write(request, "The team fixed the cart total and agreed to round once, at the end.", vec![]),
+            // The orchestrator, asked beside its work. It says what really goes on, and takes a wish along into the work.
+            ("side", _) if system.contains("=== SIDE CHAT ===") => {
+                think(request, 2)?;
+                let asked = request.messages.iter().rfind(|m| m.role == Role::User).map(|m| m.content.clone()).unwrap_or_default();
+                let (now, wish) = asked.split_once("=== THE USER WRITES TO YOU IN THE SIDE CHAT ===\n").unwrap_or(("", &asked));
+                let taken = request.messages.last().is_some_and(|m| m.tool_name.as_deref() == Some("act_on_it"));
+                let work = now.split_once("=== AGENTS AT WORK ===\n").and_then(|(_, rest)| rest.split_once("\n=== ")).map_or("", |(work, _)| work);
+                match (wish.to_lowercase().contains("skip"), taken) {
+                    (true, false) => write(request, "", vec![call("act_on_it", json!({}))]),
+                    (true, true) => write(request, "All right. I take **TASK-3** off the list at my next step, and finish the rest.", vec![]),
+                    _ if work.starts_with("- ") => write(request, &format!("I’m waiting for the agents:\n\n{work}\n\nThen I check their work and give out what is left."), vec![]),
+                    _ => write(request, "Nothing runs at the moment. Tell me what you want next.", vec![]),
+                }
+            }
             ("side", _) => {
                 think(request, 2)?;
                 write(request, "Two of the three tasks are done. **TASK-3** is left: it adds a test for an empty cart.", vec![])
