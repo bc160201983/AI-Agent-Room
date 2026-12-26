@@ -635,14 +635,15 @@ fn stops_giving_out_work_at_the_time_limit() {
             assert!(request.tools.is_empty() && request.messages.last().unwrap().content.contains("time limit"));
             says("One is done, two is left.")
         }
-        _ if request.messages.len() == 1 => { std::thread::sleep(Duration::from_millis(700)); asks(vec![call("read_file", json!({ "path": "a.txt" }))]) }
+        // The limit passes while the agent works. Until then there is time enough, also on a busy computer.
+        _ if request.messages.len() == 1 => { std::thread::sleep(Duration::from_millis(6100)); asks(vec![call("read_file", json!({ "path": "a.txt" }))]) }
         _ => says("Read."),
     })
-    .rules(|r| r.minutes = 0.01.into());
+    .rules(|r| r.minutes = 0.1.into());
     s.go("Go");
     assert_eq!((s.task(1).status, s.task(2).status), (TaskStatus::Done, TaskStatus::Todo));
     let room = s.room();
-    assert!(room.messages.last().unwrap().content.contains("**Stopped at your limit.** The time limit of 0.01 minutes"));
+    assert!(room.messages.last().unwrap().content.contains("**Stopped at your limit.** The time limit of 0.1 minutes"));
 }
 
 #[test]
