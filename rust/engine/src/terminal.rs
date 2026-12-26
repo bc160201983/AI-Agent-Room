@@ -771,7 +771,8 @@ mod tests {
         start_branch(&root, "task").unwrap();
         switch_to(&root, "main").unwrap();
         commit("ours\n");
-        assert_ne!(git(&root, &["merge", "other"]).code, 0);
+        assert_ne!(with_identity(&root, &["merge", "other"]).code, 0);
+        assert_eq!(git(&root, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).code, 0);
         // The user works out the clash, and hasn't committed it yet when a task is ready.
         write("both\n");
         assert!(merge(&root, "task", Some("main"), "Merge TASK-1").unwrap_err().contains("not finished"));
