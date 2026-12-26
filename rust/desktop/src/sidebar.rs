@@ -3,11 +3,12 @@
 use crate::glyphs as glyph;
 use crate::composer::without_playbook;
 use crate::dock::one_line;
-use crate::icons::{icon, logo, mark, spinner, tile};
+use crate::icons::{icon, logo, mark, sign, spinner, tile};
 use crate::settings::Page;
 use crate::theme::*;
 use crate::window::{Dialog, RoomWindow, icon_button, named, pressable, small_button, tip};
 use agent_room_core::work::AWAITING_APPROVAL;
+use agent_room_core::workstream::task_name;
 use agent_room_core::catalog::{PLAYBOOKS, PROVIDERS, short_label};
 use agent_room_core::model::*;
 use agent_room_engine::pcs::Pc;
@@ -86,8 +87,13 @@ impl RoomWindow {
         let done = tasks.iter().filter(|t| t.status == TaskStatus::Done).count();
         let current = at == self.open && self.room_shows();
         let asks = self.live.asks.iter().any(|ask| ask.room_id == room.id);
+        let closes = current && self.can_close_unused(room);
         // What each agent there is doing now, so that work in other rooms can be followed too.
-        let list = agent_lines(&format!("{at}"), self.live.work(room).iter().map(|line| (&line.agent, line.text.as_str())));
+        let work: Vec<_> = self.live.work(room).into_iter().map(|one| {
+            let task = one.task.as_ref().and_then(|id| tasks.iter().find(|t| t.id == *id));
+            (one.agent, if one.asks { AWAITING_APPROVAL.to_owned() } else { task.map(|t| format!("{} · ", task_name(t))).unwrap_or_default() + &one.now })
+        }).collect();
+        let list = agent_lines(&format!("{at}"), work.iter().map(|(agent, text)| (agent, text.as_str())));
         let mark = room_sign(room.is_workstream(), asks, self.live.busy(&room.id), self.beat);
         if let Some(state) = self.browse.renaming.as_ref().filter(|_| current) {
             return div().child(self.render_renaming(state, cx)).child(list);
@@ -102,13 +108,21 @@ impl RoomWindow {
             .hover(|s| s.bg(c(TINT)).text_color(c(TEXT)))
             .when(current, |this| this.bg(c(HOVER)).text_color(c(TEXT)))
             .when(asks, |this| this.tooltip(tip("Waiting for your approval")))
-            .on_click(cx.listener(move |this, _, window, cx| this.show(at, window, cx)))
+            // With the second click of a double click another room can be in this place.
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| if event.click_count() < 2 { this.visit(at, window, cx) }))
             .child(mark)
             .child(div().flex_1().min_w_0().truncate().child(room.name.clone()))
             .when(!tasks.is_empty(), |this| this.child(div().flex_none().text_size(SMALL).text_color(c(FAINT)).child(format!("{done}/{}", tasks.len()))))
+            .when(!current && self.unused(room), |this| this.child(sign("Draft", GREY)))
+            .when(closes, |this| {
+                this.child(small_button("close-new", glyph::X, 13.0, "Close this new room").mr(px(-6.)).on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_unused(window, cx);
+                })))
+            })
             .when(current, |this| {
                 let label = if room.is_workstream() { "Rename workstream" } else { "Rename room" };
-                this.child(small_button("rename", glyph::PENCIL, 12.0, label).absolute().right(px(2.)).bg(c(HOVER)).opacity(0.0).group_hover("room", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(|this, _, window, cx| {
+                this.child(small_button("rename", glyph::PENCIL, 12.0, label).absolute().right(px(if closes { 28. } else { 2. })).bg(c(HOVER)).opacity(0.0).group_hover("room", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.rename(window, cx);
                 })))
@@ -117,7 +131,7 @@ impl RoomWindow {
     }
 
     pub fn render_sidebar(&self, room: &Room, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (streams, chats): (Vec<usize>, Vec<usize>) = (0..self.rooms.len()).partition(|at| self.rooms[*at].is_workstream());
+        let (chats, streams) = self.listed_rooms();
         let books = self.flipped("playbooks");
         let folder = room.workspace_path.as_deref();
         let list = div()
@@ -126,7 +140,8 @@ impl RoomWindow {
             .child(section("Rooms").child(div().flex_1()).child(small_button("archived", glyph::ARCHIVE, 14.0, "Archive and checkpoints").on_click(cx.listener(|this, _, window, cx| this.open_archive(window, cx)))))
             .child(div().flex().flex_col().gap(px(1.)).children(chats.into_iter().map(|at| self.room_row(at, cx))))
             .child(section("Workstreams").child(div().flex_1()).child(small_button("new-stream", glyph::PLUS, 14.0, "New workstream").on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx)))))
-            .when(streams.is_empty(), |this| this.child(
+            .child(self.draft_rows(cx))
+            .when(streams.is_empty() && self.stream_drafts.is_empty(), |this| this.child(
                 named(row().id("start-stream"), &"Start a workstream".into()).role(Role::Button).aria_label("Start a workstream").tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.bg(c(TINT)).text_color(c(TEXT))).tooltip(tip("Give agents a goal and let an orchestrator plan and check the work")).on_click(cx.listener(|this, _, window, cx| this.new_stream(window, cx))).child(room_tile(true)).child("Start a workstream"),
             ))
             .child(div().flex().flex_col().gap(px(1.)).children(streams.into_iter().map(|at| self.room_row(at, cx))))

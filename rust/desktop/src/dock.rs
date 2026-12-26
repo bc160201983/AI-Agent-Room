@@ -2,21 +2,27 @@
 //! answer, or a way to go on after a stop. Mirrors `LiveLine.tsx`, `CommandApproval.tsx` and `StoppedLine`.
 
 use crate::glyphs as glyph;
-use crate::icons::{icon, mark, mark_tile, spinner};
+use crate::icons::{icon, mark_tile, spinner};
 use crate::menu::{button, plain};
 use crate::theme::*;
 use crate::window::{RoomWindow, mono, pressable, tip};
 use agent_room_core::catalog::short_label;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
-use agent_room_core::work::{AWAITING_APPROVAL, LiveWork, current_plans, duration, visible_command};
+use agent_room_core::work::{AtWork, current_plans, duration, plan_progress, visible_command};
+use agent_room_core::workstream::task_name;
 use agent_room_engine::CommandRequest;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 /// A double-click meant for the last command must not approve the next one.
 const SURE: Duration = Duration::from_millis(600);
+/// Below this height, what the agents do starts as one line.
+const LOW: f32 = 600.0;
+/// After this many milliseconds without a step or a word from an agent, the window says so.
+const QUIET: f64 = 180_000.0;
 
 /// Says how long a command is when its end can't be seen at once.
 fn command_size(command: &str) -> Option<String> {
@@ -24,21 +30,21 @@ fn command_size(command: &str) -> Option<String> {
     (lines > 8 || letters > 700).then(|| format!("{lines} {}, {} characters. Scroll to read all of it.", if lines == 1 { "line" } else { "lines" }, crate::format::grouped(letters as f64)))
 }
 
-fn since(time: f64) -> String {
+pub fn since(time: f64) -> String {
     duration((now_ms() - time).max(0.0))
 }
 
 impl RoomWindow {
     /// The part above the message box, or nothing when the room is quiet.
-    pub fn render_above(&mut self, room: &Room, lines: &[LiveWork], cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_above(&mut self, room: &Room, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let ask = self.live.asks.iter().find(|ask| ask.room_id == room.id).cloned();
         self.note_ask(ask.as_ref(), cx);
         let docked: Vec<&RoomMessage> = room.messages.iter().filter(|m| self.docked.contains(&m.id)).collect();
         let writer = if let [only] = docked[..] { only.provider_id.as_ref() } else { None };
         let plans: Vec<Div> = current_plans(&docked).into_iter().map(|plan| self.plan("now", plan, docked.len() > 1 || Some(&plan.provider_id) != writer, true, cx).px(px(12.)).py(px(6.)).border_b_1().border_color(c(EDGE))).collect();
         // One agent's request already shows under this line, so the line gives way to it.
-        let only_asks = lines.len() == 1 && lines[0].text == AWAITING_APPROVAL && ask.is_some();
-        let live = (!lines.is_empty() && !only_asks).then(|| self.live_line(room, lines, cx));
+        let only_asks = self.at_work.len() == 1 && self.at_work[0].asks && ask.is_some();
+        let live = (!self.at_work.is_empty() && !only_asks).then(|| self.now_card(room, window, cx));
         let open_tasks = room.tasks().iter().any(|t| t.status != TaskStatus::Done);
         let stopped = room.workstream.is_some() && open_tasks && !self.live.busy(&room.id);
         if plans.is_empty() && live.is_none() && ask.is_none() && !stopped {
@@ -75,55 +81,144 @@ impl RoomWindow {
         }
     }
 
-    fn live_line(&self, room: &Room, lines: &[LiveWork], cx: &Context<Self>) -> Div {
+    /// Who is at work now, on what, and what each one does this moment. It is open unless the user folded it.
+    fn now_card(&self, room: &Room, window: &Window, cx: &Context<Self>) -> Div {
+        let work = &self.at_work;
+        let height = f32::from(window.viewport_size().height);
         let key = format!("live:{}", room.id);
-        let open = self.flipped(&key);
-        let head = &lines[0];
-        let others = lines.len() - 1;
-        let run = self.live.runs.get(&room.id);
-        let time = |text: String| div().flex_none().text_size(SMALL).child(text);
-        div()
-            .child(
-                pressable("live-line", if open { "Hide what each agent is doing" } else { "Show what each agent is doing" })
-                    .aria_expanded(open)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_h(px(36.))
+        // In a low window the conversation needs the space.
+        let open = self.flipped(&key) == (height < LOW);
+        let others = work.len() - 1;
+        let head = &work[0];
+        let task = |one: &AtWork| one.task.as_ref().and_then(|id| room.tasks().iter().find(|t| t.id == *id));
+        let time = |text: String| div().flex_none().text_size(SMALL).text_color(c(MUTED)).child(text);
+        let fold = pressable("live-line", if open { "Hide what each agent is doing" } else { "Show what each agent is doing" }).aria_expanded(open).flex().items_center().gap(px(8.)).pl(px(12.)).pr(px(12.)).hover(|s| s.bg(c(TINT))).on_click(self.flip(key, cx));
+        let chevron = || icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 14.0, MUTED);
+        if !open {
+            let what = task(head).map(|t| format!("{} · ", task_name(t))).unwrap_or_default() + &one_line(&head.now);
+            return div().child(
+                fold.min_h(px(36.))
                     .pl(px(8.))
-                    .pr(px(12.))
-                    .text_color(c(if head.text == AWAITING_APPROVAL { ASK } else { MUTED }))
-                    .hover(|s| s.bg(c(TINT)))
-                    .on_click(self.flip(key, cx))
+                    .text_color(c(if head.asks { ASK } else { MUTED }))
                     .child(mark_tile(Some(&head.agent), 24.0))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(c(TEXT)).child(short_label(&head.agent).to_owned()))
-                    .child(div().flex_1().min_w_0().truncate().child(one_line(&head.text)))
-                    .when(others > 0, |this| this.child(div().flex_none().mr(px(6.)).child(if others == 1 { "+1 agent".to_owned() } else { format!("+{others} agents") })))
+                    .child(div().flex_1().min_w_0().truncate().child(what))
+                    .when(others > 0, |this| this.child(div().flex_none().mr(px(6.)).child(format!("+{others} more"))))
                     .child(spinner(13.0, self.beat))
                     .child(time(since(head.since)))
-                    .child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 14.0, MUTED)),
+                    .child(chevron()),
+            );
+        }
+        let tasks = room.tasks();
+        let done = tasks.iter().filter(|t| t.status == TaskStatus::Done).count();
+        let pausing = self.remote.is_none() && self.engine.as_ref().is_some_and(|engine| engine.is_pausing(&room.id));
+        let title = if pausing {
+            "Pausing after what they do now".to_owned()
+        } else if work.iter().all(|one| one.orchestrator) {
+            "The orchestrator is at work".into()
+        } else if others == 0 {
+            format!("{} is at work", short_label(&head.agent))
+        } else {
+            // One agent can be on two tasks at once, and the orchestrator can do something beside its own task.
+            let agents = work.iter().map(|one| &one.agent).collect::<BTreeSet<_>>().len();
+            let on = work.iter().filter_map(|one| one.task.as_ref()).collect::<BTreeSet<_>>().len();
+            match agents {
+                _ if agents < work.len() && on > 1 => format!("{on} tasks are being worked on"),
+                1 => format!("{} is at work", short_label(&head.agent)),
+                _ => format!("{agents} agents are at work"),
+            }
+        };
+        let rows: Vec<_> = work.iter().enumerate().map(|(at, one)| self.now_row(room, task(one), one, at, cx)).collect();
+        div()
+            .child(
+                fold.min_h(px(32.))
+                    .child(spinner(14.0, self.beat))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(div().flex_1())
+                    .when(!tasks.is_empty(), |this| {
+                        let bar = div().w(px(64.)).h(px(4.)).flex_none().rounded_full().bg(c(EDGE)).child(div().h_full().w(relative(done as f32 / tasks.len() as f32)).rounded_full().bg(c(LIVE)));
+                        this.when(self.fits.main >= 620.0, |this| this.child(bar)).child(time(format!("{done} of {} done", crate::format::plural(tasks.len(), "task", "tasks"))))
+                    })
+                    .children(self.live.runs.get(&room.id).map(|run| time(since(run.start)).id("run-time").tooltip(tip("How long this run has been going"))))
+                    .child(chevron()),
             )
-            .when(open, |this| {
-                let rows = lines.iter().enumerate().map(|(at, line)| {
-                    div()
-                        .id(("live", at))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .min_h(px(24.))
-                        .tooltip(tip(line.text.clone()))
-                        .child(mark(&line.agent, 13.0))
-                        .child(div().flex_none().text_color(c(SOFT)).child(short_label(&line.agent).to_owned()))
-                        .child(div().flex_1().min_w_0().truncate().child(one_line(&line.text)))
-                        .child(time(since(line.since)))
-                });
-                // The run's status, unless an agent's line already says it.
-                let total = run.map(|run| {
-                    let status = if lines.iter().any(|line| line.text == run.status) { String::new() } else { run.status.clone() };
-                    div().flex().items_center().gap(px(8.)).min_h(px(24.)).child(div().flex_1().min_w_0().truncate().child(status)).child(time(format!("Working for {}", since(run.start))))
-                });
-                this.child(div().flex().flex_col().px(px(12.)).pt(px(4.)).pb(px(8.)).border_t_1().border_color(c(EDGE)).text_size(BASE).text_color(c(MUTED)).children(rows).children(total))
-            })
+            .child(div().id("at-work").max_h(px((height * 0.3).clamp(76.0, 264.0))).overflow_y_scroll().children(rows))
+    }
+
+    /// One agent at work: its task, what it does this moment and since when, and what it wrote or did last.
+    fn now_row(&self, room: &Room, task: Option<&WorkstreamTask>, one: &AtWork, at: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let name = short_label(&one.agent);
+        let part = task.map(|t| (task_name(t), t.title.clone())).or_else(|| one.orchestrator.then(|| ("Orchestrator".to_owned(), String::new())));
+        let alone = self.at_work.len() == 1 && part.is_none();
+        let quiet = one.thinking && now_ms() - one.since > QUIET;
+        let message = one.message.as_ref().and_then(|id| room.messages.iter().rev().find(|m| m.id == *id));
+        let plan = message.filter(|m| !self.docked.contains(&m.id)).and_then(|m| m.plans().iter().find(|p| p.provider_id == one.agent && !p.steps.is_empty())).map(plan_progress);
+        let label = match &part {
+            Some((task, _)) if one.task.is_some() => format!("Open {task}"),
+            _ => format!("Go to what {name} writes"),
+        };
+        let small = |text: String| div().flex_none().text_size(SMALL).text_color(c(MUTED)).child(text);
+        let below = one.words.as_ref().map(|words| (glyph::MESSAGE_SQUARE_TEXT, words)).or(one.last.as_ref().map(|last| (glyph::CHECK, last)));
+        let (task_id, message_id) = (one.task.clone(), one.message.clone());
+        pressable(SharedString::from(format!("at-work-{at}")), label.clone())
+            .group("at-work")
+            .flex()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(6.))
+            .border_t_1()
+            .border_color(c(EDGE))
+            .hover(|s| s.bg(c(TINT)))
+            .tooltip(tip(label))
+            .on_click(cx.listener(move |this, _, window, cx| match (&task_id, &message_id) {
+                (Some(task), _) => this.show_task(task, window, cx),
+                (None, Some(message)) => this.show_message(message, cx),
+                _ => {}
+            }))
+            .child(mark_tile(Some(&one.agent), 24.0).mt(px(1.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(19.))
+                    // The line above already names an agent that works alone.
+                    .when(!alone, |this| this.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(name.to_owned()))
+                            .when(part.is_none(), |this| this.child(div().flex_1()))
+                            .children(part.map(|(task, title)| div().flex_1().min_w_0().truncate().text_color(c(MUTED)).child(if title.is_empty() { task } else { format!("{task} · {title}") })))
+                            .children(plan.map(|(done, total, _)| small(format!("Plan {done}/{total}"))))
+                            .child(small(since(one.started))),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_color(c(if one.asks { ASK } else { TEXT }))
+                            .child(if one.asks { icon(glyph::CIRCLE_ALERT, 13.0, ASK).into_any_element() } else { spinner(12.0, self.beat).into_any_element() })
+                            .child(div().min_w_0().truncate().child(one_line(&one.now)))
+                            .children(one.last.as_ref().filter(|_| one.thinking && one.words.is_some()).map(|last| div().min_w_0().flex_1().truncate().text_size(SMALL).text_color(c(FAINT)).child(format!("after: {}", one_line(last)))))
+                            .child(if quiet {
+                                div().id(("quiet", at)).flex_none().text_size(SMALL).text_color(c(ASK)).tooltip(tip("It may still be thinking about something long. Stop it with Esc if you don’t want to wait.")).child(format!("nothing new for {}", since(one.since))).into_any_element()
+                            } else {
+                                small(since(one.since)).into_any_element()
+                            }),
+                    )
+                    .children(below.map(|(glyph, text)| div().flex().items_center().gap(px(8.)).text_size(SMALL).text_color(c(MUTED)).child(icon(glyph, 12.0, FAINT)).child(div().flex_1().min_w_0().truncate().child(one_line(text))))),
+            )
+    }
+
+    /// Brings a message of the conversation into view.
+    pub fn show_message(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.back_to_room();
+        if let Some(at) = self.shown().messages.iter().position(|m| m.id == message) {
+            self.scroller.update(cx, |scroller, cx| scroller.scroll_to_item(at, cx));
+            cx.notify();
+        }
     }
 
     fn approval(&self, room: &Room, ask: &CommandRequest, cx: &Context<Self>) -> Stateful<Div> {

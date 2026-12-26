@@ -203,6 +203,12 @@ impl Step {
         self.log.publish(WorkStep { detail: Some(js_start(detail, 200).into()), ..self.step.clone() });
     }
 
+    /// It only waited until now, so its time counts from here.
+    pub fn begin(&mut self) {
+        self.step.started_at = now_ms().into();
+        self.log.publish(self.step.clone());
+    }
+
     pub fn done(self, detail: &str) {
         self.end(detail, StepState::Done);
     }

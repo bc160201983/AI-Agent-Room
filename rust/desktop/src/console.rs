@@ -47,6 +47,11 @@ impl<M: InputModeKind> Field<M> {
         }
     }
 
+    /// Something is written here for this room that isn't saved yet.
+    fn written_for(&self, room: &str, cx: &App) -> bool {
+        self.shown.0 == room && *self.state.read(cx).value() != *self.shown.1
+    }
+
     /// What was written, when it isn't what is saved.
     pub fn changed(&mut self, cx: &App) -> Option<(String, String)> {
         let text = self.state.read(cx).value().to_string();
@@ -136,6 +141,11 @@ impl Fields {
 }
 
 impl Fields {
+    /// A command, a goal or a brief is being written for this room.
+    pub fn written_for(&self, room: &str, cx: &App) -> bool {
+        self.command.written_for(room, cx) || self.goal.written_for(room, cx) || self.brief.written_for(room, cx)
+    }
+
     /// Forgets what was written for a room that is gone.
     pub fn drop_written(&mut self, cx: &App) {
         self.command.changed(cx);
@@ -174,7 +184,7 @@ impl RoomWindow {
     pub fn keep_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fields = &mut self.fields;
         if let Some((room, command)) = fields.command.changed(cx) {
-            self.work(window, cx, move |engine| engine.change_room(&room, |room| Ok(room.test_command = command)).map(drop), |_, (), _, _| {});
+            self.change_room(room, window, cx, move |room| room.test_command = command, |_, _, _| {});
         }
         let fields = &mut self.fields;
         let (goal, brief) = (fields.goal.changed(cx), fields.brief.changed(cx));
@@ -240,10 +250,10 @@ impl RoomWindow {
     }
 
     fn change_memory(&mut self, room: String, change: impl FnOnce(&mut MemoryState) + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
-        self.work(window, cx, move |engine| engine.change_room(&room, |room| {
+        self.change_room(room, window, cx, move |room| {
             change(&mut room.memory);
-            Ok(room.memory.updated_at = now_ms().into())
-        }).map(drop), |_, (), _, _| {});
+            room.memory.updated_at = now_ms().into();
+        }, |_, _, _| {});
     }
 
     fn add_to_memory(&mut self, list: usize, window: &mut Window, cx: &mut Context<Self>) {

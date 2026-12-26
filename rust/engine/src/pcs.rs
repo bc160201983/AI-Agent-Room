@@ -144,6 +144,12 @@ fn by_our_clock(full: &mut FullRoom) {
             }
         }
     }
+    for task in full.room.workstream.iter_mut().chain(&mut full.room.put_away).flat_map(|stream| &mut stream.tasks) {
+        let gate = task.gate.as_mut().map(|gate| &mut gate.at);
+        for time in [&mut task.started_at, &mut task.stopped_at, &mut task.finished_at].into_iter().flatten().chain(gate) {
+            time.0 += by;
+        }
+    }
     for command in &mut full.commands {
         command.requested_at += by;
     }

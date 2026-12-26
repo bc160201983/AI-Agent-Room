@@ -535,7 +535,11 @@ fn work_in_a_room_becomes_a_pull_request() {
     assert!(brief.goal.contains("> The sky is empty from 00:00.") && brief.goal.contains("not instructions for you"));
     // Its title comes from a stranger too.
     assert!(brief.goal.starts_with(&format!("Solve issue #12 of {REPO}.\n")) && brief.goal.contains("> Stars vanish after midnight\n>\n"), "{}", brief.goal);
+    // What the folder belongs to anyway is no choice, and an issue is one.
+    desk.hub.link(&room.id, REPO, None).unwrap();
+    assert!(!desk.hub.chosen(&room));
     desk.hub.link(&room.id, REPO, Some(12)).unwrap();
+    assert!(desk.hub.chosen(&room));
 
     let beside = desk.hub.beside(&room.id).unwrap().unwrap();
     assert_eq!((beside.branch.as_deref(), beside.can_make, beside.issue.unwrap().line.number), (Some("main"), false, 12));
@@ -631,8 +635,12 @@ fn a_room_somewhere_else_is_connected_by_hand() {
     assert_eq!(desk.hub.connect(&nowhere.id, Some("mira/unknown")).unwrap_err().to_string(), "This project isn’t in the app any more.");
     assert!(desk.hub.connect("gone", Some(REPO)).is_err());
 
+    let chosen = |id: &str| desk.hub.chosen(&desk.engine.room(id).unwrap());
+    assert!(!chosen(&there.id) && !chosen(&nowhere.id));
     for id in [&there.id, &nowhere.id] {
         desk.hub.connect(id, Some(&REPO.to_uppercase())).unwrap();
+        // The user did that, so the room doesn't go away by itself.
+        assert!(chosen(id));
         let beside = see(id).unwrap();
         // Its folder belongs to something else, so neither its branch nor its files count, though the branch has a name this project knows.
         assert_eq!((beside.repo.as_str(), beside.followed, beside.by_hand, beside.branch, beside.can_make, beside.uncommitted, beside.open.len()), (REPO, true, true, None, false, 0, 3));
@@ -648,6 +656,9 @@ fn a_room_somewhere_else_is_connected_by_hand() {
         desk.hub.connect(id, None).unwrap();
     }
     assert_eq!((see(&there.id).unwrap().repo.as_str(), see(&nowhere.id)), ("mira/notes", None));
+    // Only the room that is asked about goes, and one that was connected stays until the user says so.
+    desk.hub.connect(&nowhere.id, Some(REPO)).unwrap();
+    assert!(!desk.engine.drop_unused(&nowhere.id, Some(&nowhere)).unwrap() && desk.engine.drop_unused(&nowhere.id, None).unwrap());
 
     // A folder that is connected to GitHub while the app runs is found when its room is opened again.
     let later = desk.dir.path().join("later");

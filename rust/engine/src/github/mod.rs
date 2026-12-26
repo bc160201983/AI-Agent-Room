@@ -618,6 +618,12 @@ impl Hub {
         linked.or_else(|| self.repo_of(room.workspace_path.as_deref().filter(|folder| !folder.is_empty())?))
     }
 
+    /// The user connected this room to a project or an issue. Opening a room can note what its folder belongs to anyway.
+    pub fn chosen(&self, room: &Room) -> bool {
+        let link = locked(&self.state).saved.rooms.get(&room.id).cloned();
+        link.is_some_and(|link| link.issue.is_some() || !self.is_copy(room.workspace_path.as_deref(), &link.repo))
+    }
+
     /// Whether a folder is a copy of a project, so that work can go from there to GitHub.
     fn is_copy(&self, folder: Option<&str>, repo: &str) -> bool {
         folder.filter(|folder| !folder.is_empty()).and_then(|folder| self.repo_of(folder)).is_some_and(|own| own.eq_ignore_ascii_case(repo))

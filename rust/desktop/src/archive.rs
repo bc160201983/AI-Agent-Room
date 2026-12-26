@@ -1,5 +1,6 @@
 //! Rooms that were put away, and copies of rooms. Mirrors the archive dialog in `src/App.tsx`.
 
+use crate::drafts::Keep;
 use crate::format::{date_time, plural};
 use crate::glyphs as glyph;
 use crate::icons::icon;
@@ -181,12 +182,25 @@ impl RoomWindow {
 
     /// A room was archived or deleted, here or from a phone. `next` is a new room, when that was the last one.
     pub fn room_gone(&mut self, id: &str, next: Option<Arc<Room>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.dropping.remove(id);
+        let mut next: Vec<Arc<Room>> = next.into_iter().collect();
+        // There is always a room on the screen. The store can have one that this window hasn't heard of, or that it could
+        // not read when it opened. Only when there is none at all, and no new one could be made, this one stays.
+        if next.is_empty() && self.rooms.len() == 1 && self.place(id).is_some() {
+            next = self.engine.as_ref().and_then(|engine| engine.store.each_room().ok()).into_iter().flatten().filter(|room| room.id != id).collect();
+            if next.is_empty() {
+                return;
+            }
+        }
         self.live.forget(id);
         self.drafts.remove(id);
         self.writing.side_drafts.remove(id);
         self.typed(cx);
         self.keep_queues(cx);
-        let Some(at) = self.place(id) else { return };
+        if self.fresh.as_ref().is_some_and(|fresh| fresh.is(id)) {
+            self.fresh = None;
+        }
+        let Some(at) = self.place(id) else { return self.rooms.extend(next) };
         let was_open = self.open == at;
         if was_open {
             // A new name for it that is being typed has no room any more.
@@ -195,7 +209,7 @@ impl RoomWindow {
         self.rooms.remove(at);
         self.rooms.extend(next);
         // A question about this room has no answer any more.
-        if matches!(&self.dialog, Some(Dialog::Delete(about)) if about == id) || was_open && matches!(self.dialog, Some(Dialog::PutAway)) {
+        if matches!(&self.dialog, Some(Dialog::Delete(about) | Dialog::Keep(Keep::Room(about, _))) if about == id) || was_open && matches!(self.dialog, Some(Dialog::PutAway)) {
             self.close_dialog(window, cx);
         }
         if at < self.open {

@@ -54,7 +54,7 @@ pub struct Writing {
     /// Attached pictures, ready to draw.
     pictures: HashMap<(String, u64), Arc<Image>>,
     /// Files that are still being read.
-    reading: usize,
+    pub reading: usize,
     /// How many pictures were pasted into the message that is being written.
     pasted: usize,
     /// How many lines the message box shows at most.
@@ -512,7 +512,7 @@ impl RoomWindow {
             return self.tell("Wait for the agents to finish, or stop them, before changing the folder.".into(), cx);
         }
         self.choose_folder(window, cx, move |this, folder, window, cx| {
-            this.work(window, cx, move |engine| engine.change_room(&room, |r| Ok(r.workspace_path = Some(folder))).map(drop), |this, (), window, cx| {
+            this.change_room(room, window, cx, move |room| room.workspace_path = Some(folder), |this, window, cx| {
                 this.show_bar(cx);
                 this.browse.open = true;
                 this.look_at_files(window, cx);

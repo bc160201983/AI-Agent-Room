@@ -193,6 +193,7 @@ fn live_run(value: &Value) -> LiveRun {
         phase_started_at: value["phaseStartedAt"].as_f64(),
         streams: read(&value["streams"]),
         texts: read::<Option<BTreeMap<_, _>>>(&value["texts"]).unwrap_or_default(),
+        writers: vec![],
     }
 }
 
@@ -207,7 +208,7 @@ fn what_agents_are_doing_now() {
         assert!(live_work(&room, None, &asking).is_empty());
     }
     let mut run = LiveRun { id: "run".into(), start: 100.0, status: String::new(), status_at: None, agent: ProviderId::Claude, text: String::new(), message_id: None,
-        phase: None, phase_started_at: None, streams: BTreeMap::new(), texts: BTreeMap::new() };
+        phase: None, phase_started_at: None, streams: BTreeMap::new(), texts: BTreeMap::new(), writers: vec![] };
     for row in rows(&DATA["progress"]) {
         let event = &row["event"];
         let words = text(&event["text"]).to_owned();
@@ -215,6 +216,8 @@ fn what_agents_are_doing_now() {
             "status" => run.status(words, 77.0),
             _ => run.progress(read(&event["providerId"]), words, read(&event["messageId"]), phase(&event["phase"]), event["at"].as_f64()),
         }
+        // Who writes what is new in this app.
+        run.writers.clear();
         assert_eq!(run, live_run(&row["run"]), "{event}");
     }
 }

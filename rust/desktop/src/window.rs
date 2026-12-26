@@ -4,6 +4,7 @@ use crate::archive::Archive;
 use crate::browse::Browse;
 use crate::composer::{Draft, Writing};
 use crate::console::Fields;
+use crate::drafts::{Fresh, Keep};
 use crate::editor::OpenFile;
 use crate::find::Find;
 use crate::fit::{Edge, Fits, Widths};
@@ -20,6 +21,7 @@ use crate::remote::Remote;
 use crate::pictures::OpenPicture;
 use crate::setup::Setup;
 use crate::tasks::View;
+use crate::task_view::task_top;
 use crate::theme::*;
 use crate::tray::{self, Tray};
 use crate::usage::Usage;
@@ -30,8 +32,8 @@ use agent_room_agents::release::{AppUpdate, AppUpdates};
 use agent_room_agents::updates::{CliUpdate, Updater};
 use agent_room_core::project::ProjectNote;
 use agent_room_core::store::Claim;
-use agent_room_core::work::LiveWork;
-use agent_room_engine::attachments::Unsent;
+use agent_room_core::work::AtWork;
+use agent_room_engine::attachments::{StreamDraft, Unsent};
 use agent_room_engine::editors::find_editors;
 use agent_room_engine::notify::Alerts;
 use agent_room_engine::pcs::{Pc, Pcs};
@@ -45,7 +47,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -72,6 +74,10 @@ pub enum Dialog {
     Create(Create),
     /// Asks before something on GitHub that others see.
     Sure(Sure),
+    /// The task with this ID, with everything about it.
+    Task(String),
+    /// Asks whether something that isn't started stays as a draft.
+    Keep(Keep),
 }
 
 /// Where the keys go while something covers the window. Tab stays inside each of them.
@@ -145,8 +151,17 @@ pub struct RoomWindow {
     /// Asks before closing while agents work.
     leaving: bool,
     pub live: Live,
+    /// Workstreams that aren't started yet, by the ID of their draft.
+    pub stream_drafts: BTreeMap<String, StreamDraft>,
+    /// Rooms that are being deleted, by their IDs. The lists don't show them any more.
+    pub dropping: BTreeSet<String>,
+    /// Rooms with a change that is still being saved, by their IDs, once for each change.
+    pub saving: Vec<String>,
+    pub fresh: Option<Fresh>,
     /// Replies being written now, and those whose plan shows under the conversation instead.
     pub working: BTreeSet<String>,
+    /// Every agent at work in the room that shows, and what it does.
+    pub at_work: Vec<AtWork>,
     pub docked: BTreeSet<String>,
     pub threads: Vec<JoinHandle<()>>,
     pub queue_saves: u64,
@@ -252,7 +267,12 @@ impl RoomWindow {
             tray: None,
             leaving: false,
             live: Live::default(),
+            stream_drafts: BTreeMap::new(),
+            dropping: BTreeSet::new(),
+            saving: Vec::new(),
+            fresh: None,
             working: BTreeSet::new(),
+            at_work: Vec::new(),
             docked: BTreeSet::new(),
             threads: vec![],
             queue_saves: 0,
@@ -433,8 +453,17 @@ impl RoomWindow {
     /// Closes the question about closing, and gives the keys back to what is under it.
     fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leaving = false;
-        if self.free() { self.focus_prompt(window, cx) } else { self.top().clone().focus(window, cx) }
+        self.keys_back(window, cx);
         cx.notify();
+    }
+
+    /// Something on top was closed, so what is under it gets the keys.
+    fn keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.free() {
+            self.focus_prompt(window, cx);
+        } else if self.dialog.is_some() || !self.setup_keys(window, cx) {
+            self.top().clone().focus(window, cx);
+        }
     }
 
     /// What has the keys when nothing in it does: the layer on top, or the window itself.
@@ -460,6 +489,8 @@ impl RoomWindow {
     /// Opens a room at its latest message.
     pub fn show(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(at).cloned() else { return };
+        // A new room in which nothing was done goes away by itself.
+        let left = if at != self.open && self.untouched(cx) { self.fresh.take() } else { None };
         // A new name that is being typed belongs to the room that was open until now.
         self.renamed(true, window, cx);
         self.keep_fields(window, cx);
@@ -486,6 +517,9 @@ impl RoomWindow {
         self.take_out_draft(window, cx);
         self.look_for_repo(window, cx);
         self.focus_prompt(window, cx);
+        if let Some(left) = left {
+            self.drop_room(left, false, window, cx);
+        }
         cx.notify();
     }
 
@@ -510,6 +544,11 @@ impl RoomWindow {
     /// Adds a room that was just made and opens it.
     pub fn add_room(&mut self, room: Arc<Room>, window: &mut Window, cx: &mut Context<Self>) {
         self.rooms_changed(&room.id);
+        // It can be here already, see `room_gone`.
+        if let Some(at) = self.place(&room.id) {
+            self.take_room(room, cx);
+            return self.show(at, window, cx);
+        }
         self.rooms.insert(0, room);
         // The room that is open now is one place further.
         self.open += 1;
@@ -519,20 +558,12 @@ impl RoomWindow {
     /// A phone had a room made. What is open here stays open.
     pub fn room_made(&mut self, room: Arc<Room>, cx: &mut Context<Self>) {
         if self.place(&room.id).is_some() {
-            return;
+            return self.take_room(room, cx);
         }
         self.tell(format!("A phone started {}.", room.name), cx);
         self.rooms.insert(0, room);
         self.open += 1;
         cx.notify();
-    }
-
-    pub fn new_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let room = self.room();
-        let (folder, locked) = (room.workspace_path.clone(), room.read_only_workspace);
-        let name = format!("Room {}", self.rooms.len() + 1);
-        self.dialog = None;
-        self.work(window, cx, move |engine| Ok(engine.store.create_room(&name, folder, locked)?), Self::add_room);
     }
 
     pub fn room(&self) -> Arc<Room> {
@@ -649,6 +680,7 @@ impl RoomWindow {
             self.leave_settings(window, cx);
         } else if self.browse.renaming.is_some() {
             self.renamed(false, window, cx);
+            self.focus_prompt(window, cx);
         } else if self.drawer {
             self.hide_bar(cx);
             self.focus_prompt(window, cx);
@@ -707,15 +739,23 @@ impl RoomWindow {
 
     /// The rooms in the order of the side bar: rooms first, then workstreams.
     pub fn order(&self) -> Vec<usize> {
-        let (streams, rooms): (Vec<usize>, Vec<usize>) = (0..self.rooms.len()).partition(|at| self.rooms[*at].is_workstream());
+        let (rooms, streams) = self.listed_rooms();
         [rooms, streams].concat()
+    }
+
+    /// The rooms and the workstreams that the side bar shows.
+    pub fn listed_rooms(&self) -> (Vec<usize>, Vec<usize>) {
+        (0..self.rooms.len()).filter(|at| !self.dropping.contains(&self.rooms[*at].id)).partition(|at| !self.rooms[*at].is_workstream())
     }
 
     /// Opens the room before or after this one in the side bar.
     fn step(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.order();
+        if order.is_empty() {
+            return;
+        }
         let at = order.iter().position(|at| *at == self.open).unwrap_or(0);
-        self.show(order[(at + if on { 1 } else { order.len() - 1 }) % order.len()], window, cx);
+        self.visit(order[(at + if on { 1 } else { order.len() - 1 }) % order.len()], window, cx);
     }
 
     pub fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
@@ -734,13 +774,28 @@ impl RoomWindow {
             return cx.notify();
         }
         self.dialog = None;
-        self.focus_prompt(window, cx);
+        self.keys_back(window, cx);
         cx.notify();
     }
 
-    fn render_dialog(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    fn render_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let task = if let Some(Dialog::Task(id)) = &self.dialog { Some(id.clone()) } else { None };
+        let task = match task {
+            Some(id) => {
+                let card = self.render_task(&id, window, cx);
+                if card.is_none() {
+                    // The task is gone, for example because another room opened. An empty dialog would keep the keys.
+                    self.dialog = None;
+                    cx.notify();
+                }
+                Some(card?)
+            }
+            None => None,
+        };
         let dialog = self.dialog.as_ref()?;
         let card = match dialog {
+            Dialog::Task(_) => task?,
+            Dialog::Keep(keep) => self.render_keep(keep, cx),
             Dialog::Palette(palette) => self.render_palette(palette, window, cx),
             Dialog::Shortcuts => self.render_shortcuts(window, cx),
             Dialog::Guide => self.render_guide(window, cx),
@@ -757,7 +812,9 @@ impl RoomWindow {
         Some(
             backdrop("dialog", &self.layers.dialog)
                 .when(top, |this| this.items_start().pt((window.viewport_size().width * 0.07).max(px(OVER))))
-                .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
+                .when(matches!(dialog, Dialog::Task(_)), |this| this.items_start().pt(task_top(window.viewport_size().height)))
+                // The second click of a double click is for what opened this.
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| if event.click_count() < 2 { this.close_dialog(window, cx) }))
                 .child(div().id("dialog-card").flex().justify_center().max_w_full().occlude().on_click(|_, _, cx| cx.stop_propagation()).child(card))
                 .into_any_element(),
         )
@@ -838,18 +895,18 @@ impl RoomWindow {
         cx.notify();
     }
 
-    /// The replies at work whose plan shows under the conversation instead.
-    pub fn with_plan(room: &Room, working: &BTreeSet<String>, lines: &[LiveWork]) -> BTreeSet<String> {
+    /// The reply at work whose plan shows under the conversation instead. The plans of several agents would fill the
+    /// window there, so they stay in their replies, and the card of who is at work says how far each one is.
+    pub fn with_plan(room: &Room, working: &BTreeSet<String>, at_work: &[AtWork]) -> BTreeSet<String> {
         let has_plan = |id: &String| room.messages.iter().rev().find(|m| m.id == *id).is_some_and(|m| !m.is_group() && m.plans().iter().any(|p| !p.steps.is_empty()));
-        if lines.is_empty() { BTreeSet::new() } else { working.iter().filter(|id| has_plan(id)).cloned().collect() }
+        let with: BTreeSet<String> = if at_work.is_empty() { BTreeSet::new() } else { working.iter().filter(|id| has_plan(id)).cloned().collect() };
+        if with.len() > 1 { BTreeSet::new() } else { with }
     }
 
     fn render_room(&mut self, room: &Arc<Room>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let empty = room.messages.is_empty();
-        self.working = self.live.writing(room);
-        let lines = self.live.work(room);
-        self.docked = Self::with_plan(room, &self.working, &lines);
-        let above = self.render_above(room, &lines, cx);
+        self.docked = Self::with_plan(room, &self.working, &self.at_work);
+        let above = self.render_above(room, window, cx);
         let docked = above.is_some();
         page()
             .when(room.workstream.as_ref().is_some_and(|s| !s.goal.is_empty()) && self.panel.is_none(), |this| this.child(self.render_goal(room, window, cx)))
@@ -886,7 +943,7 @@ impl Render for RoomWindow {
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_bar(cx)))
             .on_action(cx.listener(|this, _: &NewRoom, window, cx| if this.free() { this.new_room(window, cx) }))
-            .on_action(cx.listener(|this, room: &OpenRoom, window, cx| if this.free() && let Some(at) = this.order().get(room.0) { this.show(*at, window, cx) }))
+            .on_action(cx.listener(|this, room: &OpenRoom, window, cx| if this.free() && let Some(at) = this.order().get(room.0) { this.visit(*at, window, cx) }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| if this.setup.is_none() && this.dialog.is_none() && !this.leaving { this.open_settings(Page::Agents, window, cx) }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| if matches!(this.dialog, Some(Dialog::Palette(_))) { this.close_dialog(window, cx) } else if this.free() { this.open_palette(window, cx) }))
             .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| if this.free() { this.open_dialog(Dialog::Shortcuts, window, cx) }))
@@ -901,6 +958,8 @@ impl Render for RoomWindow {
         let room = self.room();
         let away = !self.room_shows();
         self.fit(window);
+        let shown = self.shown();
+        (self.at_work, self.working) = (self.live.work(&shown), self.live.writing(&shown));
         let top = if self.github.open.is_some() { self.project_header(cx).into_any_element() } else if away { self.remote_header(cx).into_any_element() } else { self.render_header(&room, cx).into_any_element() };
         let main = if self.fits.alone { None } else { Some(if self.github.open.is_some() { self.render_github(window, cx) } else if away { self.render_remote(window, cx) } else { self.render_room(&room, window, cx) }) };
         let panel = self.panel.filter(|_| !away).map(|open| self.render_panel(open, &room, window, cx));

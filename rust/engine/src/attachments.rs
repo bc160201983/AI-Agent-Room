@@ -4,7 +4,7 @@ use crate::files::{is_private, project_path, relative_path};
 use crate::trouble::{Outcome, fail};
 use agent_room_agents::Image;
 use agent_room_core::context::js_start;
-use agent_room_core::model::{MessageRole, Room, RoomMessage};
+use agent_room_core::model::{AgentChoice, Autonomy, BranchMode, MessageRole, Room, RoomMessage, StreamRules, WorkstreamTemplate};
 use agent_room_core::store::Store;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -246,8 +246,66 @@ impl Written {
     }
 }
 
+/// A workstream that is still being set up: everything chosen and written in its form so far.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StreamDraft {
+    /// When it was last put aside.
+    pub saved_at: f64,
+    /// The room that becomes this workstream. Missing for one of its own.
+    pub room: Option<String>,
+    pub template: WorkstreamTemplate,
+    /// The kind of work is still being chosen.
+    pub choosing: bool,
+    pub name: String,
+    pub goal: String,
+    pub folder: Option<String>,
+    pub read_only: bool,
+    pub orchestrator: AgentChoice,
+    pub agent: AgentChoice,
+    pub helpers: Vec<AgentChoice>,
+    pub parallel: u32,
+    pub check: String,
+    pub branch: BranchMode,
+    pub branch_name: String,
+    pub autonomy: Autonomy,
+    pub rules: StreamRules,
+    pub measures: bool,
+    /// What stands in the other fields, by their names, just as it was typed.
+    pub fields: BTreeMap<String, String>,
+    /// The agent uses the orchestrator's model. Missing in a draft from before it was kept.
+    pub same: Option<bool>,
+    /// What its room had when the form opened. Only what was chosen differently counts when the room changed since.
+    pub given: Option<Given>,
+    /// The project and the number of the issue on GitHub that it solves.
+    pub issue: Option<(String, u64)>,
+}
+
+/// What a room gives to the form that turns it into a workstream.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Given {
+    pub name: String,
+    pub goal: String,
+    pub folder: Option<String>,
+    pub read_only: bool,
+    pub autonomy: Autonomy,
+    /// The room's own commands, by the names of their fields.
+    pub fields: BTreeMap<String, String>,
+}
+
+impl StreamDraft {
+    /// What it is called in a list.
+    pub fn title(&self) -> String {
+        let first = |text: &str| text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
+        first(&self.name).or_else(|| first(&self.goal)).unwrap_or_else(|| "New workstream".into())
+    }
+}
+
+const STREAM_DRAFTS: &str = "stream-drafts.json";
+
 /// What was typed but not sent yet, kept so that it survives closing the app.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Unsent {
     /// The message box of each room.
     pub messages: BTreeMap<String, Queued>,
@@ -256,6 +314,10 @@ pub struct Unsent {
     /// Messages for rooms on other PCs.
     pub away: BTreeMap<String, String>,
     pub github: BTreeMap<String, Written>,
+    /// Workstreams that aren't started yet, by an ID of their own. They have their own file, because versions before 2.2
+    /// don't know them and would leave them out when they save the rest.
+    #[serde(skip)]
+    pub streams: BTreeMap<String, StreamDraft>,
 }
 
 /// The rooms there are. Missing when a part of the history can't be read: a room that isn't found may still be restored.
@@ -278,11 +340,30 @@ pub fn unsent(store: &Store) -> Unsent {
         side: part("side").into_iter().filter_map(text).filter(|(room, _)| there(room)).collect(),
         away: part("away").into_iter().filter_map(text).collect(),
         github: part("github").into_iter().filter_map(|(place, written)| Some((place, serde_json::from_value::<Written>(written).ok().filter(|written| !written.is_empty())?))).collect(),
+        // Without its room, a draft becomes a workstream of its own.
+        streams: store.read_object(STREAM_DRAFTS).into_iter().filter_map(|(id, draft)| Some((id, serde_json::from_value::<StreamDraft>(draft).ok()?))).map(|(id, draft)| (id, StreamDraft { room: draft.room.clone().filter(there), ..draft })).collect(),
     }
 }
 
-pub fn save_unsent(store: &Store, unsent: &Unsent) -> Outcome<()> {
-    Ok(store.write_json("unsent.json", unsent)?)
+/// Writes what is different from what was `saved` last, and notes there what is saved now. When one of the two files
+/// can't be written, the other one still is.
+pub fn save_unsent(store: &Store, unsent: &Unsent, saved: &mut Unsent) -> Outcome<()> {
+    let mut done = Ok(());
+    if unsent.streams != saved.streams {
+        match store.write_json(STREAM_DRAFTS, &unsent.streams) {
+            Ok(()) => saved.streams.clone_from(&unsent.streams),
+            Err(error) => done = Err(error.into()),
+        }
+    }
+    let rest = |streams: &BTreeMap<String, StreamDraft>| Unsent { streams: streams.clone(), ..unsent.clone() };
+    let next = rest(&saved.streams);
+    if next != *saved {
+        match store.write_json("unsent.json", unsent) {
+            Ok(()) => *saved = next,
+            Err(error) => done = done.and(Err(error.into())),
+        }
+    }
+    done
 }
 
 /// Messages waiting for a busy room. They live apart from the room, so an agent's own saves never overwrite them.
@@ -380,13 +461,60 @@ mod tests {
             side: one(&room, "Why?"),
             away: one("pc/room", "Hello"),
             github: BTreeMap::from([("mira/Night-Sky new issue".to_owned(), Written { title: "Stars".into(), labels: vec!["bug".into()], ..Default::default() })]),
+            streams: BTreeMap::from([("d1".to_owned(), StreamDraft {
+                saved_at: 5.0,
+                room: Some(room.clone()),
+                goal: "\n Export the orders\nas CSV".into(),
+                template: WorkstreamTemplate::Quality,
+                orchestrator: AgentChoice { provider_id: agent_room_core::model::ProviderId::Gemini, model: "one".into(), ..Default::default() },
+                helpers: vec![AgentChoice { provider_id: agent_room_core::model::ProviderId::ChatGpt, ..Default::default() }],
+                parallel: 2,
+                branch: BranchMode::Local,
+                autonomy: Autonomy::High,
+                rules: StreamRules { retries: 3.0.into(), ..Default::default() },
+                // Even what can't be right yet stays as it was typed.
+                fields: one("minutes", "ten"),
+                issue: Some(("mira/Night-Sky".into(), 7)),
+                ..Default::default()
+            })]),
         };
-        save_unsent(&store, &typed).unwrap();
-        assert_eq!(unsent(&store), typed);
+        let mut saved = Unsent::default();
+        save_unsent(&store, &typed, &mut saved).unwrap();
+        assert_eq!((unsent(&store), &saved), (typed.clone(), &typed));
+        // An older version saves the rest without knowing the workstreams.
+        assert!(!store.read_object("unsent.json").contains_key("streams"));
+        store.write_json("unsent.json", &json!({ "side": { room.clone(): "Why?" } })).unwrap();
+        assert_eq!(unsent(&store), Unsent { side: one(&room, "Why?"), streams: typed.streams.clone(), ..Default::default() });
+        // Only what is different is written.
+        let fewer = Unsent { streams: BTreeMap::new(), ..typed.clone() };
+        save_unsent(&store, &fewer, &mut saved).unwrap();
+        assert_eq!((unsent(&store), &saved), (Unsent { side: one(&room, "Why?"), ..Default::default() }, &fewer));
+        // One file that can't be written holds up neither the other one nor a later save.
+        let in_the_way = |name: &str| { std::fs::remove_file(dir.path().join(name)).unwrap(); std::fs::create_dir(dir.path().join(name)).unwrap() };
+        let free = |name: &str| std::fs::remove_dir(dir.path().join(name)).unwrap();
+        in_the_way(STREAM_DRAFTS);
+        let more = Unsent { side: one(&room, "And now?"), ..typed.clone() };
+        assert!(save_unsent(&store, &more, &mut saved).is_err() && saved.streams.is_empty());
+        assert_eq!(unsent(&store).side, more.side);
+        free(STREAM_DRAFTS);
+        in_the_way("unsent.json");
+        let last = Unsent { side: one(&room, "Bye"), ..more };
+        assert!(save_unsent(&store, &last, &mut saved).is_err() && saved.side == one(&room, "And now?"));
+        free("unsent.json");
+        assert_eq!(unsent(&store).streams, typed.streams);
+        // The draft was deleted meanwhile, so it isn't in its file any more either.
+        save_unsent(&store, &Unsent { streams: BTreeMap::new(), ..last }, &mut saved).unwrap();
+        assert_eq!((unsent(&store).streams.len(), unsent(&store).side), (0, one(&room, "Bye")));
+        assert_eq!(typed.streams["d1"].title(), "Export the orders");
+        assert_eq!((StreamDraft { name: "Orders".into(), goal: "x".into(), ..Default::default() }.title(), StreamDraft::default().title()), ("Orders".into(), "New workstream".into()));
         // Empty and damaged ones, and rooms that are gone, are left out. The rest stays.
         store.write_json("unsent.json", &json!({ "messages": { "gone": { "id": "", "text": "x", "files": [] }, room.clone(): { "text": 1 } }, "side": { "gone": "x", room.clone(): " " }, "away": { "pc/room": "Hello", "pc/two": 2 }, "github": { "a#1": { "text": "Thanks" }, "a#2": { "text": " " }, "a#3": 3 } })).unwrap();
         assert_eq!(unsent(&store), Unsent { away: one("pc/room", "Hello"), github: BTreeMap::from([("a#1".to_owned(), Written { text: "Thanks".into(), ..Default::default() })]), ..Default::default() });
+        // A draft whose room is gone stays, and one that can't be read is left out.
+        store.write_json(STREAM_DRAFTS, &json!({ "a": { "goal": "Go", "room": "gone" }, "b": 3, "c": { "parallel": "many" } })).unwrap();
+        assert_eq!(unsent(&store).streams, BTreeMap::from([("a".to_owned(), StreamDraft { goal: "Go".into(), ..Default::default() })]));
         store.write_json("unsent.json", &json!({ "messages": 3 })).unwrap();
+        store.write_json(STREAM_DRAFTS, &json!([])).unwrap();
         assert_eq!(unsent(&store), Unsent::default());
     }
 

@@ -821,6 +821,17 @@ impl Room {
         self.workstream.as_ref().or(self.put_away.as_ref())
     }
 
+    /// Nobody has said anything in this room yet, also not beside its chat. A workstream has its goal.
+    pub fn nobody_wrote(&self) -> bool {
+        let beside = self.workstream.iter().chain(&self.put_away).any(|stream| !stream.side.is_empty()) || self.side.as_ref().is_some_and(|side| !side.is_empty());
+        self.messages.is_empty() && !beside && !self.is_workstream()
+    }
+
+    /// Whether anything in it is different from what it was. Saving it alone is no change.
+    pub fn changed_since(&self, made: &Room) -> bool {
+        Room { updated_at: made.updated_at, revision: made.revision, ..self.clone() } != *made
+    }
+
     /// A room of its own kind: always a workstream, never switched off.
     pub fn is_workstream(&self) -> bool {
         self.workstream.as_ref().is_some_and(|s| s.in_room != Some(true))

@@ -283,7 +283,11 @@ impl RoomWindow {
         let name = self.room().name.clone();
         let state = cx.new(|cx| InputState::new(window, cx).default_value(name));
         cx.subscribe_in(&state, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.renamed(true, window, cx),
+            InputEvent::PressEnter { .. } => {
+                this.renamed(true, window, cx);
+                // Its field is gone, and shortcuts only work when something has the keyboard.
+                this.focus_prompt(window, cx);
+            }
             InputEvent::Blur => this.renamed(true, window, cx),
             _ => {}
         })

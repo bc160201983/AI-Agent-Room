@@ -233,12 +233,19 @@ fn tells_the_times_of_another_pc_by_this_clock() {
     let message = json!({ "id": "m", "role": "assistant", "content": "", "timestamp": behind - 10_000.0, "steps": [step] });
     let mut run = agent_room_core::work::LiveRun::new("r".into(), behind - 10_000.0, ProviderId::Claude);
     run.status("Reading".into(), behind - 5000.0);
-    let mut full = FullRoom { room: room("a", json!({ "messages": [message] })), run: Some(run), commands: vec![], busy: true, earlier: 0, clock: behind.into() };
+    let task = json!({ "id": "t", "number": 1, "title": "Fix", "startedAt": behind - 7000.0, "stoppedAt": behind - 4000.0, "finishedAt": behind - 6000.0, "gate": { "at": behind - 3000.0 } });
+    let stream = json!({ "tasks": [task] });
+    let mut full = FullRoom { room: room("a", json!({ "messages": [message], "workstream": stream, "putAway": stream })), run: Some(run), commands: vec![], busy: true, earlier: 0, clock: behind.into() };
     by_our_clock(&mut full);
     let ago = |time: f64| ((now_ms() - time) / 1000.0).round();
     let (message, run) = (&full.room.messages[0], full.run.unwrap());
     let step = &message.steps()[0];
     assert_eq!((ago(*message.timestamp), ago(*step.started_at), ago(*step.finished_at.unwrap()), ago(run.start), run.status_at.map(ago)), (10.0, 9.0, 8.0, 10.0, Some(5.0)));
+    for stream in [&full.room.workstream, &full.room.put_away] {
+        let task = &stream.as_ref().unwrap().tasks[0];
+        let times = [task.started_at, task.stopped_at, task.finished_at, task.gate.as_ref().map(|gate| gate.at)];
+        assert_eq!(times.map(|time| ago(*time.unwrap())), [7.0, 4.0, 6.0, 3.0]);
+    }
 }
 
 #[test]

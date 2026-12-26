@@ -6,7 +6,7 @@ use crate::figures::worth;
 use crate::format::{short_date, usd};
 use crate::glyphs as glyph;
 use crate::icons::{icon, mark, sign, state_icon};
-use crate::menu::tab;
+use crate::menu::{small, tab};
 use crate::text::answer;
 use crate::theme::*;
 use crate::topbar::state_color;
@@ -17,6 +17,7 @@ use agent_room_core::ledger::Totals;
 use agent_room_core::model::*;
 use agent_room_core::work::duration;
 use agent_room_core::workstream::*;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -28,7 +29,7 @@ pub enum View {
     Insights,
 }
 
-fn state_title(state: &TaskStatus) -> &str {
+pub fn state_title(state: &TaskStatus) -> &str {
     match state {
         TaskStatus::Doing => "In progress",
         TaskStatus::Blocked => "Blocked",
@@ -46,7 +47,7 @@ fn matching(tasks: &[WorkstreamTask], state: &TaskStatus, query: &str, running: 
 }
 
 /// Whether the task's work passed its check and went in, and whether that is a problem.
-fn gate_text(gate: &TaskGate) -> (&'static str, bool) {
+pub fn gate_text(gate: &TaskGate) -> (&'static str, bool) {
     // Without a check, what the reviewer said is what decided.
     match gate.review.as_ref().map(|r| &r.verdict).filter(|_| gate.check == GateCheck::None && gate.outcome != GateOutcome::Empty) {
         Some(Verdict::Approved) if gate.outcome == GateOutcome::In => return ("Approved", false),
@@ -117,19 +118,19 @@ impl RoomWindow {
             }
             View::Board => {
                 // As many beside each other as fit, so that a title never becomes a tower of single words.
-                let room = if self.fits.alone { self.fits.top() } else { self.fits.panel };
+                let width = if self.fits.alone { self.fits.top() } else { self.fits.panel };
                 let columns: Vec<_> = groups
                     .iter()
                     .filter(|(found, state)| *state != TaskStatus::Blocked || !found.is_empty())
                     .map(|(found, state)| {
-                        let cards: Vec<_> = found.iter().map(|at| self.task_card(&tasks[*at], state, cx)).collect();
+                        let cards: Vec<_> = found.iter().map(|at| self.task_card(room, &tasks[*at], state, cx)).collect();
                         div()
                             .min_w_0()
                             .child(div().flex().items_center().gap(px(8.)).h(px(24.)).child(sign(state_title(state).to_owned(), state_hue(state))).child(div().text_size(SMALL).text_color(c(MUTED)).child(found.len().to_string())))
                             .children(cards)
                     })
                     .collect();
-                let beside = if room < 300.0 { 1 } else if room < 620.0 { 2 } else { columns.len() as u16 };
+                let beside = if width < 300.0 { 1 } else if width < 620.0 { 2 } else { columns.len() as u16 };
                 div().grid().grid_cols(beside).items_start().gap_x(px(12.)).gap_y(px(16.)).children(columns)
             }
         };
@@ -204,11 +205,17 @@ impl RoomWindow {
                     .child(div().flex_none().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(FAINT)).child(task_name(task).to_string()))
                     .children(task.agent.as_ref().map(|agent| mark(agent, 14.0).when(done, |this| this.opacity(0.55)))),
             )
-            .when(open, |this| this.child(self.task_details(task, cx).pl(px(32.)).pr(px(12.)).pb(px(12.))))
+            .children(self.now_line(&task.id).filter(|_| !open).map(|line| line.pl(px(32.)).pr(px(8.)).pb(px(6.))))
+            .when(open, |this| {
+                let id = task.id.clone();
+                let whole = small("open-task", "Open the whole task", false).child(icon(glyph::MAXIMIZE_2, 13.0, MUTED)).child("Open the whole task").on_click(cx.listener(move |this, _, window, cx| this.show_task(&id, window, cx)));
+                this.child(self.task_details(task, cx).pl(px(32.)).pr(px(12.)).pb(px(8.))).child(div().flex().pl(px(32.)).pb(px(12.)).child(whole))
+            })
     }
 
-    fn task_card(&mut self, task: &WorkstreamTask, state: &TaskStatus, cx: &mut Context<Self>) -> Div {
-        let open = self.task.as_ref() == Some(&task.id);
+    fn task_card(&mut self, room: &Room, task: &WorkstreamTask, state: &TaskStatus, cx: &mut Context<Self>) -> Div {
+        let id = task.id.clone();
+        let done = if *state == TaskStatus::Done { Self::done_in_task(room, &task.id) } else { None };
         div()
             .mt(px(8.))
             .border_1()
@@ -219,15 +226,16 @@ impl RoomWindow {
             .hover(|s| s.border_color(c(EDGE_STRONG)))
             .child(
                 pressable(SharedString::from(format!("card-{}", task.id)), task.title.clone())
-                    .aria_expanded(open)
                     .px(px(12.))
                     .py(px(8.))
                     .line_height(px(19.))
-                    .on_click(self.open_task(task, cx))
+                    .tooltip(tip(format!("Open {}", task_name(task))))
+                    // A card is too narrow to read in, so the task opens over the window.
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_task(&id, window, cx)))
                     .child(div().when(*state == TaskStatus::Done, |this| this.text_color(c(SOFT))).child(task.title.clone()))
-                    .child(div().flex().items_center().justify_between().min_h(px(18.)).mt(px(4.)).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(FAINT)).child(task_name(task).to_string()).children(task.agent.as_ref().map(|agent| mark(agent, 14.0)))),
+                    .child(div().flex().items_center().justify_between().min_h(px(18.)).mt(px(4.)).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(FAINT)).child(task_name(task).to_string()).children(done.map(|done| div().flex_1().min_w_0().px(px(8.)).truncate().font_family(cx.theme().font_family.clone()).child(done))).children(task.agent.as_ref().map(|agent| mark(agent, 14.0))))
+                    .children(self.now_line(&task.id).map(|line| line.mt(px(4.)))),
             )
-            .when(open, |this| this.child(self.task_details(task, cx).px(px(12.)).pb(px(12.))))
     }
 
     fn task_details(&mut self, task: &WorkstreamTask, cx: &mut Context<Self>) -> Div {
@@ -281,7 +289,7 @@ impl RoomWindow {
     }
 }
 
-fn state_hue(state: &TaskStatus) -> Hue {
+pub fn state_hue(state: &TaskStatus) -> Hue {
     match state {
         TaskStatus::Doing => BLUE,
         TaskStatus::Blocked => AMBER,
@@ -305,7 +313,7 @@ fn facts_of(task: &WorkstreamTask) -> Option<Div> {
     (!facts.is_empty()).then(|| div().text_size(SMALL).text_color(c(FAINT)).child(facts.join(" · ")))
 }
 
-fn proof_glyph(kind: &ProofKind) -> crate::icons::Glyph {
+pub fn proof_glyph(kind: &ProofKind) -> crate::icons::Glyph {
     match kind {
         ProofKind::Review => glyph::SHIELD_CHECK,
         ProofKind::Command | ProofKind::Check => glyph::TERMINAL,

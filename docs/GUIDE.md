@@ -11,7 +11,7 @@ Install the app from the [latest release](https://github.com/bc160201983/AI-Agen
 1. Open **Settings** and choose how to connect each agent. Installed CLIs use their own model and effort defaults on a fresh setup. You can select a model or type an ID. A green dot means configuration was detected. Use **Test** to check a connection. **Settings → Manage agents** shows whether each CLI is signed in, its plan limits and its models. See [Managing agents](#managing-agents).
 2. **Test** and **Fetch list** use the current draft. **Cancel** discards it. A connection test can send a real request to your chosen provider. Save settings when ready.
 3. Attach individual files with **+** or open a project to give agents access to its files. Requests, attachments, selected evidence and relevant command output may be shared with providers involved in the task.
-4. Choose a mode in the message box. Check the recipients and press **Enter** to send. **Ctrl + N** opens a new room. Room drafts, selected files and terminal logs stay separate for each room.
+4. Choose a mode in the message box. Check the recipients and press **Enter** to send. **Ctrl + N** opens a new room. Room drafts, selected files and terminal logs stay separate for each room. To close a new room again, choose the X beside its name. See [Drafts](#drafts).
 
 | Mode | How it works |
 | --- | --- |
@@ -31,9 +31,13 @@ Use a workstream for work that needs several tasks. An orchestrator plans them, 
 2. Pick the kind of work. This sets how the orchestrator plans. **Quality and risk check** also suggests a goal.
 3. Describe the goal, choose the folder and the models, and set the autonomy. Choose the team and where the work goes (below). Then choose **Start workstream**.
 
+Closing the form with something written in it asks whether to keep it as a draft. See [Drafts](#drafts).
+
 To carry on from a conversation, open **Room actions** (•••) in a room and choose **Turn into workstream**. The same setup opens, filled in from the room: its name, folder and lead. If the room runs commands without asking, the autonomy starts at **Full access**. The room keeps its conversation, changes and memory, and moves under **Workstreams**. The orchestrator reads the earlier conversation as background, and a marker in the chat shows where the workstream began. This can't be undone, and a workstream can't be forked. To keep the room as it is, fork it first and turn the fork into a workstream.
 
-It runs on this computer, in the folder you choose, while the app is open. The goal stays at the top. While it works, the sidebar shows each agent under the workstream with the task it is on. **Tasks** shows the work as a list, a board or insights with estimated cost and time. Open a task to see which agent did it, whether its work passed the check, what the agent reported, jump to it in the chat or run it again.
+It runs on this computer, in the folder you choose, while the app is open. The goal stays at the top. While it works, the sidebar shows each agent under the workstream with the task it is on. **Tasks** shows the work as a list, a board or insights with estimated cost and time. Select a task in the list to see which agent did it, whether its work passed the check, what the agent reported, jump to it in the chat or run it again.
+
+A click on a card of the **Board** opens the whole task over the window: what its agent does this moment, what there was to do, the result, the evidence and the review, every step it took and every file it changed, with its time and tokens beside them. The arrows go to the task before and after it. **Show in the chat** jumps to its reply, and **Ask the orchestrator about it** starts a message about it. The same view opens from **Open the whole task** in the list, from an agent at work above the message box, and from the name of a task in the chat.
 
 ### Team, checks and branches
 
@@ -93,6 +97,17 @@ Waiting messages are saved with their attached files, so they are still there af
 
 In the Rust app, Claude Code, Codex and Antigravity go on in the same conversation after your next message, a stop, a pause or a restart of the app, so they don't read everything again. See [Going on where an agent was](../rust/README.md#going-on-where-an-agent-was).
 
+Point at a message of yours to copy it, or to edit it and send it again.
+
+## Drafts
+
+What you begin and don't start isn't lost, in the Rust app:
+
+- **A new workstream.** If you close its form, or the one of **Turn into workstream**, after writing or choosing something, the app asks: **Save as draft**, **Keep editing** or **Discard**. A draft stands under **Workstreams** in the sidebar with everything you chose. Click it to go on, or point at it and choose the bin to delete it. Starting the workstream removes its draft. If the app closes while the form is open, a draft is kept by itself.
+- **A new room.** If you wrote something in it or changed its settings and then open another room, or choose the X beside its name, the app asks the same. As a draft it stays under **Rooms**. A new room in which you did nothing goes away by itself when you leave it.
+
+A room in which nobody has written yet shows **Draft** in the sidebar.
+
 ## Attaching files
 
 Click **+** and choose **Add files or photos** to pick one or more files, drag files into chat from your desktop or the Workspace sidebar, or paste a screenshot into the message box. You can attach files without opening a project. Click a filename to preview it or use **×** to remove it. Sending files with no message asks the agents to review them.
@@ -115,7 +130,9 @@ In **Council**, use **Compare** to follow all responses at once. Choose **Focus*
 
 While a room works, the sidebar shows each working agent under it, with what it is doing now. That is the step it is on, such as **Reading src/cart.ts** or **Running npm test**, or **Waiting for your approval** when a command needs your answer. Without a step, it shows **Thinking** or **Writing an answer**. In **Council** and **War Room**, each agent still answering has its own line. The lines stay up to date while you work in another room, and go away when the run ends. A workstream shows each agent's task instead.
 
-In the room itself, a line above the message box says what is happening now, with a timer that counts up from when that step started, such as **Running npm test 1m 12s**. When more than one agent is working, it says how many more. Click it to see every agent's line and timer, the run's status, and how long the run has taken. If the agent keeps a plan, the Plan card sits just above the line while it works, and goes back into its reply when the run ends. Between steps, the line names the plan step the agent is on.
+In the room itself, a card above the message box shows who is at work. For each agent it says which task it is on, what it does this moment and since when, such as **Running npm test 1m 12s**, and under that what it wrote or did last. In a workstream each task has its own line, so an agent with two tasks is there twice, and the top of the card says how many tasks are done. Between steps, a line names the plan step the agent is on. If an agent hasn't shown anything for more than three minutes, the line says so. Click a line to open its task, or to go to what the agent writes. Click the top of the card to fold it into one line, and again to open it. In a low window it starts folded. While one agent works and keeps a plan, the Plan card sits just above, and goes back into its reply when the run ends. The plans of several agents stay in their replies.
+
+In the chat, a reply that is being written says **Working**, and its last line shows what the agent does and for how long while it is between steps.
 
 Choose **Stop** to end the current run. You can retry unfinished responses individually. If you stop a retry before it finishes, the app restores any previous answer and comparison.
 

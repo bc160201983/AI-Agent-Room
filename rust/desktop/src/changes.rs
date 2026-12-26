@@ -156,9 +156,10 @@ impl RoomWindow {
         diff_lines(id, lines, height, cx)
     }
 
-    /// `named` says which agent made the change, when the reply around it doesn't.
-    pub fn render_change(&mut self, room: &Room, change: &DiffProposal, named: bool, compact: bool, cx: &mut Context<Self>) -> Div {
-        let key = format!("change:{}", change.id);
+    /// One change as a card. Each `place` that shows it remembers for itself whether the diff is open. `named` says which
+    /// agent made the change, when the reply around it doesn't.
+    pub fn render_change(&mut self, room: &Room, change: &DiffProposal, place: &str, named: bool, compact: bool, cx: &mut Context<Self>) -> Div {
+        let key = format!("{place}:{}", change.id);
         let open = self.flipped(&key) == compact;
         let (glyph, kind) = match change_kind(change) {
             ChangeKind::Create => (glyph::FILE_PLUS_2, Some(("New file", MUTED))),

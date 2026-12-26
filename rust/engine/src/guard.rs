@@ -487,7 +487,19 @@ impl Run {
             words += &format!(" These could not be: {}.", open.join(", "));
         }
         if !plan.check.is_empty() {
-            let ran = crate::terminal::run_command(&plan.check, folder, Duration::from_secs(15 * 60), &self.cancel, &|_, _| {})?;
+            // It shows with the task's work, so nobody thinks that all agents are silent meanwhile.
+            let room = self.room()?;
+            let reply = room.messages.iter().rev().find(|m| crate::stream::on_task(m, &task.id)).cloned();
+            let by = reply.as_ref().and_then(|m| m.provider_id.clone()).or_else(|| task.agent.clone()).unwrap_or_default();
+            let ran = match reply {
+                Some(reply) => {
+                    let reply: crate::run::Live = std::sync::Arc::new(reply.into());
+                    let ran = self.run_check(folder, &by, plan, &self.track(&reply, Some(&task.id), None))?;
+                    self.update(&reply)?;
+                    ran
+                }
+                None => crate::terminal::run_command(&plan.check, folder, Duration::from_secs(15 * 60), &self.cancel, &|_, _| {})?,
+            };
             self.check()?;
             words += if ran.passed() { " The check passes again." } else { " The check still fails without them." };
         }

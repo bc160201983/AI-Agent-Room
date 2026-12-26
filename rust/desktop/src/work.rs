@@ -9,6 +9,7 @@ use crate::window::{RoomWindow, mono, pressable, tip};
 use agent_room_core::catalog::short_label;
 use agent_room_core::changes::{ChangeKind, change_kind};
 use agent_room_core::model::*;
+use agent_room_core::rooms::now_ms;
 use agent_room_core::work::*;
 use gpui_kit::base::SelectableText;
 use gpui_kit::prelude::FluentBuilder;
@@ -80,22 +81,23 @@ impl RoomWindow {
             .child(title)
     }
 
-    /// `named` shows the agent on every row. A reply by one agent already says who it is.
-    pub fn render_work(&self, room: &Room, message: &RoomMessage, changes: &[usize], named: bool, cx: &Context<Self>) -> Option<Div> {
+    /// `named` shows the agent on every row. A reply by one agent already says who it is. Of a long list, only the last
+    /// `count` steps show at first.
+    pub fn render_work(&self, room: &Room, message: &RoomMessage, changes: &[usize], named: bool, count: usize, cx: &Context<Self>) -> Option<Div> {
         let steps = message.steps();
         let first = steps.first()?;
         let (key, all_key) = (format!("work:{}", message.id), format!("all:{}", message.id));
         let (open, all) = (!self.flipped(&key), self.flipped(&all_key));
         let live = self.working.contains(&message.id);
-        let recent = visible_steps(steps, live, 4);
+        let recent = visible_steps(steps, live, count);
         let hidden = steps.len() - recent.len();
         let shown: Vec<&WorkStep> = if all { steps.iter().collect() } else { recent };
         let named = named || steps.iter().any(|s| s.provider_id != first.provider_id);
         let change = |step: &WorkStep| step.proposal_id.as_ref().and_then(|id| changes.iter().map(|i| &room.diff_proposals[*i]).find(|p| p.id == *id));
-        let count = if steps.len() == 1 { "1 step".to_owned() } else { format!("{} steps", steps.len()) };
+        let length = if steps.len() == 1 { "1 step".to_owned() } else { format!("{} steps", steps.len()) };
         Some(
             div()
-                .child(self.quiet_line(key.clone(), open, "Activity", cx).child(count).child(div().min_w_0().truncate().text_color(c(FAINT)).child(summary(steps))))
+                .child(self.quiet_line(key.clone(), open, "Activity", cx).child(length).child(div().min_w_0().truncate().text_color(c(FAINT)).child(summary(steps))))
                 .when(open, |this| {
                     this.child(
                         hanging(key)
@@ -120,7 +122,9 @@ impl RoomWindow {
             None if state == StepState::Stopped => "Stopped",
             None => step.detail.as_deref().unwrap_or_default(),
         };
-        let took = step.finished_at.map(|end| *end - *step.started_at).filter(|ms| *ms >= 1000.0).map(duration).unwrap_or_default();
+        // A step that runs counts on.
+        let until = if running { Some(now_ms()) } else { step.finished_at.map(|end| *end) };
+        let took = until.map(|end| end - *step.started_at).filter(|ms| *ms >= 1000.0).map(duration).unwrap_or_default();
         let result = [detail, &took].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         let title = step.command.as_deref().map_or_else(|| step.target.clone(), visible_command);
         let verb = match change {

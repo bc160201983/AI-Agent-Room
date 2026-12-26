@@ -5,11 +5,13 @@
 use crate::figures::{percent, worth};
 use crate::format::{capitalized, grouped, plural, usd};
 use crate::glyphs as glyph;
-use crate::icons::{Glyph, icon, mark, mark_tile};
+use crate::dock::{one_line, since};
+use crate::icons::{Glyph, icon, mark, mark_tile, picture_sign, spinner};
 use crate::text::answer;
 use crate::menu::{Item, Menu, button, sheet, words};
 use crate::theme::*;
-use crate::window::{RoomWindow, pressable, tip};
+use crate::composer::Draft;
+use crate::window::{RoomWindow, pressable, small_button, tip};
 use agent_room_core::catalog::short_label;
 use agent_room_core::changes::proposal_folder_issue;
 use agent_room_core::ledger::Totals;
@@ -148,13 +150,34 @@ impl RoomWindow {
                     .flex()
                     .flex_col()
                     .items_end()
-                    .child(said(self.marked_text(format!("said-{}", message.id), message.content.clone())))
+                    .child(self.said_by_user(message, cx))
                     .when(!files.is_empty(), |this| this.child(div().flex().items_center().gap(px(6.)).max_w(relative(0.85)).mt(px(6.)).text_size(SMALL).text_color(c(MUTED)).child(icon(glyph::PAPERCLIP, 14.0, MUTED)).child(div().min_w_0().truncate().child(files))))
                     .into_any_element()
             }
             MessageRole::System => note(glyph::CIRCLE_ALERT, PROBLEM, self.marked_text(format!("system-{}", message.id), message.content.clone())).text_color(c(PROBLEM)).into_any_element(),
             _ => self.reply(room, message, cx).into_any_element(),
         }
+    }
+
+    /// The user's own words, with what can be done with them once more.
+    fn said_by_user(&mut self, message: &RoomMessage, cx: &Context<Self>) -> Stateful<Div> {
+        let key = format!("copy-{}", message.id);
+        let copied = self.copied.as_ref() == Some(&key);
+        let text = message.content.clone();
+        // They show when the pointer is over the message, or when Tab reaches them.
+        let quiet = |button: Stateful<Div>| button.opacity(if copied { 1.0 } else { 0.0 }).group_hover("said", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0));
+        // The message box of another PC's room is its own.
+        let again = self.remote.is_none().then(|| {
+            quiet(small_button(SharedString::from(format!("again-{}", message.id)), glyph::PENCIL, 13.0, "Edit and send again")).on_click(cx.listener(move |this, _, window, cx| {
+                let room = this.room().id.clone();
+                if this.prompt_text(cx).trim() != text.trim() {
+                    this.give_back(&room, Draft { text: text.clone(), files: vec![] }, window, cx);
+                }
+                this.focus_prompt(window, cx);
+            }))
+        });
+        let tools = div().flex().flex_none().gap(px(2.)).pb(px(6.)).child(quiet(self.copy_button(key, "Copy", &message.content, cx))).children(again);
+        div().id(SharedString::from(format!("mine-{}", message.id))).group("said").w_full().flex().items_end().justify_end().gap(px(6.)).child(tools).child(said(self.marked_text(format!("said-{}", message.id), message.content.clone())))
     }
 
     fn reply(&mut self, room: &Room, message: &RoomMessage, cx: &mut Context<Self>) -> Div {
@@ -172,7 +195,7 @@ impl RoomWindow {
         let writing = self.live.runs.get(&room.id).filter(|_| live).and_then(|run| run.texts.get(&message.id)).filter(|text| !text.is_empty() && **text != message.content).cloned();
         let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(8.));
         if !group {
-            body = body.child(self.reply_heading(message, &name, cx));
+            body = body.child(self.reply_heading(room, message, &name, live, cx));
         }
         if let Some(fallback) = &message.is_fallback {
             body = body.child(note(glyph::REFRESH_CW, ASK, format!("Auto-fallback from {}: {}", short_label(&fallback.from), fallback.reason)));
@@ -190,7 +213,7 @@ impl RoomWindow {
             if !self.docked.contains(&message.id) {
                 body = body.children(self.render_plans(message, message.provider_id.as_ref(), cx));
             }
-            body = body.children(self.render_work(room, message, &changes, false, cx));
+            body = body.children(self.render_work(room, message, &changes, false, 4, cx));
             for sent in message.notes.iter().flatten() {
                 body = body.child(
                     div().flex().flex_col().items_end().child(said(SelectableText::new(SharedString::from(format!("note-{}", sent.id)), sent.text.clone()))).child(div().mt(px(6.)).text_size(SMALL).text_color(c(MUTED)).child(format!("Sent while {name} worked"))),
@@ -203,8 +226,11 @@ impl RoomWindow {
             if let Some(writing) = &writing {
                 let text = self.answer_text(&format!("live-{}", message.id), writing);
                 body = body.child(answer(SharedString::from(format!("live-{}", message.id)), text, 14.0, cx));
-            } else if message.content.is_empty() && changes.is_empty() && (live || !finished) {
-                body = body.child(div().text_color(c(MUTED)).child(if live { "Waiting for response…" } else { "Stopped before a response arrived." }));
+            }
+            if live {
+                body = body.children(self.still_there(message, writing.is_some()));
+            } else if message.content.is_empty() && changes.is_empty() && !finished {
+                body = body.child(div().text_color(c(MUTED)).child("Stopped before a response arrived."));
             }
         }
         if let Some(reason) = stop_reason(message).filter(|_| !live) {
@@ -227,7 +253,7 @@ impl RoomWindow {
                     let change = &room.diff_proposals[*at];
                     let named = group || Some(&change.proposed_by) != message.provider_id.as_ref();
                     let compact = group || (room.workstream.is_some() && change.status != ProposalStatus::Pending) || change.status == ProposalStatus::Withdrawn;
-                    self.render_change(room, change, named, compact, cx)
+                    self.render_change(room, change, "change", named, compact, cx)
                 })
                 .collect();
             body = body.child(div().flex().flex_col().gap(px(8.)).pt(px(4.)).children(cards));
@@ -284,7 +310,21 @@ impl RoomWindow {
             .when(!others.is_empty(), |this| this.child(if busy { rescue } else { rescue.on_click(cx.listener(move |this, _, window, cx| this.call_everyone(Some(id.clone()), window, cx))) }))
     }
 
-    fn reply_heading(&self, message: &RoomMessage, name: &str, cx: &Context<Self>) -> Stateful<Div> {
+    /// The line at the end of a reply where nothing moves by itself: what the agent does between two steps, also when it
+    /// `wrote` something before.
+    fn still_there(&self, message: &RoomMessage, wrote: bool) -> Option<Div> {
+        let one = self.at_work.iter().find(|one| one.message.as_ref() == Some(&message.id));
+        let (now, at) = match one {
+            Some(one) if one.thinking => (one_line(&one.now), one.since),
+            // Before its first step.
+            None if !wrote && message.steps().is_empty() && message.content.is_empty() => ("Thinking".to_owned(), *message.timestamp),
+            // A step that runs has its own row, and the orchestrator waits for agents who have theirs.
+            _ => return None,
+        };
+        Some(div().flex().items_center().gap(px(8.)).min_h(px(24.)).text_size(BASE).text_color(c(MUTED)).child(spinner(13.0, self.beat)).child(div().min_w_0().truncate().child(now)).child(div().flex_none().text_size(SMALL).text_color(c(FAINT)).child(since(at))))
+    }
+
+    fn reply_heading(&self, room: &Room, message: &RoomMessage, name: &str, live: bool, cx: &Context<Self>) -> Stateful<Div> {
         let (short, full) = facts(message, self.usage.sums.messages.get(&message.id));
         let by = match (&message.workstream, &message.agent_role) {
             (Some(by), _) if by.by == StreamPart::Orchestrator => "Orchestrator".to_owned(),
@@ -302,7 +342,14 @@ impl RoomWindow {
             .min_h(px(28.))
             .mb(px(-6.))
             .child(div().flex_none().text_size(READ).font_weight(FontWeight::MEDIUM).child(name.to_owned()))
-            .when(!by.is_empty(), |this| this.child(quiet().child(by)))
+            .when(!by.is_empty(), |this| {
+                // A task opens from its name.
+                let task = message.workstream.as_ref().and_then(|w| w.task_id.clone()).filter(|id| room.board().is_some_and(|stream| stream.tasks.iter().any(|t| t.id == *id)));
+                this.child(match task {
+                    Some(task) => pressable(SharedString::from(format!("of-task-{}", message.id)), format!("Open {by}")).min_w_0().truncate().text_size(BASE).text_color(c(MUTED)).hover(|s| s.text_color(c(TEXT)).underline()).tooltip(tip("Open this task")).on_click(cx.listener(move |this, _, window, cx| this.show_task(&task, window, cx))).child(by).into_any_element(),
+                    None => quiet().child(by).into_any_element(),
+                })
+            })
             .when_some(model, |this, model| this.child(quiet().child(model.to_owned())))
             .child(div().flex_1())
             .when(!message.content.is_empty(), |this| {
@@ -313,7 +360,8 @@ impl RoomWindow {
                 let id = message.id.clone();
                 this.child(crate::window::small_button(SharedString::from(format!("fork-{id}")), glyph::GIT_FORK, 14.0, "Fork from here").opacity(0.0).group_hover("heading", |s| s.opacity(1.0)).focus_visible(|s| ring(s).opacity(1.0)).on_click(cx.listener(move |this, _, window, cx| this.fork(Some(id.clone()), window, cx))))
             })
-            .when(!short.is_empty(), |this| this.child(div().id(SharedString::from(format!("facts-{}", message.id))).flex_none().text_size(BASE).text_color(c(MUTED)).tooltip(tip(full)).child(short)))
+            .when(live, |this| this.child(picture_sign(glyph::CIRCLE_DOT, "Working", BLUE)))
+            .when(!live && !short.is_empty(), |this| this.child(div().id(SharedString::from(format!("facts-{}", message.id))).flex_none().text_size(BASE).text_color(c(MUTED)).tooltip(tip(full)).child(short)))
     }
 
     fn consultation(&mut self, consultation: &ConsultationEvent, cx: &Context<Self>) -> Div {

@@ -7,6 +7,10 @@ Each section below is also the notes for that version's GitHub release.
 ### New
 
 - **The side chat is the orchestrator itself.** Where a room has an orchestrator, the panel is now called **Orchestrator**. Before, a second conversation with the same model answered there, which knew only the goal, the tasks and the latest messages. Now the one that runs the work answers: it knows its plan, what it read and said, and what each agent is doing right now. It also remembers in its work what you said there. What you ask it to change goes into the work at its next step, as before.
+- **The chat shows what is going on.** A card above the message box lists every agent at work with its task, what it does this moment, for how long, and what it wrote or did last. An agent with two tasks is there twice. Replies that are being written say **Working**, and their last line keeps moving between steps, where it only said **Waiting for response…** before. If an agent shows nothing new for more than three minutes, the card says so.
+- **A task opens large.** A click on a card of the **Board** opens the whole task over the window: what happens now, what to do, the result, evidence and review, every step and changed file, time and tokens. It opens from the list, the card above the message box and the chat too.
+- **Drafts.** Closing a new workstream or a new room with something in it asks whether to save it as a draft or discard it. Drafts are in the sidebar and survive a restart. A new room in which you did nothing goes away by itself when you leave it.
+- **Your own messages** can be copied, and edited and sent again.
 
 ### Fixes
 

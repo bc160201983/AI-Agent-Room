@@ -14,6 +14,7 @@ use agent_room_core::rules::{better_by, usual_rules};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::collections::BTreeMap;
 
 /// The parts of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,32 @@ impl RuleFields {
             run: list(commands.run, "One per line, for example\nnpm run bench", window, cx),
             ask: list(commands.ask, "One per line, for example\ngit push", window, cx),
             rules,
+        }
+    }
+
+    /// The fields that are written in, by their names.
+    fn lines(&self) -> [(&'static str, &Entity<InputState>); 5] {
+        [("minutes", &self.minutes), ("spend", &self.spend), ("bench", &self.bench), ("label", &self.label), ("tolerance", &self.tolerance)]
+    }
+
+    /// What stands in every field, just as it was typed.
+    pub fn typed(&self, cx: &App) -> BTreeMap<String, String> {
+        let lines = self.lines().map(|(name, state)| (name.to_owned(), state.read(cx).value().to_string()));
+        let lists = [("run", &self.run), ("ask", &self.ask)].map(|(name, state)| (name.to_owned(), state.read(cx).value().to_string()));
+        lines.into_iter().chain(lists).collect()
+    }
+
+    /// Puts that back.
+    pub fn write(&self, typed: &BTreeMap<String, String>, window: &mut Window, cx: &mut Context<RoomWindow>) {
+        for (name, state) in self.lines() {
+            if let Some(text) = typed.get(name) {
+                state.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            }
+        }
+        for (name, state) in [("run", &self.run), ("ask", &self.ask)] {
+            if let Some(text) = typed.get(name) {
+                state.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            }
         }
     }
 

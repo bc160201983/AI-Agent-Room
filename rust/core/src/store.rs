@@ -127,6 +127,17 @@ impl Store {
         self.rooms.remove(id)
     }
 
+    /// Does the same if the room still is as it has to be, and says whether it did. No change comes in between.
+    pub fn remove_if(&self, id: &str, may: impl FnOnce(&Room) -> bool) -> Result<bool> {
+        let mut kept = self.kept();
+        if !self.current(&mut kept, id)?.is_some_and(|room| may(&room)) {
+            return Ok(false);
+        }
+        kept.remove(id);
+        self.rooms.remove(id)?;
+        Ok(true)
+    }
+
     /// Where a workstream keeps each task's separate copy while it works.
     pub fn copies_dir(&self, room_id: &str) -> PathBuf {
         let name: String = room_id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();

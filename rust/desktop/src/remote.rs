@@ -336,10 +336,8 @@ impl RoomWindow {
         let Some(room) = room else {
             return main.child(div().flex_1().flex().items_center().justify_center().text_color(c(MUTED)).when(online && problem.is_none(), |this| this.child(div().flex().items_center().gap(px(8.)).child(spinner(16.0, self.beat)).child(format!("Opening the room on {name}…")))));
         };
-        self.working = self.live.writing(&room);
-        let lines = self.live.work(&room);
-        self.docked = Self::with_plan(&room, &self.working, &lines);
-        let above = self.render_above(&room, &lines, cx);
+        self.docked = Self::with_plan(&room, &self.working, &self.at_work);
+        let above = self.render_above(&room, window, cx);
         let docked = above.is_some();
         main.child(self.render_timeline(&room, window, cx)).children(above).child(self.remote_box(&room, &name, online, docked, window, cx))
     }

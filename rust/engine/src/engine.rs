@@ -532,16 +532,41 @@ impl Engine {
     /// Takes a room out of the list: to the archive, or deleted for good. Agents at work in it are stopped first.
     pub fn take_away(&self, room_id: &str, for_good: bool) -> Outcome<()> {
         self.room(room_id)?;
-        let last = self.store.each_room()?.len() < 2;
         self.stop(room_id);
         self.stop_side(room_id);
         self.stop_terminal(room_id);
         self.store.remove(room_id)?;
-        // There is always a room to work in.
-        let next = if last { Some(self.store.create_room("Room 1", None, false)?) } else { None };
+        let next = self.room_to_work_in();
         let deleted = if for_good { self.purge(room_id) } else { Ok(()) };
         self.emit(room_id, Event::RoomGone { next });
         deleted
+    }
+
+    /// There is always a room to work in: a new one when the last was taken away.
+    fn room_to_work_in(&self) -> Option<Arc<Room>> {
+        let none = self.store.each_room().is_ok_and(|rooms| rooms.is_empty());
+        if none { self.store.create_room("Room 1", None, false).ok() } else { None }
+    }
+
+    /// Deletes a new room that nobody wrote in, and says whether it did. Someone may have sent a message from a phone
+    /// since the user looked. Without the user's own word for it, the room has to be as it was `made`: what they only
+    /// chose or changed in it counts too.
+    pub fn drop_unused(&self, room_id: &str, made: Option<&Room>) -> Outcome<bool> {
+        let room = self.room(room_id)?;
+        {
+            // No work starts in it meanwhile.
+            let _turn = locked(&self.turns);
+            let busy = self.is_running(room_id) || self.is_answering_side(room_id) || self.in_terminal(room_id);
+            let unused = |now: &Room| now.nobody_wrote() && made.is_none_or(|made| !now.changed_since(made));
+            if busy || made.is_some() && self.hub.get().is_some_and(|hub| hub.chosen(&room)) || !self.store.remove_if(room_id, unused)? {
+                return Ok(false);
+            }
+        }
+        self.emit(room_id, Event::RoomGone { next: self.room_to_work_in() });
+        // Nobody wrote in it, so there are no pictures and no agents who could go on. It is gone from the rooms either
+        // way: when Windows doesn't let go of the file, an empty room stays in the archive.
+        let _ = self.store.rooms.purge(room_id);
+        Ok(true)
     }
 
     /// Deletes an archived room, and with it its pictures and how its agents could go on. The agents' programs keep their

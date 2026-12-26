@@ -13,7 +13,7 @@ use crate::inspect::inspect;
 use crate::lead::{AgentTask, Asked, Effort, Job, Place};
 use crate::reviews::shared;
 use crate::router::{Prompt, Route, Seen, enabled};
-use crate::run::{Again, Evidence, Live, Patience, Run, WorkLog, locked};
+use crate::run::{Again, Evidence, Live, Patience, Run, Step, WorkLog, locked};
 use crate::side::{Exchange, exchanges, said_aside};
 use crate::terminal::{GitInfo, Ran, add_copy, branches_under, commit_all, delete_branch, git_info, head, keep_copy, merge, push, remove_copy, run_command, start_branch, switch_to};
 use crate::tools::{READING, tool};
@@ -26,7 +26,7 @@ use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::rules::{goes_in_circles, missing_proof, split_after, waits_for};
-use agent_room_core::work::Phase;
+use agent_room_core::work::{Phase, WAITS_FOR_MERGE};
 use agent_room_core::workstream::{model_name, separate_copies, stream_agents, stream_parallel, task_name, template_info, with_choice};
 use serde_json::json;
 use std::borrow::Cow;
@@ -196,7 +196,7 @@ pub fn stopped_partway(task: &WorkstreamTask) -> bool {
 }
 
 /// A Council's answers aren't an attempt that can be continued.
-fn on_task(message: &RoomMessage, task_id: &str) -> bool {
+pub(crate) fn on_task(message: &RoomMessage, task_id: &str) -> bool {
     about_task(message, task_id) && !message.is_group()
 }
 
@@ -1189,11 +1189,27 @@ impl Run {
         Ok(self.change_stream(|stream| if let Some(task) = stream.tasks.iter_mut().find(|t| t.id == id) { change(task) })?.0)
     }
 
+    fn git_of(&self, folder: &str) -> Arc<Mutex<()>> {
+        locked(&self.engine.git).entry(folder.to_lowercase()).or_default().clone()
+    }
+
     /// Git work on one repository happens one step at a time.
     fn with_git<T>(&self, folder: &str, work: impl FnOnce() -> T) -> T {
-        let lock = locked(&self.engine.git).entry(folder.to_lowercase()).or_default().clone();
+        let lock = self.git_of(folder);
         let _turn = locked(&lock);
         work()
+    }
+
+    /// The same for work that can take long to get its turn. Its step says so meanwhile.
+    fn with_git_in_turn<T>(&self, folder: &str, mut step: Step, work: impl FnOnce(Step) -> T) -> T {
+        let lock = self.git_of(folder);
+        let _turn = lock.try_lock().ok().unwrap_or_else(|| {
+            step.progress(WAITS_FOR_MERGE);
+            let turn = locked(&lock);
+            step.begin();
+            turn
+        });
+        work(step)
     }
 
     fn copy_branch(&self, name: &str) -> String {
@@ -1735,9 +1751,8 @@ impl Run {
         saving.done("Saved the task’s work on its branch");
         self.check()?;
         // One task at a time brings in the latest work, runs the check and merges, so what goes in is what was checked.
-        self.with_git(folder, || {
+        self.with_git_in_turn(folder, log.start(by, WorkKind::Command, &format!("git merge {target}")), |catching_up| {
             self.check()?;
-            let catching_up = log.start(by, WorkKind::Command, &format!("git merge {target}"));
             if let Err(reason) = merge(&copy.dir(), target, None, &format!("Bring in {target}")) {
                 catching_up.failed("Clashes with work that went in first");
                 self.hold_changes(task, &copy.dir(), "It clashed with work that went in first, so it was not merged.")?;

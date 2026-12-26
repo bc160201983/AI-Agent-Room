@@ -8,7 +8,7 @@ use crate::window::RoomWindow;
 use agent_room_core::catalog::short_label;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
-use agent_room_core::work::{LiveRun, LiveWork, live_work, merge_plan, merge_step, working_replies};
+use agent_room_core::work::{AtWork, LiveRun, at_work, merge_plan, merge_step, working_replies};
 use agent_room_core::workstream::stream_agents;
 use agent_room_engine::attachments::{Attachment, Queued, Unsent, save_queues, save_unsent};
 use agent_room_engine::{CommandRequest, Engine, Event, Outcome, SendOptions};
@@ -275,9 +275,9 @@ impl Live {
         self.asks.iter().filter(|ask| ask.room_id == room).map(|ask| (ask.provider_id.clone(), ask.requested_at)).collect()
     }
 
-    /// What each agent in a room is doing now.
-    pub fn work(&self, room: &Room) -> Vec<LiveWork> {
-        live_work(room, self.runs.get(&room.id), &self.asking(&room.id))
+    /// Every agent at work in a room, and what it does now.
+    pub fn work(&self, room: &Room) -> Vec<AtWork> {
+        at_work(room, self.runs.get(&room.id), &self.asking(&room.id), now_ms())
     }
 }
 
@@ -549,9 +549,8 @@ impl RoomWindow {
             // A later one already went ahead, or nothing is different.
             if saved.0 < this_save {
                 saved.0 = this_save;
-                if saved.1 != unsent && save_unsent(&engine.store, &unsent).is_ok() {
-                    saved.1 = unsent;
-                }
+                // What could not be written is tried again with the next change.
+                let _ = save_unsent(&engine.store, &unsent, &mut saved.1);
             }
         })
     }
@@ -563,7 +562,7 @@ impl RoomWindow {
         self.put_away_written(cx);
         let kept = |drafts: &HashMap<String, String>| drafts.iter().filter(|(_, text)| !text.trim().is_empty()).map(|(place, text)| (place.clone(), text.clone())).collect();
         let messages = self.drafts.iter().filter(|(_, draft)| !draft.is_empty()).map(|(room, draft)| (room.clone(), Queued { text: draft.text.clone(), files: draft.files.clone(), ..Default::default() }));
-        Unsent { messages: messages.collect(), side: kept(&self.writing.side_drafts), away: kept(&self.writing.away_drafts), github: self.github.written.clone() }
+        Unsent { messages: messages.collect(), side: kept(&self.writing.side_drafts), away: kept(&self.writing.away_drafts), github: self.github.written.clone(), streams: self.stream_drafts.clone().into_iter().chain(self.open_form(cx)).collect() }
     }
 
     /// Puts back what was typed before the app closed.
@@ -582,6 +581,9 @@ impl RoomWindow {
                     *now = text;
                 }
             }
+        }
+        for (id, draft) in unsent.streams {
+            self.stream_drafts.entry(id).or_insert(draft);
         }
         for (place, written) in unsent.github {
             self.github.written.entry(place).or_insert(written);
@@ -650,8 +652,19 @@ impl RoomWindow {
 
     /// Changes the open room and saves it.
     pub fn patch(&mut self, window: &mut Window, cx: &mut Context<Self>, change: impl FnOnce(&mut Room) + Send + 'static) {
-        let id = self.room().id.clone();
-        self.work(window, cx, move |engine| engine.change_room(&id, |room| Ok(change(room))).map(drop), |_, (), _, _| {});
+        self.change_room(self.room().id.clone(), window, cx, change, |_, _, _| {});
+    }
+
+    /// Changes a room beside the window. Until that is saved, a new room doesn't go away as if nothing was done in it.
+    pub fn change_room(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>, change: impl FnOnce(&mut Room) + Send + 'static, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        self.saving.push(id.clone());
+        let saved = |this: &mut Self, id: &str| if let Some(at) = this.saving.iter().position(|room| room == id) { this.saving.swap_remove(at); };
+        let there = id.clone();
+        let failed = id.clone();
+        self.work_or(window, cx, move |engine| engine.change_room(&there, |room| Ok(change(room))).map(drop), move |this, (), window, cx| {
+            saved(this, &id);
+            then(this, window, cx);
+        }, move |this, _, _| saved(this, &failed));
     }
 
     /// Does something with proposed changes, one after another, and says how it went.
@@ -774,7 +787,7 @@ impl RoomWindow {
 }
 
 /// An ID for a waiting message. Only this computer ever compares it.
-fn new_id() -> String {
+pub fn new_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!("{}-{}", now_ms(), NEXT.fetch_add(1, Ordering::Relaxed))

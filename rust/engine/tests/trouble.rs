@@ -454,6 +454,39 @@ fn a_room_is_archived_or_deleted_with_agents_at_work() {
 }
 
 #[test]
+fn only_a_room_nobody_wrote_in_is_dropped() {
+    let stage = Stage::new(|_, _, _| says("Done."));
+    let made = stage.store.create_room("Room 2", None, false).unwrap().id.clone();
+    // Someone wrote here, and somebody else may be about to.
+    stage.send("Go").join().unwrap();
+    assert!(!stage.engine.drop_unused(&stage.id, None).unwrap() && stage.store.room(&stage.id).unwrap().is_some());
+    // A question beside the chat counts too.
+    let asked = stage.store.create_room("Room 3", None, false).unwrap().id.clone();
+    stage.engine.change_room(&asked, |room| Ok(room.side = Some(vec![SideMessage { content: "Why?".into(), ..Default::default() }]))).unwrap();
+    assert!(!stage.engine.drop_unused(&asked, None).unwrap() && stage.store.room(&asked).unwrap().is_some());
+    // What was only changed in it counts when the user wasn't asked, also when the window hasn't heard of it yet.
+    let new = stage.store.create_room("Room 4", None, false).unwrap();
+    stage.engine.change_room(&new.id, |_| Ok(())).unwrap();
+    stage.engine.change_room(&new.id, |room| Ok(room.memory.goal = "Sell more".into())).unwrap();
+    assert!(!stage.engine.drop_unused(&new.id, Some(&new)).unwrap());
+    stage.engine.change_room(&new.id, |room| Ok(room.memory.goal.clear())).unwrap();
+    assert!(stage.engine.drop_unused(&new.id, Some(&new)).unwrap());
+    stage.until("that room to go", |e| matches!(e, Event::RoomGone { next: None }).then_some(()));
+    assert!(stage.engine.drop_unused(&made, None).unwrap() && stage.store.room(&made).unwrap().is_none());
+    assert!(stage.until("the room to go", |e| if let Event::RoomGone { next } = e { Some(next.clone()) } else { None }).is_none());
+    assert!(stage.store.rooms.list(true).unwrap().rooms.is_empty() && stage.engine.drop_unused(&made, None).is_err());
+    // The last one makes place for a new one.
+    let last = stage.store.create_room("Room 5", None, false).unwrap().id.clone();
+    for id in [&stage.id, &asked] {
+        stage.engine.take_away(id, false).unwrap();
+        assert!(stage.until("a room to go", |e| if let Event::RoomGone { next } = e { Some(next.clone()) } else { None }).is_none());
+    }
+    assert!(stage.engine.drop_unused(&last, None).unwrap());
+    let next = stage.until("a new room", |e| if let Event::RoomGone { next } = e { next.clone() } else { None });
+    assert_eq!(stage.store.each_room().unwrap().iter().map(|room| &room.id).collect::<Vec<_>>(), [&next.id]);
+}
+
+#[test]
 fn a_phone_has_a_room_or_a_workstream_made() {
     let stage = Stage::new(|_, _, _| says("Done."));
     let folder = stage.dir.path().join("project").to_string_lossy().into_owned();

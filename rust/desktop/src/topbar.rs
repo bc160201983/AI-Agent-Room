@@ -7,7 +7,7 @@ use crate::inspector::Panel;
 use crate::menu::Menu;
 use crate::sidebar::room_tile;
 use crate::theme::*;
-use crate::window::{RoomWindow, icon_button, pressable, tip};
+use crate::window::{RoomWindow, icon_button, pressable, small_button, tip};
 use agent_room_core::context::context_health;
 use agent_room_core::model::*;
 use agent_room_core::workstream::task_state;
@@ -90,6 +90,7 @@ impl RoomWindow {
             )
             .child(slash())
             .child(named_page("room-name", room_tile(room.is_workstream()), room.name.clone().into(), room.name.clone()))
+            .when(self.can_close_unused(room), |this| this.child(small_button("close-room", glyph::X, 14.0, "Close this new room").on_click(cx.listener(|this, _, window, cx| this.close_unused(window, cx)))))
             .children(self.connection_mark(cx))
             .child(crate::frame::handle(div().flex_1().min_w(px(crate::frame::GRIP)).h_full()))
             .when(health.active > 0 && wide >= 860.0, |this| {

@@ -5,6 +5,7 @@ use agent_room_core::make::StreamPatch;
 use agent_room_core::model::*;
 use agent_room_core::rooms::Access;
 use agent_room_core::store::Store;
+use agent_room_core::work::WAITS_FOR_MERGE;
 use agent_room_engine::{Brain, Engine, Event, SendOptions, Timing, Waits};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -319,6 +320,10 @@ fn work_that_breaks_the_check_is_tried_by_another_and_then_taken_back() {
     // Claude corrected itself once, then somebody else tried.
     let tried: Vec<ProviderId> = s.room().messages.iter().filter(|m| m.workstream.as_ref().is_some_and(|w| w.task_id.is_some())).filter_map(|m| m.provider_id.clone()).collect();
     assert!(tried[..2] == [CLAUDE, CLAUDE] && tried[2] != CLAUDE, "{tried:?}");
+    // The check that ran after its work was taken back is with that work, after the one it failed.
+    let room = s.room();
+    let checks: Vec<_> = room.messages.iter().rev().find(|m| m.workstream.as_ref().is_some_and(|w| w.task_id.is_some())).unwrap().steps().iter().filter(|step| step.kind == WorkKind::Command).map(|step| step.state.clone()).collect();
+    assert_eq!(checks, [StepState::Failed, StepState::Done]);
     assert!(s.room().diff_proposals.iter().all(|p| p.status == ProposalStatus::Reverted));
 }
 
@@ -932,7 +937,10 @@ fn a_room_can_work_on_a_branch_of_its_own() {
         // Both at once, each in its own copy.
         ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
         ("orchestrator", _) => says(&format!("Done.{MET}")),
-        (who, _) if who.starts_with("review") => says(OK),
+        (who, _) if who.starts_with("review") => {
+            std::thread::sleep(Duration::from_millis(700));
+            says(OK)
+        }
         (who, _) if request.messages.len() == 1 => asks(vec![write(&format!("{who}.txt"), "x\n")]),
         _ => says("Changed."),
     })
@@ -945,6 +953,13 @@ fn a_room_can_work_on_a_branch_of_its_own() {
     assert!(on_branch.contains("claude.txt") && on_branch.contains("gemini.txt"), "{on_branch}");
     // The user's own branch is as it was.
     assert_eq!(git(&folder, &["ls-tree", "--name-only", "main"]).trim(), "a.txt");
+    // While the first one was being reviewed, the other said that it waits, and its merge counts from when it could begin.
+    s.until("a task to wait for the other", |e| matches!(e, Event::Step { step, .. } if step.target == "git merge agents/shop" && step.detail.as_deref() == Some(WAITS_FOR_MERGE)));
+    let room = s.room();
+    let steps = |start: &str| room.messages.iter().flat_map(|m| m.steps()).filter(|step| step.target.starts_with(start)).cloned().collect::<Vec<_>>();
+    let (begins, ends) = (steps("git merge agents/shop"), steps("git merge TASK-"));
+    assert!(begins.len() == 2 && ends.len() == 2 && begins.iter().all(|step| step.detail.as_deref() == Some("Up to date with agents/shop")));
+    assert!(begins.iter().map(|step| *step.started_at).fold(0.0, f64::max) >= ends.iter().map(|step| *step.finished_at.unwrap()).fold(f64::MAX, f64::min));
 }
 
 #[test]

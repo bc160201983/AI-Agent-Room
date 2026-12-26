@@ -177,13 +177,13 @@ impl RoomWindow {
         let mut all = Vec::new();
         let rooms = || order.iter().map(|at| (*at, &self.rooms[*at]));
         for (at, room) in rooms().filter(|(_, room)| asks(room)) {
-            all.push(entry("Needs you", format!("need-{}", room.id), glyph::CIRCLE_ALERT, room.name.clone(), move |this, window, cx| this.show(at, window, cx)).detail("Waiting for your approval"));
+            all.push(entry("Needs you", format!("need-{}", room.id), glyph::CIRCLE_ALERT, room.name.clone(), move |this, window, cx| this.visit(at, window, cx)).detail("Waiting for your approval"));
         }
         for (at, room) in rooms().filter(|(_, room)| !asks(room)) {
             let count = room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending).count();
             if count > 0 {
                 all.push(entry("Needs you", format!("changes-{}", room.id), glyph::FILE_DIFF, room.name.clone(), move |this, window, cx| {
-                    this.show(at, window, cx);
+                    this.visit(at, window, cx);
                     this.set_panel(Some(Panel::Changes), cx);
                 }).detail(format!("{count} {} to review", if count == 1 { "change" } else { "changes" })));
             }
@@ -191,7 +191,7 @@ impl RoomWindow {
         for (place, (at, other)) in rooms().enumerate() {
             let kind = if other.id == room.id && !away { "Open now" } else if other.is_workstream() { "Workstream" } else { "Room" };
             let detail = [Some(kind.to_owned()), self.live.busy(&other.id).then(|| "Working".to_owned()), other.workspace_path.as_deref().map(|path| folder_name(path).to_owned())];
-            let row = entry("Rooms", format!("room-{}", other.id), if other.is_workstream() { glyph::WORKFLOW } else { glyph::MESSAGE_SQUARE }, other.name.clone(), move |this, window, cx| this.show(at, window, cx)).detail(detail.into_iter().flatten().collect::<Vec<_>>().join(" · "));
+            let row = entry("Rooms", format!("room-{}", other.id), if other.is_workstream() { glyph::WORKFLOW } else { glyph::MESSAGE_SQUARE }, other.name.clone(), move |this, window, cx| this.visit(at, window, cx)).detail(detail.into_iter().flatten().collect::<Vec<_>>().join(" · "));
             all.push(if place < 9 { row.keys(crate::keys(&(place + 1).to_string())) } else { row });
         }
         for line in &self.github.lines {

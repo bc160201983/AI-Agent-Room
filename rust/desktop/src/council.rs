@@ -132,7 +132,7 @@ impl RoomWindow {
             .children(tabs)
             .child(div().grid().grid_cols(columns).gap(px(12.)).children(answers))
             .children(self.render_plans(message, None, cx))
-            .children(self.render_work(room, message, changes, true, cx))
+            .children(self.render_work(room, message, changes, true, 4, cx))
             .map(|this| match (judging, synthesis) {
                 (Some(run), _) => this.child(self.judging(run, war.is_some(), message, cx)),
                 (None, Some(answer)) => this.child(self.combined(message, answer, war.is_some(), busy, cx)),

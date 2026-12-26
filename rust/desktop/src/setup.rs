@@ -4,21 +4,24 @@ use crate::composer::{autonomy_glyph, autonomy_rows, autonomy_title, has_agy};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, mark, spinner, tile};
 use crate::inspector::Panel;
-use crate::live::Back;
+use crate::live::{Back, new_id};
 use crate::composer::Draft;
+use crate::drafts::Keep;
 use crate::menu::{Item, Menu, button, sheet, small, switch, tab, tick, title};
 use crate::rules::{Page, RuleFields};
 use crate::theme::*;
-use crate::window::{OVER, RoomWindow, backdrop, icon_button, pressable, tip};
+use crate::window::{Dialog, OVER, RoomWindow, backdrop, icon_button, pressable, tip};
 use agent_room_core::autonomy::AUTONOMY_LEVELS;
 use agent_room_core::catalog::{effective_effort, effort_label, effort_levels, offered_models, short_label};
 use agent_room_core::make::{StreamPatch, WorkstreamSetup};
 use agent_room_core::model::*;
 use agent_room_core::workstream::{MAX_PARALLEL, TEMPLATES, model_name, setup_problem, stream_agents, suggested_branch, template_info};
+use agent_room_core::rooms::now_ms;
 use agent_room_engine::Outcome;
+use agent_room_engine::attachments::{Given, StreamDraft};
 use agent_room_engine::github::{Act, Brief};
 use agent_room_engine::terminal::{GitInfo, git_info};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -67,26 +70,95 @@ pub struct Setup {
     issue: Option<(String, u64)>,
     error: Option<String>,
     saving: bool,
-    /// Everything that was chosen and written when the form opened, or when the app itself filled it in.
-    before: String,
-    /// The user wants to close it, and is asked about what they wrote.
+    /// Everything that was chosen and written when the form opened, or when the app itself filled it in, and whether it
+    /// had rules.
+    before: (StreamDraft, bool),
+    /// What the room gave to the form.
+    given: Option<Given>,
+    /// What had the keys when the user was asked whether this stays as a draft.
+    back: Option<FocusHandle>,
+    /// The user wants to close it, and is asked about what they changed.
     leaving: bool,
+    /// The draft that this goes on with.
+    pub draft: Option<String>,
+    /// When the form opened, and what its draft is called if the app closes meanwhile.
+    opened: (f64, String),
+}
+
+/// Whether someone would miss what is `now` in the form. In a new form the kind of work alone isn't worth a question,
+/// because choosing one again takes a click. A `known` draft has it saved.
+fn differs(before: &(StreamDraft, bool), now: &(StreamDraft, bool), known: bool) -> bool {
+    let (was, is) = (&before.0, &now.0);
+    let template = if known { &is.template } else { &was.template };
+    before.1 != now.1 || *was != StreamDraft { choosing: was.choosing, template: template.clone(), ..is.clone() }
+}
+
+/// A draft of a room that was changed since: what the user chose for the workstream counts, and the rest is as the room
+/// is `now`. Nothing lifts a lock that came later.
+fn caught_up(draft: StreamDraft, now: &Given) -> StreamDraft {
+    let Some(was) = draft.given.clone() else { return StreamDraft { read_only: draft.read_only || now.read_only, ..draft } };
+    fn newer<T: PartialEq>(chosen: T, was: &T, now: T) -> T {
+        if chosen == *was { now } else { chosen }
+    }
+    let fields = draft.fields.into_iter().map(|(name, text)| {
+        let room = |all: &Given| all.fields.get(&name).cloned().unwrap_or_default();
+        let text = newer(text, &room(&was), room(now));
+        (name, text)
+    }).collect();
+    StreamDraft {
+        name: newer(draft.name, &was.name, now.name.clone()),
+        goal: newer(draft.goal, &was.goal, now.goal.clone()),
+        folder: newer(draft.folder, &was.folder, now.folder.clone()),
+        read_only: newer(draft.read_only, &was.read_only, now.read_only),
+        autonomy: newer(draft.autonomy, &was.autonomy, now.autonomy.clone()),
+        fields,
+        ..draft
+    }
 }
 
 impl Setup {
-    /// Everything the user can choose and write here, to see whether something is different. The kind of work isn't in it,
-    /// because choosing one again takes a click.
-    fn written(&self, cx: &App) -> String {
-        let line = |state: &Entity<InputState>| state.read(cx).value();
-        format!("{:?}", (
-            (line(&self.name), line(&self.check), line(&self.branch_name), self.goal.read(cx).value()),
-            (&self.folder, self.read_only, &self.orchestrator, self.agents(), self.parallel, &self.branch, &self.autonomy),
-            (self.rules.on, &self.rules.rules, self.rules.read(cx), self.rules.commands(cx)),
-        ))
+    /// Everything the user can choose and write here, to see whether something is different.
+    fn written(&self, cx: &App) -> (StreamDraft, bool) {
+        (self.to_draft(cx), self.rules.on)
     }
 
     fn changed(&self, cx: &App) -> bool {
-        self.before != self.written(cx)
+        differs(&self.before, &self.written(cx), self.draft.is_some())
+    }
+
+    /// What the fields hold that a room fills in.
+    fn given(&self, cx: &App) -> Given {
+        let draft = self.to_draft(cx);
+        Given { name: draft.name, goal: draft.goal, folder: draft.folder, read_only: draft.read_only, autonomy: draft.autonomy, fields: draft.fields }
+    }
+
+    /// Everything here, to go on with later.
+    fn to_draft(&self, cx: &App) -> StreamDraft {
+        let line = |state: &Entity<InputState>| state.read(cx).value().to_string();
+        StreamDraft {
+            saved_at: self.opened.0,
+            room: if let Purpose::From(id) = &self.purpose { Some(id.clone()) } else { None },
+            template: self.template.clone(),
+            choosing: self.choosing,
+            name: line(&self.name),
+            goal: self.goal.read(cx).value().to_string(),
+            folder: self.folder.clone(),
+            read_only: self.read_only,
+            orchestrator: self.orchestrator.clone(),
+            agent: self.main_agent().clone(),
+            helpers: self.helpers.clone(),
+            parallel: self.parallel,
+            check: line(&self.check),
+            branch: self.branch.clone(),
+            branch_name: line(&self.branch_name),
+            autonomy: self.autonomy.clone(),
+            rules: self.rules.rules.clone(),
+            measures: self.rules.measures,
+            fields: self.rules.typed(cx),
+            same: Some(self.same),
+            given: self.given.clone(),
+            issue: self.issue.clone(),
+        }
     }
 
     fn main_agent(&self) -> &AgentChoice {
@@ -217,6 +289,58 @@ impl RoomWindow {
         self.open_setup(Purpose::From(id), window, cx);
     }
 
+    /// Goes on with a workstream that was put aside.
+    pub fn open_draft(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.stream_drafts.get(id).cloned() else { return };
+        // Its room may be gone, or a workstream by now.
+        let room = draft.room.as_ref().and_then(|id| self.place(id)).filter(|at| self.rooms[*at].workstream.is_none());
+        let purpose = match room {
+            Some(at) if self.live.busy(&self.rooms[at].id) => return self.tell(format!("The agents in {} are still working. Go on with this draft when they are done.", self.rooms[at].name), cx),
+            Some(at) => {
+                let room = self.rooms[at].id.clone();
+                self.show(at, window, cx);
+                Purpose::From(room)
+            }
+            None => Purpose::New,
+        };
+        self.open_setup(purpose, window, cx);
+        let Some(setup) = &mut self.setup else { return };
+        let draft = if let Some(given) = &setup.given { caught_up(draft, given) } else { draft };
+        setup.same = draft.same.unwrap_or(draft.agent == draft.orchestrator);
+        (setup.choosing, setup.template, setup.folder, setup.read_only) = (draft.choosing, draft.template, draft.folder, draft.read_only);
+        (setup.orchestrator, setup.agent, setup.helpers, setup.parallel) = (draft.orchestrator, draft.agent, draft.helpers, draft.parallel.clamp(1, MAX_PARALLEL));
+        (setup.branch, setup.autonomy, setup.issue) = (draft.branch, draft.autonomy, draft.issue);
+        (setup.rules.rules, setup.rules.measures) = (draft.rules, draft.measures);
+        setup.rules.write(&draft.fields, window, cx);
+        for (field, text) in [(&setup.name, draft.name), (&setup.check, draft.check), (&setup.branch_name, draft.branch_name)] {
+            field.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        setup.goal.update(cx, |state, cx| {
+            state.set_value(draft.goal, window, cx);
+            if !draft.choosing {
+                state.focus(window, cx);
+            }
+        });
+        (setup.draft, setup.opened) = (Some(id.to_owned()), (draft.saved_at, id.to_owned()));
+        setup.before = setup.written(cx);
+        self.look_at_folder(window, cx);
+    }
+
+    /// Puts what is in the form aside as a draft.
+    pub fn keep_stream(&mut self, cx: &mut Context<Self>) {
+        let Some(setup) = &self.setup else { return };
+        let draft = StreamDraft { saved_at: now_ms(), ..setup.to_draft(cx) };
+        let known = setup.draft.is_some();
+        self.stream_drafts.insert(setup.opened.1.clone(), draft);
+        self.tell(if known { "Draft saved" } else { "Saved as a draft under Workstreams" }.into(), cx);
+    }
+
+    /// The form that is open, when closing the app now would lose something. It is there as a draft the next time.
+    pub fn open_form(&self, cx: &App) -> Option<(String, StreamDraft)> {
+        let setup = self.setup.as_ref().filter(|setup| !matches!(setup.purpose, Purpose::Change(_)) && !setup.saving && setup.changed(cx))?;
+        Some((setup.opened.1.clone(), setup.to_draft(cx)))
+    }
+
     pub fn change_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.room().id.clone();
         self.open_setup(Purpose::Change(id), window, cx);
@@ -274,12 +398,19 @@ impl RoomWindow {
             issue: None,
             error: None,
             saving: false,
-            before: String::new(),
+            before: Default::default(),
+            given: None,
+            back: None,
             leaving: false,
+            draft: None,
+            opened: (now_ms(), new_id()),
             purpose,
         });
         if let Some(setup) = &mut self.setup {
+            setup.given = from.then(|| setup.given(cx));
             setup.before = setup.written(cx);
+            // A long goal must not be lost when the app ends without closing.
+            cx.subscribe(&setup.goal, |this, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { this.typed(cx) }).detach();
         }
         self.menu = None;
         self.look_at_folder(window, cx);
@@ -303,13 +434,28 @@ impl RoomWindow {
     /// Closes the form. What the user wrote in it asks first.
     pub fn leave_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.saving && setup.changed(cx)) {
+            if !matches!(setup.purpose, Purpose::Change(_)) {
+                setup.back = window.focused(cx);
+                return self.open_dialog(Dialog::Keep(Keep::Stream), window, cx);
+            }
             setup.leaving = !setup.leaving;
             return cx.notify();
         }
         self.close_setup(window, cx);
     }
 
-    fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Gives the keys back to the form after a question over it. Says whether there is a form.
+    pub fn setup_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(setup) = &mut self.setup else { return false };
+        match setup.back.take() {
+            Some(before) => before.focus(window, cx),
+            None if setup.choosing => return false,
+            None => setup.goal.update(cx, |goal, cx| goal.focus(window, cx)),
+        }
+        true
+    }
+
+    pub fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = None;
         self.menu = None;
         self.focus_prompt(window, cx);
@@ -405,6 +551,7 @@ impl RoomWindow {
             task_mode: None,
         };
         let fresh = from.is_none();
+        let draft = setup.draft.clone();
         let issue = setup.issue.clone().zip(setup.folder.clone());
         self.work_or(window, cx, move |engine| {
             let room = match from {
@@ -423,7 +570,11 @@ impl RoomWindow {
             let id = room.id.clone();
             if fresh { this.add_room(room, window, cx) } else { this.take_room(room, cx) }
             this.rooms_changed(&id);
+            if let Some(draft) = &draft {
+                this.stream_drafts.remove(draft);
+            }
             this.close_setup(window, cx);
+            this.typed(cx);
             if window.viewport_size().width > px(1240.) {
                 this.set_panel(Some(Panel::Tasks), cx);
             }
@@ -503,8 +654,7 @@ impl RoomWindow {
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().id(SharedString::from(format!("setup-body-{choosing}-{:?}", setup.page))).child(body))
             .children(setup.error.clone().map(|error| div().flex_none().px(px(24.)).pb(px(12.)).text_size(BASE).text_color(c(PROBLEM)).child(error)))
             .when(setup.leaving, |this| {
-                let words = if changing { "Your changes are not saved." } else { "What you wrote here is not saved. Close anyway?" };
-                this.child(leave_row(words, |this, _, cx| this.pick(cx, |_| {}), Self::close_setup, cx))
+                this.child(leave_row("Your changes are not saved.", |this, _, cx| this.pick(cx, |_| {}), Self::close_setup, cx))
             })
             .child(foot);
         backdrop("setup-layer", &self.layers.setup).child(card).into_any_element()
@@ -742,5 +892,42 @@ impl RoomWindow {
             .into_any_element()
         };
         field(label).child(div().flex().gap(px(8.)).child(div().flex_1().min_w_0().child(model)).child(div().w(px(140.)).flex_none().child(effort))).child(hint(about))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn notices_every_change_in_the_form() {
+        let fields = |minutes: &str| BTreeMap::from([("minutes".to_owned(), minutes.to_owned())]);
+        let before = (StreamDraft { saved_at: 5.0, choosing: true, fields: fields("ten"), same: Some(true), ..Default::default() }, true);
+        let with = |change: fn(&mut StreamDraft)| { let mut draft = before.0.clone(); change(&mut draft); (draft, true) };
+        assert!(!differs(&before, &before, false) && !differs(&before, &with(|d| d.choosing = false), true));
+        // Also a number that isn't one yet, and the switch for the model.
+        assert!(differs(&before, &(StreamDraft { fields: fields("eleven"), ..before.0.clone() }, true), false));
+        assert!(differs(&before, &with(|d| d.same = Some(false)), false) && differs(&before, &with(|d| d.measures = true), false) && differs(&before, &(before.0.clone(), false), false));
+        // The kind of work counts in a draft that is saved already.
+        let kind = with(|d| d.template = WorkstreamTemplate::Quality);
+        assert!(!differs(&before, &kind, false) && differs(&before, &kind, true));
+    }
+
+    #[test]
+    fn a_draft_does_not_undo_what_changed_in_its_room() {
+        let given = |name: &str, run: &str, read_only| Given { name: name.into(), folder: Some("C:/shop".into()), read_only, fields: BTreeMap::from([("run".to_owned(), run.to_owned())]), ..Default::default() };
+        let was = given("Room 2", "npm test", false);
+        let draft = StreamDraft { name: was.name.clone(), goal: "Export".into(), folder: was.folder.clone(), fields: BTreeMap::from([("run".to_owned(), "npm test".to_owned()), ("minutes".to_owned(), "30".to_owned())]), given: Some(was.clone()), ..Default::default() };
+        let now = Given { folder: Some("C:/shop2".into()), autonomy: Autonomy::Full, ..given("Orders", "cargo test", true) };
+        let next = caught_up(draft.clone(), &now);
+        assert_eq!((next.name.as_str(), next.goal.as_str(), next.folder.as_deref(), next.read_only, &next.autonomy), ("Orders", "Export", Some("C:/shop2"), true, &Autonomy::Full));
+        assert_eq!((next.fields["run"].as_str(), next.fields["minutes"].as_str()), ("cargo test", "30"));
+        // What was chosen for the workstream stays, also when it lifts a lock that was there already.
+        let chosen = StreamDraft { name: "Export".into(), given: Some(Given { read_only: true, ..was }), ..draft.clone() };
+        let next = caught_up(chosen, &now);
+        assert_eq!((next.name.as_str(), next.read_only), ("Export", false));
+        assert!(caught_up(StreamDraft { given: None, ..draft }, &now).read_only);
     }
 }
