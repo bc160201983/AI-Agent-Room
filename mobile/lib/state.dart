@@ -49,6 +49,8 @@ class Pc extends ChangeNotifier {
   final Set<String> _ended = {};
   // Messages whose answer got lost. Sent again, they are the same message, which the PC doesn't take twice.
   final _requests = Requests();
+  // Much later, the same words are a new message.
+  static const _sameMessage = Duration(minutes: 2);
   // The alert shown for each waiting command, taken down once it is answered.
   final Map<String, Future<int?>> _alerts = {};
   bool _gone = false;
@@ -71,11 +73,11 @@ class Pc extends ChangeNotifier {
 
   // Writes to the agents in a room. While they work, it goes to them at their next step.
   Future<void> say(String roomId, String text, {bool now = false}) =>
-      _requests.once('message $roomId', {'text': text}, (request) => line.send(roomId, text, now: now, request: request));
+      _requests.once('message $roomId', {'text': text}, (request) => line.send(roomId, text, now: now, request: request), within: _sameMessage);
 
   // Asks beside the work.
   Future<void> askAside(String roomId, String text) =>
-      _requests.once('question $roomId', {'text': text}, (request) => line.aside(roomId, text, request: request));
+      _requests.once('question $roomId', {'text': text}, (request) => line.aside(roomId, text, request: request), within: _sameMessage);
 
   // What the pages about one of its projects share.
   Desk desk(String repo) => _desks.putIfAbsent(repo.toLowerCase(), () => Desk(this, repo));
@@ -475,6 +477,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       // What can't be read is left as it is, and pairing again replaces it.
     }
     await _loadDrafts();
+    drafts.onSent = () {
+      if (!foreground) unawaited(_saveDrafts());
+    };
     loaded = true;
     notifyListeners();
     for (final pc in pcs) {

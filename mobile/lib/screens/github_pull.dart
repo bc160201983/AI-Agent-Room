@@ -481,7 +481,8 @@ class PullForm extends StatefulWidget {
 class _PullFormState extends State<PullForm> with Follows, Sending {
   @override
   Desk get desk => widget.desk;
-  late final String _key = '${desk.pc.id}/github/${desk.repo}/pull ${widget.start.room ?? ''}';
+  // What was written for another branch says nothing about this one.
+  late final String _key = '${desk.pc.id}/github/${desk.repo}/pull ${widget.start.room ?? ''} ${widget.start.branch}'.trimRight();
   late final _title = KeptText(desk.pc.app.drafts, '$_key title', first: widget.start.title);
   late final _text = KeptText(desk.pc.app.drafts, _key, first: widget.start.text);
   late String _branch = widget.start.branch;

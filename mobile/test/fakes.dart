@@ -24,6 +24,8 @@ class FakeRemote extends Remote {
   final List<String?> names = [];
   Future<void>? sendTakes;
   ApiError? sendFails;
+  // How long going on with the work takes.
+  Future<void>? carryOnTakes;
   // Why a question beside the chat is turned down.
   ApiError? asideFails;
   ApiError? deleteFails;
@@ -121,7 +123,11 @@ class FakeRemote extends Remote {
   }
 
   @override
-  Future<void> carryOn(String roomId) async => asked.add('continue $roomId');
+  Future<void> carryOn(String roomId) async {
+    asked.add('continue $roomId');
+    await carryOnTakes;
+  }
+
   @override
   Future<void> answer(String requestId, bool approved) async => asked.add('${approved ? 'run' : 'decline'} $requestId');
 }

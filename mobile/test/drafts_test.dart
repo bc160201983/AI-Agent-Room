@@ -1,5 +1,7 @@
 // Words that weren't sent yet, and which of them stay.
 import 'package:agent_room_remote/drafts.dart';
+import 'package:agent_room_remote/api.dart';
+import 'package:agent_room_remote/desk.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -14,6 +16,20 @@ void main() {
     expect(drafts['room'], 'Use blue\n');
     drafts.sent('room', 'Use blue');
     expect(drafts, isEmpty);
+  });
+
+  test('words whose answer got lost are the same request for a while, and a new one after that', () async {
+    final requests = Requests();
+    final names = <String>[];
+    Future<void> say({Duration? within}) => requests.once('room', {'text': 'Continue'}, (request) async {
+      names.add(request);
+      throw ApiError('No answer.');
+    }, within: within);
+    await expectLater(say(), throwsA(isA<ApiError>()));
+    await expectLater(say(within: const Duration(minutes: 2)), throwsA(isA<ApiError>()));
+    await expectLater(say(within: Duration.zero), throwsA(isA<ApiError>()));
+    expect(names[1], names[0]);
+    expect(names[2], isNot(names[0]));
   });
 
   test('changes to a text belong to that text, so they never hide a newer one', () {

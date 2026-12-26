@@ -39,7 +39,11 @@ class Drafts extends MapBase<String, String> {
   // These words went out. What was written after them stays.
   void sent(String key, String words) {
     if (_all[key]?.trim() == words.trim()) remove(key);
+    onSent?.call();
   }
+
+  // The app may be in the background by now, where Android can end it at any time.
+  void Function()? onSent;
 
   // A text that the user is changing, as they left it. The changes belong to the text they began with, so they never
   // hide a newer one.

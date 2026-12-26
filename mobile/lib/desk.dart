@@ -51,13 +51,15 @@ class Read<T> extends ChangeNotifier {
 // Names requests, so that pressing again after the answer got lost is the same request, which the PC never does twice.
 class Requests {
   // Requests whose answer never came, by what they are about. The PC may have done them.
-  final Map<String, (String, String)> _unanswered = {};
+  final Map<String, (String, String, DateTime)> _unanswered = {};
 
-  Future<T> once<T>(String about, Map<String, dynamic> what, Future<T> Function(String request) ask) async {
+  // With a time, the same words count as a new request after it. A message can say the same again later on.
+  Future<T> once<T>(String about, Map<String, dynamic> what, Future<T> Function(String request) ask, {Duration? within}) async {
     final words = jsonEncode(what);
     final lost = _unanswered[about];
-    final request = lost != null && lost.$1 == words ? lost.$2 : newId();
-    _unanswered[about] = (words, request);
+    final same = lost != null && lost.$1 == words && (within == null || DateTime.now().difference(lost.$3) < within);
+    final request = same ? lost.$2 : newId();
+    _unanswered[about] = (words, request, DateTime.now());
     try {
       final answer = await ask(request);
       _unanswered.remove(about);

@@ -248,8 +248,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   // One press at a time, so a second tap doesn't ask for the same thing again.
-  Future<void> _act(Future<void> Function(Remote remote) work) async {
-    if (_acting) return;
+  // Stopping never waits for another one.
+  Future<void> _act(Future<void> Function(Remote remote) work, {bool atOnce = false}) async {
+    if (_acting && !atOnce) return;
     setState(() => _acting = true);
     try {
       await work(_pc.line);
@@ -302,7 +303,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       yes: 'Stop',
       no: 'Keep working',
     );
-    if (sure) await _act((remote) => remote.stop(widget.roomId));
+    if (sure) await _act((remote) => remote.stop(widget.roomId), atOnce: true);
   }
 
   @override

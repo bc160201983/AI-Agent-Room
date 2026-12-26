@@ -217,6 +217,12 @@ void main() {
     await next.load();
     expect(next.drafts, {'$id/a': 'Half a thought', 'new': 'A new goal', 'new me/shop#7': 'Solve it'});
     expect(next.drafts.changed, isFalse);
+    // A message that goes out in the background isn't there again either.
+    app.drafts.sent('$id/a', 'Half a thought');
+    await until(() => !app.drafts.changed);
+    final last = start();
+    await last.load();
+    expect(last.drafts.keys, isNot(contains('$id/a')));
   });
 
   test('says whether Android shows the alerts, also after it was changed there', () async {

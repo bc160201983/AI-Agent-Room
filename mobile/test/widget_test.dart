@@ -328,6 +328,36 @@ void main() {
     expect(remote.asked.where((ask) => ask.startsWith('continue')), ['continue checkout']);
   });
 
+  testWidgets('Stop works at once, also while the PC has not answered Continue yet', (tester) async {
+    final app = await open(tester);
+    final pc = app.pcs.first;
+    final answered = Completer<void>();
+    final remote = pc.remote! as FakeRemote
+      ..line = StreamController<RemoteEvent>.broadcast()
+      ..carryOnTakes = answered.future
+      ..details = {
+        'checkout': {...checkoutDetail(asking: false), 'busy': false, 'work': <Object>[], 'canContinue': true},
+      };
+    pc.reconnectNow();
+    remote.line!.add(RemoteEvent('connected', const {}));
+    openRoom(app, 'Studio PC', 'checkout');
+    await settle(tester);
+    await tester.tap(find.text('Continue'));
+    await tester.pump();
+    // The agents are at work there already.
+    remote.details = {'checkout': checkoutDetail(asking: false)};
+    remote.line!.add(RemoteEvent('room', const {'roomId': 'checkout', 'reason': 'started'}));
+    await tester.pump(const Duration(seconds: 1));
+    await settle(tester);
+    await tester.tap(find.byTooltip('Stop the work'));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(FilledButton, 'Stop'));
+    await settle(tester);
+    expect(remote.asked.where((ask) => ask.endsWith('checkout')), ['continue checkout', 'stop checkout']);
+    answered.complete();
+    await settle(tester);
+  });
+
   testWidgets('reading further up holds still while agents write', (tester) async {
     final app = await open(tester);
     final remote = app.pcs.first.remote! as FakeRemote;
