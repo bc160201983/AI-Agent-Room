@@ -12,7 +12,10 @@
 
 [Download](#download) | [Features](#features) | [Phone app](#your-phone) | [Getting started](#getting-started) | [User guide](docs/GUIDE.md) | [Build from source](#build-from-source)
 
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/app-council-dark.png">
 <img src="docs/screenshots/app-council.png" alt="Claude, ChatGPT and Gemini answer the same question side by side in a Council. Below them, Gemini as the judge compares the answers in a table." width="900">
+</picture>
 
 </div>
 
@@ -26,7 +29,7 @@ Coding agents are strongest when they check each other's work. AI Agent Room put
 - **Leave your desk.** The Android app shows what every agent is doing on all your PCs, and lets you answer, approve, stop and start work.
 - **Keep control.** Every change shows as a diff you can apply or revert. Commands wait for your approval unless you choose otherwise, and rooms can be locked to read only.
 
-The desktop app is a native program written in Rust. It draws its own window, with no browser engine inside.
+The desktop app is a native program written in Rust. It draws its own window, with no browser engine inside, in a light or a dark look.
 
 ## Download
 

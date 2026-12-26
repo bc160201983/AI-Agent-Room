@@ -166,6 +166,10 @@ The phone app doesn't look for updates. Download the new `.apk` from the release
 
 The app looks up the newest Claude Code, Codex CLI and Gemini CLI versions shortly after it starts and every 6 hours. Turn this off under **Manage agents → Account → Check every 6 hours**. A green dot on **Manage agents**, a mark on the agent in the sidebar and an alert show when an update is ready. Nothing is installed or updated until you choose **Update…** and confirm the exact command shown. The command matches how the CLI was installed: npm, Bun, Homebrew, or the CLI's own `update` command for Claude Code's native install, Codex and Antigravity. If an agent is using the CLI, the update waits for it to finish, and new work waits for the update. The output stays visible, and a failure explains likely causes such as a file still in use.
 
+## Light and dark
+
+The native app follows your computer's light or dark setting. To choose one yourself, open **Settings → General → Appearance**. The choice is for this computer only.
+
 ## Sidebar and panel widths
 
 In the native Rust app, drag the edge of the sidebar or of the panel on the right to make it wider or narrower. Double-click the edge for its usual width. The board has a width of its own. The app remembers all of them. The conversation always keeps enough space to read, so a wide panel gets narrower when the window does.

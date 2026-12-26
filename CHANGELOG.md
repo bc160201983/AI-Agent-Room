@@ -2,6 +2,46 @@
 
 Each section below is also the notes for that version's GitHub release.
 
+## 2.1.0 — 2026-12-26
+
+The desktop app has a new look, light and dark, and takes better care of your work: a power cut, a lost connection or a busy Git folder no longer costs you anything.
+
+**Updating:** on Windows, the native app offers this version by itself. Choose **Update** and then **Restart to update**. On macOS and Linux, download it below. The older app's **Update** button only installs newer versions of the older app, so [download the native app](https://github.com/bc160201983/AI-Agent-Room#download) once.
+
+### New
+
+- **A new look for the desktop app**: calmer and more compact, with the room and the side panel as cards, one scale for text and space, and one blue for what matters most. The search and **New room** are at the top of the sidebar.
+- **Light and dark**: the app follows your computer's setting. Choose one in **Settings → General → Appearance**.
+- **What you type is kept**: messages, side questions, attached files and texts for GitHub that you haven't sent come back after the app was closed. A message that fails goes back into its box. The phone app keeps unsent words too, also when Android ends it.
+- **Everything works with the keyboard**: **Tab** reaches every button in the message box, the forms and the menus and shows where you are. Arrow keys go through a menu.
+
+### Fixes
+
+- **Rooms survive a power cut.** Files are on the disk before they replace the old ones, and damaged settings are kept beside the new ones.
+- **A task's work is never thrown away.** Work that Git can't commit or merge, for example because you are in the middle of a merge, stays on its branch. The app tells you what is in the way, and the next run goes on from there.
+- **Commands ask when they should.** Extra spaces, quotes or brackets no longer get a command past **Always ask** and **Always run**. Paths outside the project, more ways to delete or install, and files with passwords now ask as well.
+- **A message arrives once**, also when the connection drops right after a phone or another PC sent it.
+- **No approval by accident on the phone.** For a moment after a waiting command comes or goes, no card takes an answer, so a second tap can't approve a command you haven't read.
+- Buttons that send something to GitHub can't act twice, and the answer to an older search is ignored.
+- The workstream form and the settings ask before they throw changes away.
+- In small windows, headers and tabs wrap, and the list of shortcuts scrolls.
+- On the phone, what went wrong shows above the message box, and settings say when Android holds back alerts. Pairing a PC again keeps drafts and earlier alerts.
+- The older app got the fixes that protect a task's work, and keeps what the native app saved in a room.
+
+### Downloads
+
+| System | File |
+| --- | --- |
+| Windows 10 or 11, 64-bit | `AI-Agent-Room-Rust-2.1.0-windows-x64-setup.exe` |
+| macOS 12 or later, Apple silicon | `AI-Agent-Room-Rust-2.1.0-macos-arm64.dmg` |
+| macOS 12 or later, Intel | `AI-Agent-Room-Rust-2.1.0-macos-x64.dmg` |
+| Ubuntu 24.04, Debian 13 or later, 64-bit | `AI-Agent-Room-Rust-2.1.0-linux-x64.deb` |
+| Android 7 or later, 64-bit ARM | `AI-Agent-Room-2.1.0-android-arm64.apk` |
+
+The files without **Rust** in their names, apart from the Android app, are the older app built with Electron. It has only a part of what is new here.
+
+The files aren't signed with an Apple or Microsoft developer certificate, and the phone app isn't from Google Play, so your system warns you the first time. See [Opening it the first time](https://github.com/bc160201983/AI-Agent-Room#download) for what to do. The macOS and Linux apps were built and started once on GitHub, but have had little real use so far. Checksums are in `SHA256SUMS.txt` and `SHA256SUMS-rust.txt`.
+
 ## 2.0.0 — 2026-12-25
 
 AI Agent Room is now a native app, written in Rust. It draws its own window, with no browser engine inside, and opens the rooms, workstreams and settings you already have. The Android app is a download too, so your phone can follow and steer the agents on all your PCs.
