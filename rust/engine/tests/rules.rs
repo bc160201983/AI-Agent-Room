@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -978,6 +978,15 @@ fn comes_in(folder: &str, branch: &str, name: &str, text: &str) {
     }
 }
 
+/// Keeps an agent back until something else has begun, however slow the computer is.
+fn waits_for(begun: &AtomicBool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !begun.load(Ordering::SeqCst) {
+        assert!(Instant::now() < end, "it never began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn steps(room: &Room, task: &str, target: &str) -> Vec<String> {
     let of_task = |m: &&RoomMessage| m.workstream.as_ref().is_some_and(|w| w.task_id.as_deref() == Some(task));
     room.messages.iter().filter(of_task).flat_map(|m| m.steps()).filter(|step| step.target.starts_with(target)).map(|step| step.detail.clone().unwrap_or_default()).collect()
@@ -985,7 +994,8 @@ fn steps(room: &Room, task: &str, target: &str) -> Vec<String> {
 
 #[test]
 fn a_room_can_work_on_a_branch_of_its_own() {
-    let s = stage(|request, part, round| match (part, round) {
+    let reviewed = AtomicBool::new(false);
+    let s = stage(move |request, part, round| match (part, round) {
         ("orchestrator", 1) => asks(vec![add("One\nTwo")]),
         // Both at once, each in its own copy.
         ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
@@ -993,11 +1003,16 @@ fn a_room_can_work_on_a_branch_of_its_own() {
         (who, _) if who.starts_with("review") => {
             if last(request).contains("The task (TASK-1)") {
                 // The other one goes in while this one is still being reviewed.
+                reviewed.store(true, Ordering::SeqCst);
                 comes_in(request.cwd.as_ref().unwrap(), "agents/shop", "gemini.txt", "x");
             }
             says(OK)
         }
         (who, _) if request.messages.len() == 1 => asks(vec![write(&format!("{who}.txt"), "x\n")]),
+        ("gemini", _) => {
+            waits_for(&reviewed);
+            says("Changed.")
+        }
         _ => says("Changed."),
     })
     .repo()
@@ -1023,7 +1038,8 @@ fn a_room_can_work_on_a_branch_of_its_own() {
 fn work_that_only_fails_beside_other_work_is_nobodys_fault() {
     // Both files may not be there together, and Gemini's goes in while Claude's is reviewed.
     let check = if cfg!(windows) { "if ((Test-Path claude.txt) -and (Test-Path gemini.txt)) { exit 1 }" } else { "! { [ -f claude.txt ] && [ -f gemini.txt ]; }" };
-    let s = stage(|request, part, round| match (part, round) {
+    let reviewed = AtomicBool::new(false);
+    let s = stage(move |request, part, round| match (part, round) {
         ("orchestrator", 1) => asks(vec![add("One\nTwo"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
         ("orchestrator", _) if request.messages.iter().any(|m| m.content.contains("TASK-1 is marked done")) => says(&format!("Done.{MET}")),
         ("orchestrator", _) => says("I wait."),
@@ -1032,9 +1048,14 @@ fn work_that_only_fails_beside_other_work_is_nobodys_fault() {
             asks(vec![call("rename_file", json!({ "path": "claude.txt", "new_path": "other.txt", "explanation": "x" }))])
         }
         ("claude" | "gemini", 1) => asks(vec![write(&format!("{part}.txt"), "x\n")]),
-        ("claude" | "gemini", _) => says("Changed."),
+        ("gemini", _) => {
+            waits_for(&reviewed);
+            says("Changed.")
+        }
+        ("claude", _) => says("Changed."),
         (_, _) => {
             if round == 1 && last(request).contains("The task (TASK-1)") {
+                reviewed.store(true, Ordering::SeqCst);
                 comes_in(request.cwd.as_ref().unwrap(), "main", "gemini.txt", "x");
             }
             says(OK)
