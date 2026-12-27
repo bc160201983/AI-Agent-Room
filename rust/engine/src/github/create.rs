@@ -6,7 +6,7 @@ use super::act::private_place;
 use super::gh::send;
 use super::{Hub, busy, read, repo_in, same_folder};
 use crate::engine::Engine;
-use crate::terminal::{commit_first, commits, ever_there, first_files, git_info, has_history, is_ignored, is_readable, is_recorded, is_unfinished, last_files, leave_out, main_branch, origin, push_first, record_first, settle, start_git, top, uncommitted};
+use crate::terminal::{changed_inside, commit_first, commits, ever_there, first_files, git_info, has_history, is_ignored, is_readable, is_recorded, is_unfinished, last_files, leave_out, main_branch, origin, push_first, record_first, settle, start_git, top, uncommitted, unknown_files};
 use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::find::on_path;
 use agent_room_core::model::Room;
@@ -210,10 +210,16 @@ pub fn save_all(engine: &Engine, own: &str) -> Outcome<Vec<LeftOut>> {
     let _turn = super::locked(&lock);
     let everything = first_files(&folder)?;
     let all: HashSet<&str> = everything.iter().map(String::as_str).collect();
-    // What is in the last commit already stays there. What is only recorded for the next one doesn't have to.
-    let known = if git.commits { last_files(&folder)? } else { HashSet::new() };
+    // What is in the last commit already stays there. What is only recorded for the next one doesn't have to, and what the
+    // user has just taken out of Git counts as new.
+    let mut known = if git.commits { last_files(&folder)? } else { HashSet::new() };
+    if git.commits {
+        for name in unknown_files(&folder)? {
+            known.remove(&name);
+        }
+    }
     let found: Vec<String> = everything.iter().filter(|name| !known.contains(*name)).cloned().collect();
-    let (_, bytes, left_out, rules) = sorted(&folder, &found, &all);
+    let (_, bytes, mut left_out, rules) = sorted(&folder, &found, &all);
     let inner: Vec<&str> = left_out.iter().filter(|one| !git.commits && one.why == Why::OwnProject).map(|one| one.name.as_str()).collect();
     if !inner.is_empty() {
         let more = if inner.len() > 5 { format!(" and {} more", inner.len() - 5) } else { String::new() };
@@ -227,9 +233,16 @@ pub fn save_all(engine: &Engine, own: &str) -> Outcome<Vec<LeftOut>> {
     // Later, .gitignore is enough. Files beside them that are in the commits already must not go.
     let without: Vec<&str> = left_out.iter().filter(|_| !git.commits).map(|one| one.name.as_str()).collect();
     record(&folder, &without, &known)?;
-    if !git.commits || is_recorded(&folder) {
+    let new = !git.commits || is_recorded(&folder);
+    if new {
         commit_first(&folder, if git.commits { "Work so far" } else { "First version" })?;
     }
+    // A commit here can't have what isn't committed inside a submodule.
+    let inside = if git.commits { changed_inside(Path::new(&folder), false) } else { vec![] };
+    if !new && !inside.is_empty() {
+        return fail(format!("What changed is inside {}, a Git submodule of this project. Commit it in that folder first, then try again.", inside.join(", ")));
+    }
+    left_out.extend(inside.into_iter().map(|name| LeftOut { name, why: Why::OwnProject }));
     Ok(left_out)
 }
 

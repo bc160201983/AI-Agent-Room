@@ -7,7 +7,7 @@ use crate::lead::Place;
 use crate::picture_tool::{after_changes, shows};
 use crate::router::{Prompt, Route, Seen, enabled};
 use crate::run::{Evidence, Live, Run, WorkLog, locked};
-use crate::stream::{Joining, Plan, TaskCopy, WAITS, end_of, some_of, stream_of};
+use crate::stream::{Joining, NOT_ACCEPTED, Plan, TaskCopy, WAITS, end_of, some_of, stream_of};
 use crate::team::pending;
 use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::Turn;
@@ -638,8 +638,8 @@ impl Run {
         if let Some(copy) = copy {
             // Its changes were never in the project. Work that never got as far as its check is kept.
             if halted.is_none() && task.gate.is_some() && !unreviewed(task.gate.as_ref()) && !copy.clashes() {
-                let changes = self.task_changes(&task.id)?;
-                self.withdraw(&changes, "It was not accepted, so it did not go in.")?;
+                // What an earlier run brought in stays in.
+                self.hold_changes(task, &copy.dir(), NOT_ACCEPTED)?;
             }
         } else if halted.is_none() && rules.recover && plan.baseline != Some(false) && task.gate.as_ref().is_some_and(|g| g.check == GateCheck::Failed || g.held == Some(true) && g.review.is_none()) {
             taken_back = self.take_back(task, plan)?;

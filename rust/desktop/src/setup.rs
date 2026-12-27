@@ -229,6 +229,12 @@ impl Setup {
         self.in_the_way(cx).or_else(|| self.leaves_changes(cx).then_some(Needs::Saving))
     }
 
+    /// The button for that. Without a branch, there is nothing to commit to.
+    fn ready_button(&self, cx: &App) -> Option<&'static str> {
+        let on_branch = self.git.as_ref().is_some_and(|git| git.branch.is_some());
+        self.made_ready(cx).filter(|needs| *needs != Needs::Saving || on_branch)?.button()
+    }
+
     /// Whether tasks work in copies of the project instead of in the folder itself.
     fn in_copies(&self, cx: &App) -> bool {
         match self.parallel {
@@ -251,23 +257,29 @@ impl Setup {
             _ => self.branch_name.read(cx).value().trim().to_owned(),
         };
         let place = if branch.is_empty() { "the branch".to_owned() } else { branch };
-        let then = self.made_ready(cx).map_or("", |needs| match needs {
-            Needs::Git | Needs::Commit => " The button puts the project’s files into a first commit. It stays on this PC.",
-            Needs::Saving => " The button commits them. They stay on this PC.",
-            Needs::Branch => " Switch to a branch first.",
-            Needs::Modules => " Choose a number if that doesn’t matter here.",
+        let then = self.made_ready(cx).map_or(String::new(), |needs| match (needs, &git.branch, &self.branch) {
+            (Needs::Git | Needs::Commit, ..) => " The button puts the project’s files into a first commit. It stays on this PC.".into(),
+            (Needs::Saving, None, _) => " Switch to a branch and commit them first.".into(),
+            (Needs::Saving, Some(here), BranchMode::GitHub) => format!(" The button commits them to {here}. They go to GitHub with the new branch when the work starts."),
+            (Needs::Saving, Some(here), BranchMode::Local) => format!(" The button commits them to {here} first. They stay on this PC."),
+            (Needs::Saving, ..) => " The button commits them. They stay on this PC.".into(),
+            (Needs::Branch, ..) => " Switch to a branch first.".into(),
+            (Needs::Modules, ..) => " Choose a number if that doesn’t matter here.".into(),
         });
         // The user may think of this folder alone.
-        let all = if git.part && !then.is_empty() && self.made_ready(cx).is_some_and(|needs| needs.button().is_some()) { " This folder is only a part of its repository, and the button commits everything in that." } else { "" };
+        let all = if git.part && self.ready_button(cx).is_some() { " This folder is only a part of its repository, and the button commits everything in that." } else { "" };
         if let Some(needs) = self.in_the_way(cx) {
             return format!("For now agents work one at a time, because {}.{then}{all}", needs.why());
         }
-        let words = match self.parallel {
+        let mut words = match self.parallel {
             DECIDES => format!("Up to {MAX_PARALLEL} agents work side by side when tasks don’t need each other. Each has its own copy of the project, and finished work is committed to {place}."),
             1 if self.in_copies(cx) => format!("One task after the other, each in its own copy of the project. Finished work is committed to {place}."),
             1 => "One task after the other.".into(),
             _ => format!("Each one works in its own copy of the project, and finished work is committed to {place}. One agent can also take several tasks at once."),
         };
+        if git.modules && self.in_copies(cx) {
+            words += " The project’s Git submodules are empty in the copies.";
+        }
         if self.leaves_changes(cx) { format!("{words} The folder has changes that aren’t committed, and the copies are without them.{then}{all}") } else { words }
     }
 
@@ -990,7 +1002,7 @@ impl RoomWindow {
                 sheet(292.).children((DECIDES..=most).map(|n| Item::new(("at-once", n as usize), words(n)).chosen(n == count).on(cx, move |this, _, cx| this.pick(cx, |setup| setup.parallel = n)))).into_any_element()
             }, cx)
             .trigger_style(StyleRefinement::default().w_full());
-        let ready = setup.made_ready(cx).and_then(Needs::button).map(|label| {
+        let ready = setup.ready_button(cx).map(|label| {
             let key = small("ready-folder", label, false).when(setup.readying, |this| this.child(spinner(13.0, self.beat))).child(if setup.readying { "Working…" } else { label });
             div().flex().mt(px(8.)).child(key.on_click(cx.listener(|this, _, window, cx| this.ready_folder(window, cx))))
         });

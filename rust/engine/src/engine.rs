@@ -690,6 +690,7 @@ impl Engine {
         self.store.rooms.purge(room_id)?;
         attachments::forget_images(&self.store, room_id, sets);
         self.conversations.forget(&format!("{room_id}/"));
+        let _ = std::fs::remove_dir_all(self.store.aside_dir(room_id));
         Ok(())
     }
 

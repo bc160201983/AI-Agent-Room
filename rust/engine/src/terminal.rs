@@ -458,6 +458,8 @@ fn has_branch(folder: &str, name: &str) -> bool {
 /// so the copy goes on from it. Returns the folder to work in, and whether it did that.
 pub fn add_copy(folder: &str, dir: &Path, branch: &str, target: &str, cancel: &Cancel) -> Outcome<(PathBuf, bool)> {
     fs::create_dir_all(dir.parent().unwrap_or(dir))?;
+    // Somebody may have deleted a copy. Git would still take its branch for one that is in use.
+    forget_copies(folder, dir.parent().unwrap_or(dir));
     let place = dir.display().to_string();
     let resumed = has_branch(folder, branch);
     let target = format!("refs/heads/{target}");
@@ -481,8 +483,11 @@ pub fn add_copy(folder: &str, dir: &Path, branch: &str, target: &str, cancel: &C
 pub fn left_behind(folder: &str) -> Vec<String> {
     let linked = |name: &str| packages_in(name.trim_end_matches('/')).is_some();
     let modules = project(folder).map(|(top, _)| modules(&top)).unwrap_or_default();
-    ignored(folder).into_iter().filter(|name| !linked(name)).chain(modules.into_iter().map(|name| format!("{name}/ (a submodule)"))).collect()
+    ignored(folder).into_iter().filter(|name| !linked(name)).chain(modules.into_iter().map(|name| format!("{name}/{SUBMODULE}"))).collect()
 }
+
+/// Stands after a submodule among what a copy is without.
+pub(crate) const SUBMODULE: &str = " (a submodule)";
 
 /// Whether a merge was begun in a folder and is not finished.
 pub fn is_merging(folder: &str) -> bool {
@@ -502,11 +507,28 @@ pub fn back_to_commit(copy: &str) {
 
 /// Those of these files that still have the marks of both versions in them.
 pub fn with_marks(folder: &str, files: &[String]) -> Vec<String> {
-    let marked = |file: &&String| fs::read(Path::new(folder).join(file)).is_ok_and(|bytes| {
-        let text = String::from_utf8_lossy(&bytes);
-        ["<<<<<<< ", ">>>>>>> "].iter().all(|mark| text.lines().any(|line| line.starts_with(mark)))
-    });
+    let marked = |file: &&String| fs::read(Path::new(folder).join(file)).is_ok_and(|bytes| has_marks(&String::from_utf8_lossy(&bytes)));
     files.iter().filter(marked).cloned().collect()
+}
+
+fn has_marks(text: &str) -> bool {
+    ["<<<<<<< ", ">>>>>>> "].iter().all(|mark| text.lines().any(|line| line.starts_with(mark)))
+}
+
+/// Files with the marks of both versions in them, after an agent brought `target` into its copy by itself. It may have
+/// recorded or committed them as they were.
+pub fn unsettled(dir: &Path, target: &str) -> Vec<String> {
+    let place = dir.display().to_string();
+    let target = format!("refs/heads/{target}");
+    let list = |args: &[&str]| names(&git(&place, args)).map(str::to_owned).collect::<Vec<_>>();
+    let mut files = list(&["diff", "--name-only", "--diff-filter=U", "-z"]);
+    if is_merging(&place) || !git(&place, &["rev-list", "--merges", "--max-count=1", &format!("{target}..HEAD")]).output.trim().is_empty() {
+        files.extend(list(&["diff", "--name-only", "-z", &target, "--"]));
+        files.sort();
+        files.dedup();
+    }
+    // A file that shows such marks to its readers has them in the project too.
+    with_marks(&place, &files).into_iter().filter(|file| !text_in(&place, &target, file).is_some_and(|text| has_marks(&text))).collect()
 }
 
 /// What the commits say that an open merge brings into these files, the latest first.
@@ -521,12 +543,39 @@ pub fn text_in(folder: &str, commit: &str, file: &str) -> Option<String> {
     Some(git(folder, &["cat-file", "--filters", &format!("{commit}:./{file}")])).filter(|said| said.code == 0 && !said.output.contains(char::REPLACEMENT_CHARACTER)).map(|said| said.output)
 }
 
+/// Whether a link on the way takes a name in a copy to somewhere else. What is there belongs to somebody else.
+pub(crate) fn leads_away(dir: &Path, name: &str) -> bool {
+    Path::new(name).ancestors().any(|part| !part.as_os_str().is_empty() && is_link(&dir.join(part)))
+}
+
+/// Submodules with something in them that a commit of the project around them can't have: changes that aren't committed
+/// there and, for `commits`, commits that are nowhere else.
+pub fn changed_inside(dir: &Path, commits: bool) -> Vec<String> {
+    let changed = |name: &String| {
+        let own = dir.join(name);
+        if !has_history(&own) || leads_away(dir, name) {
+            return false;
+        }
+        let place = own.display().to_string();
+        !git(&place, &["status", "--porcelain"]).output.trim().is_empty() || commits && !matches!(git(&place, &["rev-list", "--count", "HEAD", "--not", "--remotes"]).output.trim(), "" | "0")
+    };
+    links_to_projects(&dir.display().to_string()).into_iter().filter(changed).collect()
+}
+
 /// Projects that an agent made or fetched inside its copy, such as with git init. Git would record only the latest commit of
 /// such a project and none of its files, or nothing would go in at all. So it gives up its own history here and becomes an
 /// ordinary folder. Returns their names.
 pub fn take_in_projects(dir: &Path) -> Vec<String> {
     let place = dir.display().to_string();
     let mut all: Vec<String> = Vec::new();
+    // The files of a submodule that were copied from the project's folder say where their history is from there. From here
+    // that leads nowhere, and Git would refuse to record anything.
+    for name in links_to_projects(&place).iter().filter(|name| !leads_away(dir, name)) {
+        let own = dir.join(name).join(".git");
+        if fs::read_to_string(&own).is_ok_and(|text| text.strip_prefix("gitdir:").is_some_and(|at| !dir.join(name).join(at.trim()).exists())) {
+            let _ = fs::remove_file(&own);
+        }
+    }
     // One can have others in it. They show once the one around them is no project any more.
     for _ in 0..10 {
         let said = git_for(&place, &["ls-files", "--others", "--exclude-standard", "-z"], WHOLE, &Cancel::new());
@@ -534,7 +583,8 @@ pub fn take_in_projects(dir: &Path) -> Vec<String> {
         // The agent may have recorded it already. The files of a real submodule aren't in a copy.
         let recorded = links_to_projects(&place).into_iter().filter(|name| dir.join(name).join(".git").is_dir());
         let mut some = false;
-        for name in new.chain(recorded).collect::<Vec<_>>() {
+        // Only what is in the copy itself. Through a link, this would take away the history of somebody's real project.
+        for name in new.chain(recorded).filter(|name| !leads_away(dir, name)).collect::<Vec<_>>() {
             let own = dir.join(&name).join(".git");
             if if own.is_dir() && !is_link(&own) { fs::remove_dir_all(&own) } else { fs::remove_file(&own) }.is_ok() {
                 git(&place, &["rm", "--cached", "--force", "--quiet", "--ignore-unmatch", "--", &format!(":(top,literal){name}")]);
@@ -549,13 +599,34 @@ pub fn take_in_projects(dir: &Path) -> Vec<String> {
     all
 }
 
-/// Brings a copy back to its task's branch, with everything in it, when the agent went on to another one. Only what is on
-/// the task's branch goes in.
-pub fn stay_on_branch(dir: &Path, branch: &str) {
+/// Brings a copy back to its task's branch, with everything in it, when the agent went on to another one or back to an
+/// earlier commit. Only what is on the task's branch goes in. False when both have work that doesn't fit together: only the
+/// agent can say how it does. With `anyhow`, what it had last wins, and the rest stays in the history.
+pub fn stay_on_branch(folder: &str, dir: &Path, branch: &str, target: Option<&str>, message: &str, anyhow: bool) -> Outcome<bool> {
     let place = dir.display().to_string();
-    if branch_of(&place).as_deref() != Some(branch) && git(&place, &["merge-base", "--is-ancestor", &format!("refs/heads/{branch}"), "HEAD"]).code == 0 {
-        git(&place, &[&NO_HOOKS[..], &["checkout", "--quiet", "-B", branch]].concat());
+    if branch_of(&place).as_deref() == Some(branch) {
+        return Ok(true);
     }
+    let own = format!("refs/heads/{branch}");
+    let works = |args: &[&str]| with_identity(&place, &[&NO_HOOKS[..], args].concat()).code == 0;
+    let take = || works(&["checkout", "--quiet", "-B", branch]);
+    if !has_branch(&place, branch) || works(&["merge-base", "--is-ancestor", &own, "HEAD"]) {
+        return Ok(take());
+    }
+    // It may only have looked at something there. What it changed since then comes along, when that fits.
+    let made = git(&place, &["rev-list", "--count", "HEAD", "--not", &own].into_iter().chain(target).chain(["--remotes"]).collect::<Vec<_>>());
+    if made.output.trim() == "0" && works(&["switch", "--quiet", branch]) {
+        return Ok(true);
+    }
+    commit_all(folder, dir, message, None)?;
+    let ways: &[&[&str]] = if anyhow { &[&[], &["-X", "ours"], &["-s", "ours"]] } else { &[&[]] };
+    for way in ways {
+        if works(&[&["merge", "--quiet", "--no-edit", "--no-verify"], *way, &[&own]].concat()) {
+            return Ok(take());
+        }
+        git(&place, &["merge", "--abort"]);
+    }
+    Ok(false)
 }
 
 /// Commits everything the agent changed in its copy. False when the task has changed nothing. The agent may have committed
@@ -566,6 +637,12 @@ pub fn commit_all(folder: &str, dir: &Path, message: &str, target: Option<&str>)
         take_in_projects(dir);
     }
     must("Could not record the changes", git_for(&place, &["add", "--all"], WHOLE, &Cancel::new()))?;
+    if dir != Path::new(folder) {
+        let away: Vec<String> = links_to_projects(&place).into_iter().filter(|name| leads_away(dir, name)).map(|name| format!(":(top,literal){name}")).collect();
+        if !away.is_empty() {
+            git(&place, &["reset", "--quiet", "HEAD", "--"].into_iter().chain(away.iter().map(String::as_str)).collect::<Vec<_>>());
+        }
+    }
     // Git takes a link for a file, so a rule for a folder such as node_modules/ doesn't leave it out.
     let places: Vec<String> = DEPENDENCIES.iter().flat_map(|name| [format!(":(top,glob)**/{name}"), format!(":(top,glob)**/{name}/**")]).collect();
     let recorded = git(&place, &["ls-files", "--cached", "-z", "--"].into_iter().chain(places.iter().map(String::as_str)).collect::<Vec<_>>());
@@ -783,7 +860,11 @@ fn in_the_way(folder: &str, branch: &str) -> Vec<String> {
     for name in names(&said) {
         let path = Path::new(&top).join(name);
         let own = match fs::symlink_metadata(&path) {
-            Ok(about) if about.is_dir() => fs::read_dir(&path).is_ok_and(|mut items| items.next().is_some()) && !kept(name),
+            Ok(about) if about.is_dir() => {
+                // Git takes the whole folder away, with everything in it that it ignores.
+                all.extend(names(&git(&top, &["ls-files", "--others", "-z", "--", &format!(":(top,literal,icase){name}")])).map(str::to_owned));
+                continue;
+            }
             Ok(_) => {
                 let here = git(&top, &["hash-object", "--", name]);
                 (here.code != 0 || here.output.trim() != git(&top, &["rev-parse", "--verify", "--quiet", &format!("{branch}:{name}")]).output.trim()) && !kept(name)
@@ -876,12 +957,32 @@ pub fn remove_copy(folder: &str, dir: &Path, branch: &str, keep_work: bool) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Git keeps a copy locked that it never finished making.
-    git(folder, &["worktree", "unlock", &dir.display().to_string()]);
-    git(folder, &["worktree", "prune"]);
+    forget_copies(folder, dir.parent().unwrap_or(dir));
     if !keep_work {
         delete_branch(folder, branch);
     }
+}
+
+/// Takes the copies in a folder that are gone out of Git's list, so that nothing holds their branches. `git worktree prune`
+/// does that for every copy it can't find, also one of the user's own on a drive that isn't connected now.
+pub fn forget_copies(folder: &str, within: &Path) {
+    let said = git(folder, &["rev-parse", "--git-common-dir"]);
+    if said.code != 0 {
+        return;
+    }
+    let list = Path::new(folder).join(said.output.trim()).join("worktrees");
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    for about in fs::read_dir(&list).into_iter().flatten().flatten().map(|item| item.path()) {
+        let Ok(place) = fs::read_to_string(about.join("gitdir")) else { continue };
+        let place = about.join(place.trim());
+        // The name comes first, because a drive that is away takes long to answer.
+        let ours = place.parent().and_then(Path::parent).is_some_and(|parent| parent.file_name() == within.file_name() && real(parent) == real(within));
+        if ours && !is_there(&place) {
+            let _ = fs::remove_dir_all(&about);
+        }
+    }
+    // Only goes when it is empty.
+    let _ = fs::remove_dir(&list);
 }
 
 /// Saves what an agent made so far on its task's branch and removes the copy. False when there was nothing to save.
@@ -892,21 +993,31 @@ pub fn keep_copy(folder: &str, dir: &Path, branch: &str, message: &str) -> bool 
         return false;
     }
     let place = dir.display().to_string();
-    // The folder may be on a commit without a branch, such as during a rebase, so its latest commit is what counts.
+    // The folder may be on a commit without a branch, such as during a rebase, so its latest commit is what counts. Without
+    // one to compare with, the work may be on the branch.
     let base = head(folder);
+    let on_branch = || base.as_ref().is_none_or(|base| git(folder, &["rev-list", "--count", &format!("{base}..refs/heads/{branch}")]).output.trim() != "0");
     if half_made(&place) {
         // Nobody has worked in it. Its branch may still hold what an earlier run made.
-        let kept = base.as_ref().is_none_or(|base| git(folder, &["rev-list", "--count", &format!("{base}..refs/heads/{branch}")]).output.trim() != "0");
+        let kept = on_branch();
         remove_copy(folder, dir, branch, kept);
         return kept;
     }
-    if is_merging(&place) {
-        // Files with both versions in them are nobody's work. Before the app begins a merge, it commits what the task has
-        // made. An agent that began one by itself may not have.
-        if git_file(&place, "MERGE_MSG").is_some_and(|words| words.starts_with(JOINING)) { back_to_commit(&place) } else { end_merge(&place) }
+    // Files with both versions in them are nobody's work. Before the app begins a merge, it commits what the task has made.
+    // An agent that began one by itself may not have.
+    if is_merging(&place) && git_file(&place, "MERGE_MSG").is_some_and(|words| words.starts_with(JOINING)) {
+        back_to_commit(&place);
+    } else if is_unfinished(&place) {
+        end_merge(&place);
     }
-    stay_on_branch(dir, branch);
-    let save = || commit_all(folder, dir, message, base.as_deref());
+    // What a rebase had put together so far stays as it is.
+    git(&place, &["rebase", "--quit"]);
+    let save = || {
+        if !stay_on_branch(folder, dir, branch, base.as_deref(), message, true)? {
+            return fail("The copy is not on its task’s branch.");
+        }
+        commit_all(folder, dir, message, base.as_deref())
+    };
     let saved = save().or_else(|error| {
         // A Git that was ended halfway leaves its lock behind. No agent works in this copy any more, so nobody needs it.
         let lock = git(&place, &["rev-parse", "--git-path", "index.lock"]).output;
@@ -914,8 +1025,7 @@ pub fn keep_copy(folder: &str, dir: &Path, branch: &str, message: &str) -> bool 
     });
     match saved {
         Ok(kept) => {
-            // Without a commit to compare with, the work may be on the branch.
-            let kept = kept || base.is_none();
+            let kept = kept || on_branch();
             remove_copy(folder, dir, branch, kept);
             kept
         }
@@ -1356,6 +1466,161 @@ mod tests {
         let (copy, branch) = (dir.path().join("copies/1"), "agent-room/x/1");
         copy_of(&root, &copy, branch).unwrap();
         assert!(take_in_projects(&copy).is_empty() && !commit_all(&root, &copy, "TASK-1", Some("main")).unwrap());
+        // Copied from the project's folder, its files say where the history is from there. That must not stop other work.
+        for name in [".git", "lib.txt"] {
+            fs::copy(Path::new(&root).join("vendor/lib").join(name), copy.join("vendor/lib").join(name)).unwrap();
+        }
+        put(&copy, "new.txt", "new");
+        assert!(commit_all(&root, &copy, "TASK-1", Some("main")).unwrap() && changed_inside(&copy, true).is_empty());
+        assert!(git(&copy.display().to_string(), &["ls-files", "--stage", "vendor/lib"]).output.starts_with("160000"));
+        // Fetched there, it is a real one, and what changes in it can't go in.
+        remove_copy(&root, &copy, branch, false);
+        copy_of(&root, &copy, branch).unwrap();
+        let place = copy.display().to_string();
+        assert_eq!(git(&place, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init"]).code, 0);
+        assert!(take_in_projects(&copy).is_empty() && changed_inside(&copy, true).is_empty());
+        put(&copy, "vendor/lib/lib.txt", "changed\n");
+        assert_eq!(changed_inside(&copy, true), ["vendor/lib"]);
+        let inner = copy.join("vendor/lib").display().to_string();
+        assert_eq!(with_identity(&inner, &["commit", "-qam", "Mine"]).code, 0);
+        assert_eq!((changed_inside(&copy, true), changed_inside(&copy, false)), (vec!["vendor/lib".to_owned()], vec![]));
+        remove_copy(&root, &copy, branch, false);
+        assert!(!copy.exists() && !has_branch(&root, branch) && Path::new(&root).join("vendor/lib/lib.txt").exists());
+    }
+
+    /// What a link in a copy leads to is somebody's real project.
+    #[test]
+    fn a_project_behind_a_link_keeps_its_history() {
+        let (dir, root) = repo();
+        let make = |name: &str| {
+            let place = dir.path().join(name);
+            put(&place, "x.txt", "x\n");
+            let at = place.display().to_string();
+            assert_eq!(git(&at, &["init", "-q", "-b", "main"]).code, 0);
+            assert!(commit_all(&at, &place, "Mine", None).unwrap());
+            place
+        };
+        let other = make("other");
+        // One that the project itself has only the commit of.
+        let inner = make("project/inner");
+        assert_eq!((git(&root, &["add", "inner"]).code, with_identity(&root, &["commit", "-qm", "With it"]).code), (0, 0));
+        let (copy, branch) = (dir.path().join("copies/1"), "agent-room/x/1");
+        copy_of(&root, &copy, branch).unwrap();
+        fs::remove_dir(copy.join("inner")).unwrap();
+        for (real, name) in [(&other, "shared"), (&inner, "inner")] {
+            crate::links::link(real, &copy.join(name)).unwrap();
+        }
+        put(&copy, "packages/new.txt", "new");
+        crate::links::link(dir.path(), &copy.join("packages/all")).unwrap();
+        assert_eq!(take_in_projects(&copy), Vec::<String>::new());
+        assert!(commit_all(&root, &copy, "TASK-1", Some("main")).unwrap());
+        for place in [&other, &inner] {
+            assert_eq!(git(&place.display().to_string(), &["log", "--format=%s"]).output.trim(), "Mine");
+        }
+        let known = git(&copy.display().to_string(), &["ls-tree", "-r", "HEAD"]).output;
+        assert!(known.contains("packages/new.txt") && !known.contains("shared") && known.contains(&head(&inner.display().to_string()).unwrap()), "{known}");
+        remove_copy(&root, &copy, branch, false);
+        assert!(!copy.exists() && other.join(".git/HEAD").exists() && inner.join(".git/HEAD").exists() && other.join("x.txt").exists());
+    }
+
+    #[test]
+    fn work_beside_the_tasks_branch_is_never_lost() {
+        let (dir, root) = repo();
+        let (copy, branch) = (dir.path().join("copies/1"), "agent-room/x/1");
+        let place = copy.display().to_string();
+        let commit = |name: &str, text: &str| {
+            put(&copy, name, text);
+            assert_eq!((git(&place, &["add", "--all"]).code, with_identity(&place, &["commit", "-qm", name]).code), (0, 0));
+        };
+        let stay = |anyhow: bool| stay_on_branch(&root, &copy, branch, Some("refs/heads/main"), "TASK-1", anyhow).unwrap();
+        copy_of(&root, &copy, branch).unwrap();
+        commit("one.txt", "1\n");
+        // It only looked at how it was before, and changed something else there.
+        for back in ["HEAD~1", "main"] {
+            assert_eq!(git(&place, &["checkout", "-q", "--detach", back]).code, 0);
+            put(&copy, "note.txt", back);
+            assert!(stay(false) && branch_of(&place).as_deref() == Some(branch));
+            assert_eq!((read(&copy, "one.txt").as_str(), read(&copy, "note.txt").as_str()), ("1\n", back));
+        }
+        fs::remove_file(copy.join("note.txt")).unwrap();
+        // The same when it was stopped there.
+        assert_eq!(git(&place, &["checkout", "-q", "HEAD~1"]).code, 0);
+        assert!(keep_copy(&root, &copy, branch, "TASK-1: unfinished"));
+        copy_of(&root, &copy, branch).unwrap();
+        assert_eq!(read(&copy, "one.txt"), "1\n");
+        // It worked on there, and both fit together.
+        assert_eq!(git(&place, &["checkout", "-q", "HEAD~1"]).code, 0);
+        commit("two.txt", "2\n");
+        put(&copy, "three.txt", "3\n");
+        assert!(stay(false) && commit_all(&root, &copy, "TASK-1", Some("main")).unwrap());
+        assert_eq!(files(&place), [".gitignore", "a.txt", "one.txt", "three.txt", "two.txt"]);
+        // They don't fit together, so its agent has to say how they do. After a stop nobody can.
+        assert_eq!(git(&place, &["checkout", "-q", "main"]).code, 128, "the project is on it");
+        assert_eq!(git(&place, &["checkout", "-q", "--detach", "main"]).code, 0);
+        commit("one.txt", "other\n");
+        assert!(!stay(false) && !is_merging(&place) && read(&copy, "one.txt") == "other\n");
+        assert!(keep_copy(&root, &copy, branch, "TASK-1: unfinished"));
+        copy_of(&root, &copy, branch).unwrap();
+        assert_eq!((read(&copy, "one.txt").as_str(), read(&copy, "two.txt").as_str()), ("other\n", "2\n"));
+        assert_eq!(git(&place, &["log", "--full-history", "--format=%s", "--", "one.txt"]).output.lines().filter(|line| *line == "one.txt").count(), 2);
+        // It was in the middle of a rebase.
+        put(Path::new(&root), "two.txt", "theirs\n");
+        assert!(commit_all(&root, Path::new(&root), "Theirs", None).unwrap());
+        assert_ne!(with_identity(&place, &["rebase", "main"]).code, 0);
+        put(&copy, "four.txt", "4\n");
+        assert!(keep_copy(&root, &copy, branch, "TASK-1: unfinished") && !copy.exists());
+        copy_of(&root, &copy, branch).unwrap();
+        assert_eq!(["one.txt", "three.txt", "four.txt"].map(|name| read(&copy, name)), ["other\n", "3\n", "4\n"]);
+        assert!(!has_marks(&read(&copy, "two.txt")) && !read(&copy, "two.txt").is_empty());
+    }
+
+    #[test]
+    fn a_merge_that_an_agent_left_open_is_noticed() {
+        let (dir, root) = repo();
+        let top_of = Path::new(&root);
+        put(top_of, "about.txt", "<<<<<<< mine\n=======\n>>>>>>> theirs\n");
+        assert!(commit_all(&root, top_of, "How it looks", None).unwrap());
+        let (copy, branch) = (dir.path().join("copies/1"), "agent-room/x/1");
+        let place = copy.display().to_string();
+        copy_of(&root, &copy, branch).unwrap();
+        for (folder, text) in [(copy.as_path(), "mine\n"), (top_of, "theirs\n")] {
+            put(folder, "a.txt", text);
+            assert!(commit_all(&root, folder, text.trim(), None).unwrap());
+        }
+        put(&copy, "about.txt", "More.\n<<<<<<< mine\n=======\n>>>>>>> theirs\n");
+        assert!(commit_all(&root, &copy, "More", None).unwrap() && unsettled(&copy, "main").is_empty());
+        assert_ne!(with_identity(&place, &["merge", "main"]).code, 0);
+        assert_eq!(unsettled(&copy, "main"), ["a.txt"]);
+        // Recorded as it was, and committed as it was.
+        assert_eq!(git(&place, &["add", "--all"]).code, 0);
+        assert_eq!(unsettled(&copy, "main"), ["a.txt"]);
+        assert_eq!(with_identity(&place, &["commit", "-qm", "Both"]).code, 0);
+        assert_eq!(unsettled(&copy, "main"), ["a.txt"]);
+        put(&copy, "a.txt", "both\n");
+        assert!(unsettled(&copy, "main").is_empty());
+    }
+
+    /// Git would forget it as soon as any task is done, and with it what is only recorded there.
+    #[test]
+    fn a_copy_of_the_users_own_that_is_away_is_not_forgotten() {
+        let (dir, root) = repo();
+        let (own, away) = (dir.path().join("drive/own"), dir.path().join("unplugged"));
+        assert_eq!(git(&root, &["worktree", "add", "--quiet", "-b", "mine", &own.display().to_string()]).code, 0);
+        put(&own, "staged.txt", "x\n");
+        assert_eq!(git(&own.display().to_string(), &["add", "staged.txt"]).code, 0);
+        fs::rename(dir.path().join("drive"), &away).unwrap();
+        let (copy, branch) = (dir.path().join("copies/1"), "agent-room/x/1");
+        copy_of(&root, &copy, branch).unwrap();
+        remove_copy(&root, &copy, branch, false);
+        assert!(!has_branch(&root, branch));
+        // Somebody cleared the app's folder away. Its task still gets a copy.
+        copy_of(&root, &copy, branch).unwrap();
+        fs::remove_dir_all(dir.path().join("copies")).unwrap();
+        copy_of(&root, &copy, branch).unwrap();
+        remove_copy(&root, &copy, branch, false);
+        fs::rename(&away, dir.path().join("drive")).unwrap();
+        assert_eq!(git(&own.display().to_string(), &["status", "--porcelain"]).output, "A  staged.txt\n");
+        assert_eq!(git(&root, &["worktree", "list"]).output.lines().count(), 2);
     }
 
     #[test]
@@ -1424,7 +1689,7 @@ mod tests {
         let refused = task("1", &[("keys.local", "theirs\n"), ("new.txt", "x\n")]).unwrap_err();
         assert!(refused.contains("keys.local is in the folder already, but not in Git"), "{refused}");
         assert_eq!((read(top_of, "keys.local").as_str(), top_of.join("new.txt").exists()), ("mine\n", false));
-        assert!(task("2", &[("data", "a file\n")]).unwrap_err().starts_with("data is in the folder"));
+        assert!(task("2", &[("data", "a file\n")]).unwrap_err().starts_with("data/mine.txt is in the folder"));
         assert!(task("3", &[("place/new.txt", "x\n"), ("place/more.txt", "x\n")]).unwrap_err().starts_with("place is in the folder"));
         assert_eq!((read(top_of, "data/mine.txt").as_str(), read(top_of, "place").as_str()), ("mine\n", "mine\n"));
         // Other capitals are the same file on some computers, and Git knows that one.
@@ -1451,6 +1716,11 @@ mod tests {
         fs::remove_dir_all(copy.join("notes")).unwrap();
         put(&copy, "notes", "all\n");
         assert!(commit_all(&root, &copy, "5", Some("main")).unwrap());
+        // Not while there is something else in it, also when Git ignores that.
+        put(top_of, "notes/deep/keys.local", "mine\n");
+        let refused = merge(&root, branch, Some("main"), "5").unwrap_err();
+        assert!(refused.starts_with("notes/deep/keys.local is in the folder already") && read(top_of, "notes/deep/keys.local") == "mine\n", "{refused}");
+        fs::remove_dir_all(top_of.join("notes/deep")).unwrap();
         merge(&root, branch, Some("main"), "5").unwrap();
         assert_eq!(read(top_of, "notes"), "all\n");
     }

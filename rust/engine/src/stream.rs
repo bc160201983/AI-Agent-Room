@@ -12,12 +12,13 @@ use crate::guard::{ASK_THE_USER, Accepted, SAYS_LEFT, STOPPED_TRYING, about_task
 use crate::history::{HALVES, Talk, clean_history, context_limit, shortened_note, talk_shortened, too_long};
 use crate::inspect::inspect;
 use crate::lead::{AgentTask, Asked, Effort, Job, Place};
+use crate::extras::{bring, covers, put_back, set_aside, slashes};
 use crate::picture_tool::{TAKE_PICTURE, picture_tool};
 use crate::reviews::shared;
 use crate::router::{Prompt, Route, Seen, enabled};
 use crate::run::{Again, Evidence, Live, Patience, Run, Step, WorkLog, locked};
 use crate::side::{Exchange, exchanges, said_aside};
-use crate::terminal::{GitInfo, Needs, Ran, add_copy, back_to_commit, begin_merge, branches_under, brought_in, call_off, commit_all, commit_of, delete_branch, git_info, head, joining_message, keep_copy, left_behind, merge, push, remove_copy, run_command, start_branch, stay_on_branch, switch_to, take_in_projects, text_in, with_marks};
+use crate::terminal::{GitInfo, Needs, Ran, SUBMODULE, add_copy, back_to_commit, begin_merge, branches_under, brought_in, call_off, changed_inside, commit_all, commit_of, delete_branch, forget_copies, git_info, head, is_ignored, joining_message, keep_copy, left_behind, merge, push, remove_copy, run_command, start_branch, stay_on_branch, switch_to, take_in_projects, text_in, unsettled, with_marks};
 use crate::tools::{READING, tool};
 use crate::trouble::{Outcome, Trouble, fail, pattern};
 use agent_room_agents::{Fields, Tool, Turn, is_file_tool};
@@ -1802,7 +1803,7 @@ impl TaskCopy {
         self.clashed.load(Ordering::Relaxed)
     }
 
-    fn dir(&self) -> String {
+    pub(crate) fn dir(&self) -> String {
         self.work.get().unwrap_or(&self.dir).display().to_string()
     }
 }
@@ -1851,6 +1852,9 @@ struct Worked {
 /// Said when the project refused finished work.
 pub(crate) const WAITS: &str = "The work is finished and kept on its branch. Run the task again once the folder is ready.";
 
+/// Shown while a run waits, such as for the check of another workstream in the same project.
+const WAITS_FOR_GIT: &str = "Waits for other work on this project’s Git repository";
+
 /// Said when a check only fails because of what others did meanwhile.
 const TOGETHER: &str = "passed for this work alone, but fails together with other work that went in meanwhile, so it was not merged.";
 
@@ -1861,8 +1865,9 @@ const KEPT: &str = "The task is not finished. This is kept, and goes in when the
 const NOT_JOINED: &str = "Putting it together with other work was not finished.";
 const ON_THE_WAY: &str = "A step on the way to putting both versions together.";
 const FIRST_STAYS: &str = "The version that went in first stays.";
-const STAYED_OUT: &str = "Git ignores this file, and the project has its own there.";
+const STAYED_OUT: &str = "Git ignores this file, and it was not copied into the project.";
 const GONE: &str = "It is not in the project. The task was stopped, and Git keeps nothing of it.";
+pub(crate) const NOT_ACCEPTED: &str = "It was not accepted, so it did not go in.";
 
 struct Orchestrating<'a>(&'a Run);
 
@@ -1916,8 +1921,11 @@ impl Run {
                     }));
                 }
             }
-            if let Some(step) = step.as_ref().filter(|_| !waited) {
-                step.progress(words);
+            if !waited {
+                match &step {
+                    Some(step) => step.progress(words),
+                    None => self.status(words),
+                }
             }
             waited = true;
             std::thread::sleep(Duration::from_millis(50));
@@ -1993,7 +2001,7 @@ impl Run {
         let mut git = match root {
             Some(root) => {
                 let lock = self.engine.git_turn("", root);
-                let _turn = self.in_turn(&lock, None, "")?;
+                let _turn = self.in_turn(&lock, None, WAITS_FOR_GIT)?;
                 git_info(root)
             }
             None => GitInfo::default(),
@@ -2098,17 +2106,25 @@ impl Run {
             std::thread::sleep(Duration::from_millis(50));
         }
         let open: Vec<String> = stream.tasks.iter().filter(|t| t.status != TaskStatus::Done).map(copy_name).collect();
+        let aside = self.engine.store.aside_dir(&self.room_id);
         for item in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = item.file_name().to_string_lossy().into_owned();
             let branch = self.copy_branch(&name);
             self.with_git(folder, || {
                 if belongs(&name, &open) {
+                    set_aside(&item.path(), &aside.join(&name));
                     keep_copy(folder, &item.path(), &branch, "Unfinished work");
                 } else {
                     remove_copy(folder, &item.path(), &branch, false);
                 }
             });
         }
+        for item in std::fs::read_dir(&aside).into_iter().flatten().flatten().filter(|item| item.path().is_dir()) {
+            if !belongs(&item.file_name().to_string_lossy(), &open) {
+                let _ = std::fs::remove_dir_all(item.path());
+            }
+        }
+        self.with_git(folder, || forget_copies(folder, &dir));
         for name in branches_under(folder, &self.copy_branch("")).iter().filter(|name| !belongs(name, &open)) {
             self.with_git(folder, || delete_branch(folder, &self.copy_branch(name)));
         }
@@ -2128,6 +2144,11 @@ impl Run {
         TaskCopy { dir: dir.clone(), work: OnceLock::new(), branch: self.copy_branch(&name), refused: AtomicBool::new(false), clashed: AtomicBool::new(false), joining: Mutex::default(), _used: Used(self.engine.clone(), dir) }
     }
 
+    /// Where the files wait that a copy's branch can't keep.
+    fn aside_of(&self, copy: &TaskCopy) -> PathBuf {
+        self.engine.store.aside_dir(&self.room_id).join(copy.dir.file_name().unwrap_or_default())
+    }
+
     /// Keeps the work of a task that was stopped, failed or ran out of steps. Its next run goes on from there.
     pub(crate) fn keep_work(&self, task: &WorkstreamTask, plan: &Plan, copy: &TaskCopy) {
         let folder = plan.folder.as_deref().unwrap_or_default();
@@ -2143,12 +2164,17 @@ impl Run {
                 gone
             }).ok();
         }
+        // Its branch has nothing of what Git ignores.
+        let (safe, lost) = set_aside(&copy.dir, &self.aside_of(copy));
         let kept = self.with_git(folder, || keep_copy(folder, &copy.dir, &copy.branch, &message));
-        if let Ok(root) = root && (kept || plan.rules.is_some()) {
+        if let Ok(root) = root && (kept || !safe.is_empty() || plan.rules.is_some()) {
+            let inside = crate::terminal::inside(folder);
             self.copy_changes(task, &root, |p| {
                 let was_in = p.status == ProposalStatus::Applied;
                 if was_in {
-                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(if kept { KEPT } else { GONE }.into()));
+                    let name = slashes(&inside.join(&p.file_path));
+                    let stays = !covers(&lost, &name) && (kept || covers(&safe, &name));
+                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(if stays { KEPT } else { GONE }.into()));
                 }
                 was_in
             }).ok();
@@ -2328,6 +2354,9 @@ impl Run {
         let beside: Vec<String> = before.tasks().iter().filter(|t| t.id != task.id && t.status == TaskStatus::Doing).map(|t| format!("- {}: {}{}", task_name(t), t.title, t.agent.as_ref().map(|a| format!(" ({})", short_label(a))).unwrap_or_default())).collect();
         if !plan.ignored.is_empty() {
             brief += &format!("\n\nYou work in your own copy of the project, made from its latest commit. It doesn’t have what Git ignores: {}. If the task needs any of that, it is in {}. Read it or copy it from there, and change nothing in that folder.", some_of(&plan.ignored), plan.folder.as_deref().unwrap_or_default());
+            if plan.ignored.iter().any(|name| name.ends_with(SUBMODULE)) {
+                brief += " What you change inside a submodule can’t go in from your copy, so leave those as they are.";
+            }
         }
         if brings_extras(plan) {
             brief += "\n\nWhat you make in places Git ignores, such as a finished build, is copied into the project’s folder when the task is done, unless the project has its own there. Say in your report where it is.";
@@ -2372,7 +2401,12 @@ impl Run {
         let mut missing = None;
         let changed = changed_for(&after, &task.id);
         let evidence = plan.rules.as_ref().map(|rules| {
-            let proof = self.collect_proof(message, gate.as_ref(), changed, more, plan);
+            let mut proof = self.collect_proof(message, gate.as_ref(), changed, more, plan);
+            // It made nothing new, and what it made earlier went in with what showed that it works.
+            if changed && gate.as_ref().is_some_and(|g| g.outcome == GateOutcome::Empty) {
+                let earlier: Vec<Proof> = task.proof.iter().flatten().filter(|old| !proof.iter().any(|p| p.kind == old.kind && p.text == old.text)).cloned().collect();
+                proof.extend(earlier);
+            }
             missing = missing_proof(&StreamRules { review: plan.review, ..rules.clone() }, &plan.check, changed, &proof).filter(|_| passed);
             proof
         });
@@ -2449,7 +2483,10 @@ impl Run {
                 let target = plan.target.as_deref().unwrap_or_default();
                 let (work, resumed) = self.with_git(folder, || add_copy(folder, &copy.dir, &copy.branch, target, &self.cancel))?;
                 let root = crate::edits::real_folder(&copy.work.get_or_init(|| work).display().to_string())?;
-                if resumed {
+                let aside = self.aside_of(copy);
+                let waited = aside.is_dir();
+                put_back(&aside, &copy.dir);
+                if resumed || waited {
                     self.copy_changes(task, &root, |p| {
                         let kept = is_kept(p);
                         if kept {
@@ -2561,17 +2598,43 @@ impl Run {
         }
         let guarded = plan.rules.is_some();
         copy.clashed.store(false, Ordering::Relaxed);
-        let saving = log.start(by, WorkKind::Command, "git commit");
-        stay_on_branch(&copy.dir, &copy.branch);
-        let inner = take_in_projects(&copy.dir);
-        let nothing = !commit_all(folder, &copy.dir, &title, Some(&format!("refs/heads/{target}")))?;
-        // What it wrote into files that Git ignores is looked at like all other work.
-        if nothing && !(guarded && !self.task_changes(&task.id)?.is_empty()) {
-            saving.done("No files changed");
-            let extras = self.bring_extras(task, folder, copy, plan)?;
-            if brings_extras(plan) {
-                self.bring_in(task, folder, &copy.dir(), guarded)?;
+        // Its agent has to finish these first. Until then the work stays its own.
+        let not_yet = |why: String| {
+            copy.clashed.store(true, Ordering::Relaxed);
+            done(GateCheck::None, GateOutcome::Out, format!("Its work was not merged yet. {why}"))
+        };
+        if joining.is_none() {
+            let open = unsettled(&copy.dir, target);
+            if !open.is_empty() {
+                return not_yet(format!("A merge in its copy isn’t finished: there are still two versions in {}. Have its agent put them together and commit that.", some_of(&open)));
             }
+        }
+        let saving = log.start(by, WorkKind::Command, "git commit");
+        let latest = format!("refs/heads/{target}");
+        if !stay_on_branch(folder, &copy.dir, &copy.branch, Some(&latest), &title, false)? {
+            saving.failed("Not on the task’s branch");
+            let branch = &copy.branch;
+            return not_yet(format!("Its copy left the task’s branch, and the work there doesn’t fit together with what is on {branch}. Have its agent run `git merge {branch}` in its copy, put both together and commit that."));
+        }
+        let inner = take_in_projects(&copy.dir);
+        let modules = changed_inside(&copy.dir, true);
+        if !modules.is_empty() {
+            saving.failed("Changes inside a submodule");
+            return not_yet(format!("It changed something inside {}, a Git submodule. That can’t go in from a copy of the project. Have its agent take that back and say what has to change there, so that the user can do it.", some_of(&modules)));
+        }
+        let nothing = !commit_all(folder, &copy.dir, &title, Some(&latest))?;
+        // What it wrote into files that Git ignores is looked at like all other work.
+        if nothing && !(guarded && self.changed_unseen(task, copy)?) {
+            saving.done("No files changed");
+            let extras = if brings_extras(plan) {
+                let lock = self.engine.git_turn("", folder);
+                let _turn = self.in_turn(&lock, None, WAITS_FOR_GIT)?;
+                let extras = self.bring_extras(task, folder, copy, plan)?;
+                self.bring_in(task, folder, &copy.dir(), guarded)?;
+                extras
+            } else {
+                String::new()
+            };
             return done(GateCheck::None, GateOutcome::Empty, format!("The agent changed no files, so there was nothing to merge.{extras}"));
         }
         saving.done(if nothing { "Only files that Git ignores changed" } else { "Saved the task’s work on its branch" });
@@ -2706,6 +2769,13 @@ impl Run {
         Ok(gate)
     }
 
+    /// Whether a task changed files in its copy that Git ignores.
+    fn changed_unseen(&self, task: &WorkstreamTask, copy: &TaskCopy) -> Outcome<bool> {
+        let (place, changes) = (copy.dir(), self.task_changes(&task.id)?);
+        let root = crate::edits::real_folder(&place)?;
+        Ok(changes.iter().any(|p| p.workspace_root.as_ref() == Some(&root) && is_ignored(&place, &p.file_path)))
+    }
+
     /// Copies what the task made in places that Git ignores into the project. Returns what to say about it.
     fn bring_extras(&self, task: &WorkstreamTask, folder: &str, copy: &TaskCopy, plan: &Plan) -> Outcome<String> {
         if !brings_extras(plan) {
@@ -2715,12 +2785,24 @@ impl Run {
         // What was in a file before the task changed it. The latest change comes first. The work is in by now, also when the
         // user stops the run.
         let inside = crate::terminal::inside(folder);
-        let known: HashMap<String, String> = changes_of(&*self.engine.room(&self.room_id)?, &task.id).into_iter()
-            .filter_map(|p| Some((inside.join(&p.file_path).to_string_lossy().replace('\\', "/"), p.original_content?))).collect();
-        let extras = crate::extras::bring(&copy.dir, Path::new(&top), &known);
-        self.copy_changes(task, &crate::edits::real_folder(&copy.dir())?, |p| {
-            let name = inside.join(&p.file_path).to_string_lossy().replace('\\', "/");
-            let out = p.status == ProposalStatus::Applied && extras.left.iter().any(|left| *left == name || left.ends_with('/') && name.starts_with(left.as_str()));
+        let root = crate::edits::real_folder(&copy.dir())?;
+        let changes: Vec<(String, DiffProposal)> = changes_of(&*self.engine.room(&self.room_id)?, &task.id).into_iter().filter(|p| p.workspace_root.as_ref() == Some(&root)).map(|p| (slashes(&inside.join(&p.file_path)), p)).collect();
+        let known = changes.iter().filter_map(|(name, p)| Some((name.clone(), p.original_content.clone()?))).collect();
+        // What earlier tasks brought is no file of the user's, so a new build can take its place.
+        let list = self.engine.store.aside_dir(&self.room_id).join("brought.json");
+        let mut earlier: HashMap<String, String> = std::fs::read(&list).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let mut extras = bring(&copy.dir, Path::new(&top), &known, &earlier);
+        // What it changed in a folder that programs fill by themselves isn't copied either, and has to be told.
+        let hidden: Vec<String> = extras.out.iter().filter(|out| !covers(&extras.left, out) && changes.iter().any(|(name, _)| covers(std::slice::from_ref(out), name))).cloned().collect();
+        extras.left.extend(hidden);
+        if !extras.now.is_empty() {
+            earlier.extend(std::mem::take(&mut extras.now));
+            earlier.retain(|name, _| Path::new(&top).join(name).exists());
+            // Without the list, a later build only stays beside this one.
+            let _ = std::fs::create_dir_all(list.parent().unwrap_or(&list)).and_then(|()| std::fs::write(&list, serde_json::to_vec(&earlier).unwrap_or_default()));
+        }
+        self.copy_changes(task, &root, |p| {
+            let out = p.status == ProposalStatus::Applied && covers(&extras.out, &slashes(&inside.join(&p.file_path)));
             if out {
                 (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(STAYED_OUT.into()));
             }
@@ -2788,17 +2870,13 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) fn withdraw(&self, changes: &[DiffProposal], note: &str) -> Outcome<()> {
-        self.change_some(|p| changes.iter().any(|c| c.id == p.id), |p| (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(note.into())))
-    }
-
     /// Changes made in a copy are in the project once merged, so they can be reverted there. The copy is about to go. Under
     /// the room's rules one copy lasts for several tries, so what an earlier one took back is in as well. Steps on the way to
     /// putting two versions together never were.
     fn bring_in(&self, task: &WorkstreamTask, folder: &str, copy: &str, all_tries: bool) -> Outcome<()> {
         let (root, copy) = (crate::edits::real_folder(folder)?, crate::edits::real_folder(copy)?);
         self.copy_changes(task, &copy, |p| {
-            let never_in = p.review_note.as_deref().is_some_and(|note| [NOT_JOINED, ON_THE_WAY, FIRST_STAYS, STAYED_OUT, GONE].contains(&note));
+            let never_in = p.review_note.as_deref().is_some_and(|note| [NOT_JOINED, ON_THE_WAY, FIRST_STAYS, STAYED_OUT, GONE, NOT_ACCEPTED].contains(&note));
             if all_tries && p.status == ProposalStatus::Withdrawn && !never_in {
                 (p.status, p.review_note) = (ProposalStatus::Applied, None);
             }
@@ -2824,7 +2902,7 @@ impl Run {
     }
 
     /// Changes made in a copy that did not go in aren't in the project. Changes says so.
-    fn hold_changes(&self, task: &WorkstreamTask, copy: &str, note: &str) -> Outcome<()> {
+    pub(crate) fn hold_changes(&self, task: &WorkstreamTask, copy: &str, note: &str) -> Outcome<()> {
         self.copy_changes(task, &crate::edits::real_folder(copy)?, |p| {
             let was_in = p.status == ProposalStatus::Applied;
             if was_in {

@@ -27,6 +27,11 @@ pub struct Store {
 #[derive(Debug)]
 pub struct Claim(#[allow(dead_code)] fs::File);
 
+/// A room's own folder for something beside the rooms.
+fn folder_name(room_id: &str) -> String {
+    room_id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect()
+}
+
 fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.is_dir() {
         return fs::copy(from, to).map(drop);
@@ -140,8 +145,12 @@ impl Store {
 
     /// Where a workstream keeps each task's separate copy while it works.
     pub fn copies_dir(&self, room_id: &str) -> PathBuf {
-        let name: String = room_id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
-        self.base.join("copies").join(name)
+        self.base.join("copies").join(folder_name(room_id))
+    }
+
+    /// Where it keeps what Git can't keep of an unfinished task, until the task's next copy.
+    pub fn aside_dir(&self, room_id: &str) -> PathBuf {
+        self.base.join("aside").join(folder_name(room_id))
     }
 
     /// Whether the Electron app is running with this folder. On Windows it fails to save a file that something else
@@ -499,7 +508,7 @@ mod tests {
         other.change(&id, |room| Ok::<_, StoreError>(room.name = "Renamed elsewhere".into())).unwrap();
         assert_eq!(store.room(&id).unwrap().unwrap().name, "Renamed elsewhere");
         assert_eq!(store.change("gone", |_| Ok::<_, StoreError>(())).unwrap_err().to_string(), "Room no longer exists");
-        assert_eq!(store.copies_dir("a/../b"), dir.path().join("copies").join("ab"));
+        assert_eq!([store.copies_dir("a/../b"), store.aside_dir("a/../b")], ["copies", "aside"].map(|name| dir.path().join(name).join("ab")));
     }
 
     #[test]
