@@ -64,6 +64,9 @@ pub fn task_name(task: &WorkstreamTask) -> String {
 
 pub const MAX_PARALLEL: u32 = 4;
 
+/// Stands for a choice of its own instead of a number of agents: the orchestrator decides how many work at once.
+pub const DECIDES: u32 = 0;
+
 /// The agents allowed to take tasks, one per agent, with the first as the main one.
 pub fn stream_agents(stream: &Workstream) -> Vec<&AgentChoice> {
     let mut list: Vec<&AgentChoice> = match &stream.agents {
@@ -75,12 +78,24 @@ pub fn stream_agents(stream: &Workstream) -> Vec<&AgentChoice> {
     list
 }
 
-/// How many agents work at once. More than one needs a separate copy for each, so only Git repositories get it.
+/// What a saved number of agents means. A 1 that the user didn't choose is from when that was the default.
+pub fn at_once(number: f64, fixed: bool) -> u32 {
+    let number = number.floor().clamp(1.0, f64::from(MAX_PARALLEL)) as u32;
+    if number == 1 && !fixed { DECIDES } else { number }
+}
+
+/// How many agents the user lets work at once, or `DECIDES`.
+pub fn stream_at_once(stream: &Workstream) -> u32 {
+    at_once(stream.parallel.map_or(1.0, |n| *n), stream.fixed == Some(true))
+}
+
+/// The most agents that work at once. More than one needs a separate copy for each, so only Git repositories get it.
 pub fn stream_parallel(stream: &Workstream, git: bool) -> u32 {
-    if !git {
-        return 1;
+    match stream_at_once(stream) {
+        _ if !git => 1,
+        DECIDES => MAX_PARALLEL,
+        number => number,
     }
-    stream.parallel.map_or(1.0, |n| n.floor()).clamp(1.0, f64::from(MAX_PARALLEL)) as u32
 }
 
 /// Each task works in its own copy and goes in only after its check when several agents work at once or a check is set.
@@ -108,7 +123,8 @@ pub fn branch_problem(name: &str) -> Option<&'static str> {
         .then_some("Branch names can’t have spaces or ~ ^ : ? * [ \\, start with - or ., or end with / or .lock.")
 }
 
-/// Checks a new workstream's choices, in the window and again before it is saved.
+/// Checks a new workstream's choices, in the window and again before it is saved. `parallel` is only a number the user
+/// chose.
 pub fn setup_problem(agents: Option<&[AgentChoice]>, parallel: Option<f64>, branch: Option<&WorkstreamBranch>, check: Option<&str>) -> Option<String> {
     if agents.is_some_and(<[_]>::is_empty) {
         return Some("Allow at least one agent to take tasks.".into());

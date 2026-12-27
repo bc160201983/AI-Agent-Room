@@ -5,7 +5,8 @@
 use super::act::private_place;
 use super::gh::send;
 use super::{Hub, busy, read, repo_in, same_folder};
-use crate::terminal::{commit_first, commits, ever_there, first_files, git_info, main_branch, origin, push_first, record_first, settle, top, uncommitted};
+use crate::engine::Engine;
+use crate::terminal::{commit_first, commits, ever_there, first_files, git_info, is_merging, main_branch, origin, push_first, record_first, settle, start_git, top, uncommitted, unknown_files};
 use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::find::on_path;
 use agent_room_core::model::Room;
@@ -151,6 +152,85 @@ fn ignore(folder: &str, rules: &[String]) -> Outcome<()> {
     written.map_err(|error| Trouble::Message(format!("Could not write .gitignore: {error}")))
 }
 
+/// Whether the app may work with Git in a folder now.
+fn free(engine: &Engine, own: &str) -> Outcome<()> {
+    if on_path("git").is_none() {
+        return fail("Git isn’t installed on this PC. Get it from git-scm.com, then open the app again.");
+    }
+    if !Path::new(own).is_dir() {
+        return fail("This room’s folder is no longer on the PC.");
+    }
+    if busy(engine, own) {
+        return fail("Agents are still working in this folder. Try again when they are done.");
+    }
+    if !git_info(own).repo && Path::new(own).join(".git").exists() {
+        return fail("Git can’t read this folder, although it has a Git history. Run git status in it to see why.");
+    }
+    Ok(())
+}
+
+/// Sorts files into those that can go into a commit and those that stay out: how many go, their size, what stays out, and
+/// the lines for .gitignore.
+fn sorted(folder: &str, found: &[String], all: &HashSet<&str>) -> (usize, u64, Vec<LeftOut>, Vec<String>) {
+    let (mut files, mut bytes) = (0, 0);
+    let mut out: BTreeMap<(Why, String), String> = BTreeMap::new();
+    for path in found {
+        let size = || Path::new(folder).join(path).symlink_metadata().map_or(0, |about| about.len());
+        if let Some((name, rule, why)) = stays(path, all, size) {
+            out.insert((why, name), rule);
+        } else {
+            files += 1;
+            bytes += size();
+        }
+    }
+    let (mut left_out, mut rules) = (vec![], vec![]);
+    for ((why, name), rule) in out {
+        left_out.push(LeftOut { name, why });
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
+    (files, bytes, left_out, rules)
+}
+
+/// Commits everything in a folder, so that each agent can get its own copy of the project. A folder that isn't in Git yet
+/// is put there. Nothing leaves this PC. Files with passwords, very large ones and what programs fill by themselves stay
+/// out, and .gitignore says so. Returns those.
+pub fn save_all(engine: &Engine, own: &str) -> Outcome<Vec<LeftOut>> {
+    free(engine, own)?;
+    let git = git_info(own);
+    if git.repo && git.branch.is_none() {
+        return fail("The folder isn’t on a branch right now. Switch to the branch with the work first.");
+    }
+    let folder = top(own).unwrap_or_else(|| own.to_owned());
+    if is_merging(&folder) {
+        return fail("A merge was begun in this folder and isn’t finished. Finish it or call it off first.");
+    }
+    let lock = super::locked(&engine.git).entry(folder.to_lowercase()).or_default().clone();
+    let _turn = super::locked(&lock);
+    let everything = first_files(&folder)?;
+    let all: HashSet<&str> = everything.iter().map(String::as_str).collect();
+    // What is in the commits already stays there.
+    let found = if git.commits { unknown_files(&folder)? } else { everything.clone() };
+    let (_, bytes, left_out, rules) = sorted(&folder, &found, &all);
+    if bytes > MOST {
+        return fail("This folder has more than 2 GB of files that aren’t in Git. Put what doesn’t belong there, such as downloads and build results, into a file named .gitignore, then try again.");
+    }
+    start_git(&folder)?;
+    ignore(&folder, &rules)?;
+    // Later, .gitignore is enough. Files beside them that are in the commits already must not go.
+    let without: Vec<&str> = left_out.iter().filter(|_| !git.commits).map(|one| one.name.as_str()).collect();
+    let recorded = record_first(&folder, &without)?;
+    let known: HashSet<&str> = if git.commits { all } else { HashSet::new() };
+    if let Some(name) = recorded.iter().find(|name| private_place(name) && !known.contains(name.as_str())) {
+        return fail(format!("{name} looks like a file with passwords or keys and came into the folder just now. Nothing was committed. Try again."));
+    }
+    if uncommitted(&folder) > 0 {
+        commit_first(&folder, if git.commits { "Work so far" } else { "First version" })?;
+    }
+    Ok(left_out)
+}
+
 fn address(repo: &str) -> String {
     format!("https://github.com/{repo}.git")
 }
@@ -168,19 +248,8 @@ impl Hub {
         let Some(own) = room.and_then(|room| room.workspace_path.as_deref()).filter(|folder| !folder.is_empty()) else {
             return Ok(First { name: room.map(|room| repo_name(&room.name)).unwrap_or_default(), ..Default::default() });
         };
-        if on_path("git").is_none() {
-            return fail("Git isn’t installed on this PC. Get it from git-scm.com, then open the app again.");
-        }
-        if !Path::new(own).is_dir() {
-            return fail("This room’s folder is no longer on the PC.");
-        }
-        if busy(&*self.engine()?, own) {
-            return fail("Agents are still working in this folder. Try again when they are done.");
-        }
+        free(&*self.engine()?, own)?;
         let git = git_info(own);
-        if !git.repo && Path::new(own).join(".git").exists() {
-            return fail("Git can’t read this folder, although it has a Git history. Run git status in it to see why.");
-        }
         let folder = top(own).unwrap_or_else(|| own.to_owned());
         let name = repo_name(&Path::new(&folder).file_name().unwrap_or_default().to_string_lossy());
         let mut first = First { name, part: !same_folder(&folder, own), folder: Some(folder.clone()), branch: "main".into(), ..Default::default() };
@@ -198,24 +267,9 @@ impl Hub {
         }
         let found = first_files(&folder)?;
         let all: HashSet<&str> = found.iter().map(String::as_str).collect();
-        let mut out: BTreeMap<(Why, String), String> = BTreeMap::new();
-        for path in &found {
-            let size = || Path::new(&folder).join(path).symlink_metadata().map_or(0, |about| about.len());
-            if let Some((name, rule, why)) = stays(path, &all, size) {
-                out.insert((why, name), rule);
-            } else {
-                first.files += 1;
-                first.bytes += size();
-            }
-        }
+        (first.files, first.bytes, first.left_out, first.rules) = sorted(&folder, &found, &all);
         if first.bytes > MOST {
             return fail("This folder has more than 2 GB, which is more than GitHub takes at once. Put what doesn’t belong on GitHub into a file named .gitignore, then try again.");
-        }
-        for ((why, name), rule) in out {
-            first.left_out.push(LeftOut { name, why });
-            if !first.rules.contains(&rule) {
-                first.rules.push(rule);
-            }
         }
         Ok(first)
     }

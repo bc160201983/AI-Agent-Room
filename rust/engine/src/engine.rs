@@ -208,9 +208,13 @@ pub fn command_label(command: &str) -> String {
 /// Tasks nobody is working on any more go back on the list.
 fn put_back(room: &mut Room) {
     let now = now_ms();
-    for task in room.workstream.iter_mut().flat_map(|s| &mut s.tasks).filter(|t| t.status == TaskStatus::Doing) {
-        task.status = TaskStatus::Todo;
-        task.stopped_at = Some(now.into());
+    for task in room.workstream.iter_mut().flat_map(|s| &mut s.tasks) {
+        // Only a run starts them by itself.
+        task.lined_up = None;
+        if task.status == TaskStatus::Doing {
+            task.status = TaskStatus::Todo;
+            task.stopped_at = Some(now.into());
+        }
     }
 }
 

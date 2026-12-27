@@ -10,7 +10,7 @@ use agent_room_core::catalog::{effective_effort, effort_ending, effort_levels, o
 use agent_room_core::make::WorkstreamSetup;
 use agent_room_core::model::*;
 use agent_room_core::rules::usual_rules;
-use agent_room_core::workstream::{MAX_PARALLEL, setup_problem};
+use agent_room_core::workstream::{DECIDES, MAX_PARALLEL, setup_problem};
 use serde_json::{Map, Value, json};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -219,9 +219,13 @@ pub(crate) fn read(input: &Map<String, Value>, text: &str, settings: &AppSetting
     let mode: BranchMode = named(asked.and_then(|b| b.get("mode")), BranchMode::known).unwrap_or_default();
     let name = asked.and_then(|b| b.get("name")).and_then(Value::as_str).map(|name| name.trim().to_owned());
     let branch = WorkstreamBranch { name: name.filter(|_| mode != BranchMode::Current), mode, ..Default::default() };
-    let parallel = input.get("parallel").and_then(Value::as_u64).map_or(1, |n| u32::try_from(n).unwrap_or(u32::MAX));
+    // Phones from before the orchestrator could decide send a 1 for what nobody chose.
+    let parallel = match input.get("parallel").and_then(Value::as_u64).map_or(DECIDES, |n| u32::try_from(n).unwrap_or(u32::MAX)) {
+        1 if on("fixed") != Some(true) => DECIDES,
+        number => number,
+    };
     let check = words("check");
-    if let Some(problem) = setup_problem(Some(&agents), Some(parallel.into()), Some(&branch), Some(check)) {
+    if let Some(problem) = setup_problem(Some(&agents), (parallel != DECIDES).then(|| parallel.into()), Some(&branch), Some(check)) {
         return Err(problem);
     }
     let git = if parallel > 1 || branch.mode != BranchMode::Current { git_info(&place) } else { GitInfo::default() };
@@ -236,7 +240,7 @@ pub(crate) fn read(input: &Map<String, Value>, text: &str, settings: &AppSetting
         workspace_path: Some(place),
         read_only,
         goal: text.into(),
-        parallel: if git.together(&branch.mode) { parallel } else { 1 },
+        parallel: if parallel <= 1 || git.together(&branch.mode) { parallel } else { DECIDES },
         check: check.into(),
         autonomy: named(input.get("autonomy"), Autonomy::known).unwrap_or(Autonomy::Low),
         // An agent doesn't review its own work.

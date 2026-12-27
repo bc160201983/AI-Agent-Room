@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const AWAITING_APPROVAL: &str = "Waiting for your approval";
 /// The work is finished, and another task's work is being checked and merged first.
 pub const WAITS_FOR_MERGE: &str = "Waiting for another task to go in";
+/// The work is finished, and the check of another task's work runs first.
+pub const WAITS_FOR_CHECK: &str = "Waiting for another task’s check";
 /// An agent that wrote something this short ago still counts as writing.
 const STILL_WRITES: f64 = 15_000.0;
 /// How many agents and replies of a run are remembered with their last sign of life.
@@ -253,6 +255,14 @@ pub fn verbs(kind: &WorkKind) -> (&'static str, &'static str) {
 /// A command that is waiting for an answer, or was declined, has not run.
 pub fn step_verb(step: &WorkStep, state: &StepState) -> &'static str {
     pattern!(TASK_NAME, r"^TASK-[0-9]");
+    if let Some(picture) = &step.picture {
+        return match state {
+            StepState::Running if step.detail.as_deref() == Some(AWAITING_APPROVAL) => "Wants to take a picture",
+            StepState::Running => "Taking a picture",
+            _ if picture.set.is_empty() => "Took no picture",
+            _ => "Took a picture",
+        };
+    }
     if step.kind == WorkKind::Command {
         if *state == StepState::Skipped {
             return "Did not run";
@@ -263,7 +273,13 @@ pub fn step_verb(step: &WorkStep, state: &StepState) -> &'static str {
     }
     // The orchestrator starts and updates tasks by name.
     if step.kind != WorkKind::Review && TASK_NAME.is_match(&step.target) {
-        return if step.kind == WorkKind::Handoff { "Started" } else { "Updated" };
+        // It starts later, when what it waits for is done.
+        let later = step.detail.as_deref().is_some_and(|detail| detail.starts_with("Starts "));
+        return match step.kind {
+            WorkKind::Handoff if later => "Lined up",
+            WorkKind::Handoff => "Started",
+            _ => "Updated",
+        };
     }
     let (now, after) = verbs(&step.kind);
     // A command that failed or was stopped isn't running any more.
@@ -514,7 +530,7 @@ fn look(run: &LiveRun, asking: &[(ProviderId, f64)], clock: f64, part: Part) -> 
     let prepares = message.is_none() && task.is_some();
     let (now, since) = match (waits, running) {
         (Some(at), _) => (AWAITING_APPROVAL.to_owned(), at),
-        (None, Some(step)) if step.detail.as_deref() == Some(WAITS_FOR_MERGE) => (WAITS_FOR_MERGE.to_owned(), *step.started_at),
+        (None, Some(step)) if let Some(waits) = [WAITS_FOR_MERGE, WAITS_FOR_CHECK].into_iter().find(|waits| step.detail.as_deref() == Some(*waits)) => (waits.to_owned(), *step.started_at),
         (None, Some(step)) => (said_step(step), *step.started_at),
         _ if writes => (does.unwrap_or("Writing").into(), step_end.max(writer.map_or(0.0, |w| w.asked))),
         _ => match status {

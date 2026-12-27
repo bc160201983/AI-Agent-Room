@@ -15,12 +15,12 @@ use agent_room_core::autonomy::AUTONOMY_LEVELS;
 use agent_room_core::catalog::{effective_effort, effort_label, effort_levels, offered_models, short_label};
 use agent_room_core::make::{StreamPatch, WorkstreamSetup};
 use agent_room_core::model::*;
-use agent_room_core::workstream::{MAX_PARALLEL, TEMPLATES, model_name, setup_problem, stream_agents, suggested_branch, template_info};
+use agent_room_core::workstream::{DECIDES, MAX_PARALLEL, TEMPLATES, at_once, model_name, setup_problem, stream_agents, stream_at_once, suggested_branch, template_info};
 use agent_room_core::rooms::now_ms;
 use agent_room_engine::Outcome;
 use agent_room_engine::attachments::{Given, StreamDraft};
-use agent_room_engine::github::{Act, Brief};
-use agent_room_engine::terminal::{GitInfo, git_info};
+use agent_room_engine::github::{Act, Brief, save_all};
+use agent_room_engine::terminal::{GitInfo, Needs, git_info};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
@@ -55,12 +55,17 @@ pub struct Setup {
     same: bool,
     /// Other agents that may take tasks. The main agent is always one of them.
     helpers: Vec<AgentChoice>,
+    /// How many agents work at once, or `DECIDES`.
     parallel: u32,
     check: Entity<InputState>,
     branch: BranchMode,
     branch_name: Entity<InputState>,
     /// What Git says about the folder. Missing while the app looks.
     git: Option<GitInfo>,
+    /// What agents made so far is in the project's commits, because they worked in copies.
+    apart: bool,
+    /// The folder is being made ready for copies.
+    readying: bool,
     autonomy: Autonomy,
     page: Page,
     pub rules: RuleFields,
@@ -147,7 +152,8 @@ impl Setup {
             orchestrator: self.orchestrator.clone(),
             agent: self.main_agent().clone(),
             helpers: self.helpers.clone(),
-            parallel: self.parallel,
+            parallel: self.parallel.max(1),
+            fixed: self.parallel != DECIDES,
             check: line(&self.check),
             branch: self.branch.clone(),
             branch_name: line(&self.branch_name),
@@ -191,6 +197,50 @@ impl Setup {
 
     fn together(&self) -> bool {
         self.git.as_ref().is_some_and(|git| git.together(&self.branch))
+    }
+
+    /// What the folder needs before the orchestrator can let agents work side by side.
+    fn needs(&self, cx: &App) -> Option<Needs> {
+        self.git.as_ref()?.needs(&self.branch, self.apart || !self.check.read(cx).value().trim().is_empty())
+    }
+
+    /// Whether tasks work in copies of the project instead of in the folder itself.
+    fn in_copies(&self, cx: &App) -> bool {
+        match self.parallel {
+            DECIDES => self.git.is_some() && self.needs(cx).is_none(),
+            1 => self.together() && !self.check.read(cx).value().trim().is_empty(),
+            _ => self.together(),
+        }
+    }
+
+    /// What the choice of how many agents work at once means for this folder.
+    fn at_once_hint(&self, cx: &App) -> String {
+        if self.read_only {
+            return format!("Agents work one at a time while the project is read only. {LATER}");
+        }
+        let Some(git) = self.git.as_ref().filter(|_| self.folder.is_some()) else {
+            return if self.folder.is_some() { "Looking at the folder…" } else { "Choose the folder first." }.into();
+        };
+        let branch = match self.branch {
+            BranchMode::Current => git.branch.clone().unwrap_or_default(),
+            _ => self.branch_name.read(cx).value().trim().to_owned(),
+        };
+        let place = if branch.is_empty() { "the branch".to_owned() } else { branch };
+        match self.parallel {
+            DECIDES => match self.needs(cx) {
+                Some(needs) => {
+                    let then = match needs {
+                        Needs::Git | Needs::Commit => " The button puts the project’s files into a first commit. It stays on this PC.",
+                        Needs::Saving => " The button commits them. They stay on this PC.",
+                        Needs::Branch => " Switch to a branch first.",
+                    };
+                    format!("For now agents work one at a time, because {}.{then}", needs.why())
+                }
+                None => format!("Up to {MAX_PARALLEL} agents work side by side when tasks don’t need each other. Each has its own copy of the project, and finished work is committed to {place}."),
+            },
+            1 => "One task after the other.".into(),
+            _ => format!("Each one works in its own copy of the project, and finished work is committed to {place}. One agent can also take several tasks at once."),
+        }
     }
 
     fn branch_hint(&self) -> String {
@@ -324,7 +374,7 @@ impl RoomWindow {
         let draft = if let Some(given) = &setup.given { caught_up(draft, given) } else { draft };
         setup.same = draft.same.unwrap_or(draft.agent == draft.orchestrator);
         (setup.choosing, setup.template, setup.folder, setup.read_only) = (draft.choosing, draft.template, draft.folder, draft.read_only);
-        (setup.orchestrator, setup.agent, setup.helpers, setup.parallel) = (draft.orchestrator, draft.agent, draft.helpers, draft.parallel.clamp(1, MAX_PARALLEL));
+        (setup.orchestrator, setup.agent, setup.helpers, setup.parallel) = (draft.orchestrator, draft.agent, draft.helpers, at_once(draft.parallel.into(), draft.fixed));
         (setup.branch, setup.autonomy, setup.issue) = (draft.branch, draft.autonomy, draft.issue);
         (setup.rules.rules, setup.rules.measures) = (draft.rules, draft.measures);
         setup.rules.write(&draft.fields, window, cx);
@@ -404,11 +454,13 @@ impl RoomWindow {
             orchestrator,
             agent,
             helpers: current.map(|s| stream_agents(s).into_iter().skip(1).cloned().collect()).unwrap_or_default(),
-            parallel: current.and_then(|s| s.parallel).map_or(1, |n| *n as u32),
+            parallel: current.map_or(DECIDES, stream_at_once),
             check,
             branch: current.and_then(|s| Some(s.branch.as_ref()?.mode.clone())).unwrap_or_default(),
             branch_name,
             git: None,
+            apart: current.is_some_and(|s| s.apart == Some(true)),
+            readying: false,
             // A room that runs commands without asking keeps doing so.
             autonomy: current.map(|s| s.autonomy.clone()).unwrap_or(if from && room.auto_commands == Some(true) { Autonomy::Full } else { Autonomy::Low }),
             issue: None,
@@ -444,6 +496,31 @@ impl RoomWindow {
                 setup.git = Some(git);
                 cx.notify();
             }
+        });
+    }
+
+    /// Puts what is in the folder into a commit, so that agents can have copies of the project.
+    fn ready_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(setup) = self.setup.as_mut().filter(|setup| !setup.readying) else { return };
+        let Some(folder) = setup.folder.clone() else { return };
+        (setup.readying, setup.error) = (true, None);
+        cx.notify();
+        self.work(window, cx, move |engine| Ok(save_all(engine, &folder).map_err(|problem| problem.to_string())), |this, saved, window, cx| {
+            let words = match &saved {
+                Ok(left_out) if left_out.is_empty() => "Everything in the folder is committed".to_owned(),
+                Ok(left_out) => {
+                    let names = left_out.iter().take(3).map(|one| one.name.as_str()).collect::<Vec<_>>().join(", ");
+                    format!("Committed, without {names}{}", if left_out.len() > 3 { format!(" and {} more", left_out.len() - 3) } else { String::new() })
+                }
+                Err(_) => String::new(),
+            };
+            if !words.is_empty() {
+                this.tell(words, cx);
+            }
+            let Some(setup) = &mut this.setup else { return };
+            (setup.readying, setup.error) = (false, saved.err());
+            this.look_at_folder(window, cx);
+            cx.notify();
         });
     }
 
@@ -527,7 +604,7 @@ impl RoomWindow {
             // A room can be set up before its folder is chosen.
             (!setup.in_room).then(|| "Choose the folder to work in first.".into())
         } else {
-            setup_problem(Some(&agents), Some(setup.parallel.into()), branch.as_ref(), Some(&check))
+            setup_problem(Some(&agents), (setup.parallel != DECIDES).then(|| setup.parallel.into()), branch.as_ref(), Some(&check))
         };
         if problem.is_some() {
             setup.error = problem;
@@ -537,7 +614,7 @@ impl RoomWindow {
         setup.error = None;
         setup.saving = true;
         // Until Git has answered, a workstream that exists keeps its number.
-        let parallel = if setup.together() || (changing && setup.git.is_none()) { setup.parallel } else { 1 };
+        let parallel = if setup.parallel <= 1 || setup.together() || (changing && setup.git.is_none()) { setup.parallel } else { DECIDES };
         let failed = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.pick(cx, |setup| setup.saving = false);
         if let Purpose::Change(id) = setup.purpose.clone() {
             let patch = StreamPatch { goal: (!goal.is_empty()).then_some(goal), rules, task_mode: None, branch: branch.filter(|b| setup.in_room && (b.mode != BranchMode::Current || setup.git.is_some())), orchestrator: Some(setup.orchestrator.clone()), autonomy: Some(setup.autonomy.clone()), agents: Some(agents), parallel: Some(parallel), check: Some(check) };
@@ -737,6 +814,8 @@ impl RoomWindow {
             )
             .child(hint(if locked {
                 "Agents read and search the project, and write what they would change in their replies. They can’t change files or run commands. You can allow it later at the top of the workstream."
+            } else if setup.in_copies(cx) {
+                "Each task works in a copy of its own, and finished work goes into this folder. You can revert each change from Changes."
             } else {
                 "Changes are written straight to this folder. You can revert each one from Changes."
             }));
@@ -848,22 +927,25 @@ impl RoomWindow {
     }
 
     fn at_once(&self, setup: &Setup, cx: &Context<Self>) -> Div {
-        let together = setup.together();
-        let count = if together { setup.parallel } else { 1 };
-        let words = |n: u32| if n == 1 { "One at a time".to_owned() } else { format!("{n} at once") };
-        let trigger = select("setup-parallel", format!("Agents at once, {}", words(count))).child(div().flex_1().child(words(count))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
-        let choice = if together {
-            self.menu(Menu::Setup("parallel"), Anchor::TopLeft, trigger, move |_, _, cx| {
-                sheet(292.).children((1..=MAX_PARALLEL).map(|n| Item::new(("at-once", n as usize), words(n)).chosen(n == count).on(cx, move |this, _, cx| this.pick(cx, |setup| setup.parallel = n)))).into_any_element()
-            }, cx)
-            .trigger_style(StyleRefinement::default().w_full())
-            .into_any_element()
-        } else {
-            trigger.opacity(0.45).cursor_default().into_any_element()
+        // Numbers above one need a copy of the project for each agent.
+        let most = if setup.together() { MAX_PARALLEL } else { 1 };
+        let count = if setup.parallel > most { DECIDES } else { setup.parallel };
+        let words = |n: u32| match n {
+            DECIDES => "The orchestrator decides".to_owned(),
+            1 => "One at a time".to_owned(),
+            n => format!("{n} at once"),
         };
-        field("Agents at once").child(choice).child(hint(if setup.read_only {
-            format!("Agents work one at a time while the project is read only.{}", if together { format!(" {LATER}") } else { String::new() })
-        } else if together { "Each one works in its own copy of the project, on its own Git branch. One agent can also take several tasks at once.".into() } else { "Agents work one at a time here. Working at once needs a Git repository with a commit, on a branch.".into() }))
+        let trigger = select("setup-parallel", format!("Agents at once, {}", words(count))).child(div().flex_1().child(words(count))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
+        let choice = self
+            .menu(Menu::Setup("parallel"), Anchor::TopLeft, trigger, move |_, _, cx| {
+                sheet(292.).children((DECIDES..=most).map(|n| Item::new(("at-once", n as usize), words(n)).chosen(n == count).on(cx, move |this, _, cx| this.pick(cx, |setup| setup.parallel = n)))).into_any_element()
+            }, cx)
+            .trigger_style(StyleRefinement::default().w_full());
+        let ready = setup.needs(cx).filter(|_| count == DECIDES && !setup.read_only && setup.folder.is_some()).and_then(Needs::button).map(|label| {
+            let key = small("ready-folder", label, false).when(setup.readying, |this| this.child(spinner(13.0, self.beat))).child(if setup.readying { "Working…" } else { label });
+            div().flex().mt(px(8.)).child(key.on_click(cx.listener(|this, _, window, cx| this.ready_folder(window, cx))))
+        });
+        field("Agents at once").child(choice).child(hint(setup.at_once_hint(cx))).children(ready)
     }
 
     /// How hard an agent thinks, or nothing when its model has no levels.

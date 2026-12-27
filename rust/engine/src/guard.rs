@@ -4,9 +4,10 @@
 use crate::costs::round6;
 use crate::engine::command_label;
 use crate::lead::Place;
+use crate::picture_tool::{after_changes, shows};
 use crate::router::{Prompt, Route, Seen, enabled};
 use crate::run::{Evidence, Live, Run, WorkLog, locked};
-use crate::stream::{Plan, TaskCopy, WAITS, end_of, stream_of};
+use crate::stream::{Joining, Plan, TaskCopy, WAITS, end_of, some_of, stream_of};
 use crate::team::pending;
 use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::Turn;
@@ -18,7 +19,7 @@ use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::rules::*;
 use agent_room_core::workstream::task_name;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -34,6 +35,26 @@ pub(crate) struct Accepted {
 
 /// Said when the work is fine so far, but nobody was there to review it.
 const NOBODY: &str = "No other agent could review it.";
+
+/// How often an agent is asked to put its work together with the same other work, and how often in all.
+const MOST_JOINS: (usize, usize) = (3, 12);
+
+/// What an agent gets to do when other work went in first and changed the same places.
+fn joining_words(joining: &Joining, target: &str) -> String {
+    let list = |items: &[String]| items.iter().map(|item| format!("- {item}")).collect::<Vec<_>>().join("\n");
+    let mut parts = vec![format!("Your work on this task is saved. Meanwhile other work went into {target} and changed the same places, so both have to be put together now. The app has brought {target} into your copy. These files have both versions in them:\n{}", list(&joining.files))];
+    if joining.unmarked.len() < joining.files.len() {
+        parts.push(format!("Your version is between <<<<<<< and =======, and the one from {target} is between ======= and >>>>>>>. Write each file so that it does what both versions are for, and take the marks out. Don’t drop the other work, and change nothing else."));
+    }
+    if !joining.unmarked.is_empty() {
+        parts.push(format!("There are no marks in {}, because one side took the file away or it isn’t text. Your version is there now. Decide whether it stays.", some_of(&joining.unmarked)));
+    }
+    if !joining.others.is_empty() {
+        parts.push(format!("What went in there first:\n{}", list(&joining.others)));
+    }
+    parts.push("Leave Git to the app: don’t commit, and don’t call the merge off. Then check that everything still works, and say how you put the two together.".into());
+    parts.join("\n\n")
+}
 
 /// A long text without its middle. The start of a review names the first problems, so it stays.
 pub(crate) fn both_ends(text: &str, most: usize) -> String {
@@ -129,6 +150,9 @@ pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
     parts.push(format!("- {mode}"));
     if rules.evidence {
         parts.push("- A task is done only with evidence the app collected itself: a check or test that passed after the changes, an approved review, or for research what was read or answered. Saying so is not evidence. When run_task or update_task says evidence is missing, get it: use verify_task with a command that shows it works, or run the task again.".into());
+        if plan.changes {
+            parts.push("- What people see, such as a window, a page, a video or a game, is shown with a picture. take_picture starts the program or opens the page, and the app takes the picture itself, so it counts as evidence. Agents have it too: ask for it in the instructions, and don’t have anyone write a script that measures what a picture shows at once.".into());
+        }
     }
     if rules.review {
         parts.push("- Another agent than the one that did the work reviews every task with changes. Its objections go back to the agent by themselves. So don’t make tasks that only review or accept work, and don’t make tasks out of a review’s remarks.".into());
@@ -149,7 +173,7 @@ pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
     if !duties.is_empty() {
         parts.push(format!("- The user gave agents their own part: {}. Follow it.", duties.join("; ")));
     }
-    parts.push("- Tasks can wait for others: end a task’s line in add_tasks with “after: ” and their numbers. run_task refuses a task until those are done.".into());
+    parts.push("- Tasks can wait for others: end a task’s line in add_tasks with “after: ” and their numbers. ".to_owned() + if plan.parallel > 1 { "When you give it out before those are done, it is lined up and starts by itself after them." } else { "run_task refuses a task until those are done." });
     parts
 }
 
@@ -175,8 +199,10 @@ impl Run {
         Ok(room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Applied && ids.contains(&&p.id)).cloned().collect())
     }
 
-    /// Looks at finished work whose check passed: measures it and has another agent review it.
-    pub(crate) fn accept(&self, task: &WorkstreamTask, message: &Live, by: &ProviderId, plan: &Plan, settings: &AppSettings, folder: &str, checked: bool, log: &WorkLog) -> Outcome<Accepted> {
+    /// Looks at finished work whose check passed: measures it and has another agent review it. `alone` keeps other tasks
+    /// from being checked, which only matters until it is measured.
+    #[allow(clippy::too_many_arguments, reason = "everything that decides whether work counts")]
+    pub(crate) fn accept(&self, task: &WorkstreamTask, message: &Live, by: &ProviderId, plan: &Plan, settings: &AppSettings, folder: &str, checked: bool, alone: Option<MutexGuard<'_, ()>>, log: &WorkLog) -> Outcome<Accepted> {
         let mut accepted = Accepted::default();
         let Some(rules) = &plan.rules else { return Ok(accepted) };
         let changes = self.task_changes(&task.id)?;
@@ -192,14 +218,17 @@ impl Run {
             }
             accepted.proof.push(proof(ProofKind::Benchmark, measured.words));
         }
-        // Without any other evidence, a review is the way to get some.
+        drop(alone);
+        // Without any other evidence, a review is the way to get some. The app can't tell what a picture shows, so one
+        // alone doesn't do.
         let shown = checked || !accepted.proof.is_empty() || locked(message).steps().iter().any(works);
+        let only_seen = !shown && after_changes(locked(message).steps()).iter().any(|s| shows(s).is_some());
         if plan.review || (rules.evidence && !shown) {
             match self.review_task(task, message, by, plan, settings, folder, &changes, log)? {
                 Some(review) => {
                     if review.verdict == Verdict::Approved {
                         accepted.proof.push(proof(ProofKind::Review, format!("Approved by {}", short_label(&review.reviewer_provider))));
-                    } else if plan.review {
+                    } else if plan.review || only_seen {
                         accepted.held = Some(format!("{} did not approve it:\n{}", short_label(&review.reviewer_provider), both_ends(review.comments.trim(), 12_000)));
                     }
                     accepted.review = Some(review);
@@ -229,7 +258,10 @@ impl Run {
     fn review_task(&self, task: &WorkstreamTask, message: &Live, by: &ProviderId, plan: &Plan, settings: &AppSettings, folder: &str, changes: &[DiffProposal], log: &WorkLog) -> Outcome<Option<DiffReview>> {
         let room = self.room()?;
         let goal = stream_of(&room)?.goal.clone();
-        let report = locked(message).content.clone();
+        let (report, steps) = {
+            let m = locked(message);
+            (m.content.clone(), m.steps().to_vec())
+        };
         let mut left = 60_000;
         let diffs: Vec<String> = changes.iter().rev().map(|p| {
             let text = js_start(&p.unified_diff, left);
@@ -251,9 +283,12 @@ impl Run {
             self.status(format!("{} · {} reviews", task_name(task), short_label(&reviewer.provider_id)));
             let step = log.start(&reviewer.provider_id, WorkKind::Review, &format!("{} · {}", task_name(task), task.title));
             let route = Route { single: true, purpose: Purpose::Review, ..Default::default() };
+            let (images, seen) = self.pictures_to_review(&steps, &reviewer.provider_id);
+            let question = if seen.is_empty() { question.clone() } else { format!("{question}\n\n{seen}") };
             let answer = self.inspect(Some(folder), &reviewer.provider_id, &settings, &route, &Seen { log: Some(log), ..Default::default() }, &|_| Prompt {
                 system: "You review the work of another agent. You did not do this work, so judge it on its own: read the changed files and what depends on them. Look for mistakes, missing parts of the task, broken behavior and missing tests. Do not ask for more than the task needs. Refuse only for something that makes the work wrong, breaks something, or leaves out a part of the task. Anything smaller is a remark and no reason to refuse: style, naming, wording, precautions for cases that can’t happen here, or polish on a script that only helped along the way. Name every reason to refuse in this one review. The first line of your answer must be exactly VERDICT: APPROVED or VERDICT: CHANGES_REQUESTED. Then give the reasons, and for each problem the file and what to change. Put remarks last, under “Remarks”.".into(),
                 messages: vec![Turn::user(question.clone())],
+                images: images.clone(),
                 ..Default::default()
             }, None);
             let answer = match answer {
@@ -328,13 +363,14 @@ impl Run {
         list.extend(more);
         let steps = message.map(RoomMessage::steps).unwrap_or_default();
         // What ran before the last change says nothing about it.
-        let from = if changed { steps.iter().rposition(|s| s.kind == WorkKind::Edit && s.state == StepState::Done).map_or(0, |at| at + 1) } else { 0 };
+        let latest = if changed { after_changes(steps) } else { steps };
         // The app ran the check and the benchmark itself. They are counted above.
         let own = |s: &WorkStep| s.command.as_ref().is_some_and(|c| *c == plan.check || plan.rules.as_ref().and_then(|r| r.benchmark.as_ref()).is_some_and(|b| b.command == *c));
-        for step in steps[from..].iter().filter(|s| works(s) && !own(s)) {
+        for step in latest.iter().filter(|s| works(s) && !own(s)) {
             list.push(proof(ProofKind::Command, format!("`{}` worked", js_start(step.command.as_deref().unwrap_or(&step.target), 200))));
         }
-        let read = steps.iter().filter(|s| matches!(s.kind, WorkKind::Read | WorkKind::Search) && s.state == StepState::Done).count();
+        list.extend(latest.iter().filter_map(shows).map(picture_proof));
+        let read = steps.iter().filter(|s| matches!(s.kind, WorkKind::Read | WorkKind::Search) && s.state == StepState::Done && s.picture.is_none()).count();
         if !changed && read > 0 {
             list.push(proof(ProofKind::Read, format!("Read or searched {read} {}", if read == 1 { "time" } else { "times" })));
         }
@@ -471,7 +507,8 @@ impl Run {
         // A copy of the project stays between the tries, so an agent corrects its work instead of starting over.
         let mut kept: Option<TaskCopy> = None;
         let result = (|| -> Outcome<String> {
-            let mut tries = 0;
+            let (mut tries, mut joins, mut joined) = (0, 0, 0);
+            let mut with: Option<String> = None;
             loop {
                 let now = self.room()?.tasks().iter().find(|t| t.id == task.id).cloned().unwrap_or_else(|| task.clone());
                 let report = match self.turn(&now, &words, &choice, &plan, settings, Some(&mut kept))? {
@@ -490,6 +527,27 @@ impl Run {
                 // Its agent said what is left, or used all its steps on a part of it. The orchestrator decides how it goes on.
                 if after.status == TaskStatus::Todo && after.gate.is_none() && report.contains(SAYS_LEFT) {
                     return Ok(report);
+                }
+                // Nobody is to blame when other work went in first, so this is no retry. Whoever made it knows best how both
+                // go together.
+                let joining = kept.as_ref().and_then(|copy| locked(&copy.joining).clone());
+                let how = joining.as_ref().map(|joining| joining_words(joining, plan.target.as_deref().unwrap_or_default()));
+                if let Some(how) = how.as_ref().filter(|_| after.gate.is_some()) {
+                    if let Some(why) = self.halted(&plan) {
+                        return Ok(format!("{report}\n\n{why} The task stays on the list."));
+                    }
+                    // Something else went in meanwhile, so the last time was not for nothing.
+                    let other = joining.and_then(|joining| joining.latest);
+                    if other != with {
+                        (with, joins) = (other, 0);
+                    }
+                    if joins >= MOST_JOINS.0 || joined >= MOST_JOINS.1 {
+                        return Ok(format!("{report}\n\nIts agent could not put both together. Its work is kept: run the task again to go on with it, while no other task changes the same files."));
+                    }
+                    (joins, joined) = (joins + 1, joined + 1);
+                    self.status(format!("{} · puts its work together with what went in first", task_name(task)));
+                    words = format!("{base}\n\n{how}");
+                    continue;
                 }
                 // An agent can't do anything about a change of the user's that is in the way, or a reviewer that is missing.
                 let refused = after.gate.as_ref().is_some_and(|g| g.detail.ends_with(WAITS)) || unreviewed(after.gate.as_ref());
@@ -513,6 +571,9 @@ impl Run {
                     }
                 }
                 words = format!("{base}\n\nThis is automatic retry {tries} of {}. The last try was not accepted:\n{}\nCorrect exactly that, then check it.", tries.max(*rules.retries as usize), both_ends(&why, 12_000));
+                if let Some(how) = how {
+                    words += &format!("\n\n{how}");
+                }
             }
         })();
         if let Some(copy) = kept {
@@ -685,5 +746,5 @@ fn moved_words(instructions: &str, from: &ProviderId) -> String {
 
 /// A command that worked and says something about the work. The app's own Git steps don't.
 fn works(step: &WorkStep) -> bool {
-    step.kind == WorkKind::Command && step.state == StepState::Done && step.command.as_deref().is_some_and(shows_something)
+    step.kind == WorkKind::Command && step.state == StepState::Done && step.picture.is_none() && step.command.as_deref().is_some_and(shows_something)
 }

@@ -107,7 +107,7 @@ fn for_command_prompt(command: &str) -> bool {
     (bare.contains("&&") || bare.contains("||")) && !command.contains(['$', '`', '\'', '{', '}', '@', ';', '\n']) && !CMDLET.is_match(&bare)
 }
 
-fn shell(command: &str) -> (PathBuf, Vec<String>) {
+pub(crate) fn shell(command: &str) -> (PathBuf, Vec<String>) {
     let with = |options: &[&str], line: String| options.iter().map(|o| (*o).to_owned()).chain([line]).collect();
     if !cfg!(windows) {
         return ("/bin/sh".into(), with(&["-c"], command.into()));
@@ -157,6 +157,41 @@ pub fn run_command(command: &str, folder: &str, limit: Duration, cancel: &Cancel
     })
 }
 
+/// What a folder needs before each agent can have its own copy of the project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    /// It isn't in Git yet.
+    Git,
+    /// It is, but without a commit.
+    Commit,
+    /// It is on no branch that work could go onto.
+    Branch,
+    /// Copies start from the last commit, so they would be without what has changed since.
+    Saving,
+}
+
+impl Needs {
+    /// Why agents work one at a time.
+    pub fn why(self) -> &'static str {
+        match self {
+            Needs::Git => "the folder isn’t a Git repository, and side by side each agent needs its own copy of the project",
+            Needs::Commit => "the project has no commit yet, and side by side each agent needs its own copy of the project",
+            Needs::Branch => "the folder isn’t on a Git branch, so work from several copies has no place to go",
+            Needs::Saving => "the project has changes that aren’t committed, and each agent’s own copy would be without them",
+        }
+    }
+
+    /// The button in the workstream's settings that takes care of it.
+    pub fn button(self) -> Option<&'static str> {
+        match self {
+            Needs::Git => Some("Set up Git here"),
+            Needs::Commit => Some("Make the first commit"),
+            Needs::Saving => Some("Commit the changes"),
+            Needs::Branch => None,
+        }
+    }
+}
+
 /// What Git says about a folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitInfo {
@@ -176,6 +211,18 @@ impl GitInfo {
     /// Working at once needs a copy of the project for each agent, and a Git branch to merge them into.
     pub fn together(&self, branch: &BranchMode) -> bool {
         self.committed() && (*branch != BranchMode::Current || self.branch.is_some())
+    }
+
+    /// What is missing before the orchestrator can let agents work side by side. `apart` says that agents worked in copies
+    /// before. Then what they made is in the commits, and other changes in the folder are the user's own.
+    pub fn needs(&self, branch: &BranchMode, apart: bool) -> Option<Needs> {
+        Some(match () {
+            () if !self.repo => Needs::Git,
+            () if !self.commits => Needs::Commit,
+            () if !self.together(branch) => Needs::Branch,
+            () if self.dirty && !apart => Needs::Saving,
+            () => return None,
+        })
     }
 }
 
@@ -359,6 +406,50 @@ pub fn add_copy(folder: &str, dir: &Path, branch: &str) -> Outcome<(PathBuf, boo
     Ok((work, resumed))
 }
 
+/// What Git ignores in a folder and isn't in a task's copy: folders end with a slash.
+pub fn left_behind(folder: &str) -> Vec<String> {
+    let said = git(folder, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
+    let linked = |name: &str| name.strip_suffix('/').and_then(|name| name.rsplit('/').next()).is_some_and(|name| DEPENDENCIES.contains(&name));
+    said.output.split('\0').filter(|name| !name.is_empty() && !linked(name)).map(str::to_owned).collect()
+}
+
+/// Whether a merge was begun in a folder and is not finished.
+pub fn is_merging(folder: &str) -> bool {
+    git(folder, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).code == 0
+}
+
+/// The commit a branch is at.
+pub fn commit_of(folder: &str, branch: &str) -> Option<String> {
+    Some(git(folder, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])).filter(|said| said.code == 0).map(|said| said.output.trim().to_owned())
+}
+
+/// Takes a task's copy back to its last commit, such as after a check wrote into its files. An open merge is called off.
+/// Files that Git doesn't know stay, and so do the links to installed packages.
+pub fn back_to_commit(copy: &str) {
+    git(copy, &["reset", "--quiet", "--hard", "HEAD"]);
+}
+
+/// Those of these files that still have the marks of both versions in them.
+pub fn with_marks(folder: &str, files: &[String]) -> Vec<String> {
+    let marked = |file: &&String| fs::read(Path::new(folder).join(file)).is_ok_and(|bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        ["<<<<<<< ", ">>>>>>> "].iter().all(|mark| text.lines().any(|line| line.starts_with(mark)))
+    });
+    files.iter().filter(marked).cloned().collect()
+}
+
+/// What the commits say that an open merge brings into these files, the latest first.
+pub fn brought_in(folder: &str, files: &[String]) -> Vec<String> {
+    let args = ["log", "--no-merges", "--max-count=8", "--format=%s", "HEAD..MERGE_HEAD", "--"];
+    let names: Vec<String> = files.iter().map(|file| format!(":(literal){file}")).collect();
+    git(folder, &args.into_iter().chain(names.iter().map(String::as_str)).collect::<Vec<_>>()).output.lines().map(str::to_owned).collect()
+}
+
+/// A file of a commit, as it would be in the folder. None when it isn’t there, or isn’t text.
+pub fn text_in(folder: &str, commit: &str, file: &str) -> Option<String> {
+    Some(git(folder, &["cat-file", "--filters", &format!("{commit}:./{file}")])).filter(|said| said.code == 0 && !said.output.contains(char::REPLACEMENT_CHARACTER)).map(|said| said.output)
+}
+
 /// Commits everything the agent changed in its copy. False when the task has changed nothing. The agent may have committed
 /// some of it by itself, so commits that `target`, a branch or a commit, doesn't have count too.
 pub fn commit_all(folder: &str, dir: &Path, message: &str, target: Option<&str>) -> Outcome<bool> {
@@ -370,7 +461,8 @@ pub fn commit_all(folder: &str, dir: &Path, message: &str, target: Option<&str>)
         let options = ["rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--"];
         git(&place, &options.into_iter().chain(links.iter().map(String::as_str)).collect::<Vec<_>>());
     }
-    if git(&place, &["diff", "--cached", "--quiet"]).code == 0 {
+    // A merge ends with a commit, also when the copy stays as it was.
+    if !is_merging(&place) && git(&place, &["diff", "--cached", "--quiet"]).code == 0 {
         let Some(target) = target else { return Ok(false) };
         // When Git can't tell, the work may be there. Nothing may be thrown away then.
         let said = git(&place, &["rev-list", "--count", &format!("{target}..HEAD")]);
@@ -443,11 +535,22 @@ pub fn first_files(folder: &str) -> Outcome<Vec<String>> {
     Ok(names)
 }
 
+/// The files of a project that no commit has yet, without what Git ignores.
+pub fn unknown_files(folder: &str) -> Outcome<Vec<String>> {
+    let said = git_for(folder, &["ls-files", "--others", "--exclude-standard", "-z"], WHOLE, &Cancel::new());
+    let names = said.output.split('\0').filter(|name| !name.is_empty()).map(str::to_owned).collect();
+    must("Could not look through the folder", said)?;
+    Ok(names)
+}
+
+/// Puts a folder in Git, when it isn't yet.
+pub fn start_git(folder: &str) -> Outcome<()> {
+    if git_info(folder).repo { Ok(()) } else { must("Could not start Git in the folder", git(folder, &["init", "--quiet", "--initial-branch=main"])) }
+}
+
 /// Puts a folder in Git, when it isn't yet, and says where its project is on the internet.
 pub fn settle(folder: &str, url: &str) -> Outcome<()> {
-    if !git_info(folder).repo {
-        must("Could not start Git in the folder", git(folder, &["init", "--quiet", "--initial-branch=main"]))?;
-    }
+    start_git(folder)?;
     if origin(folder).as_deref() == Some(url) { Ok(()) } else { must("Could not connect the folder", git(folder, &["remote", "add", "origin", url])) }
 }
 
@@ -494,17 +597,48 @@ pub fn push_first(folder: &str, branch: &str, settings: &[String]) -> Outcome<()
     must("Could not send the project to GitHub", said)
 }
 
+/// Why a branch did not go into another one.
+#[derive(Debug)]
+pub struct Clash {
+    pub reason: String,
+    /// The files that both sides changed. While there are any, the merge is open, and they have both versions in them.
+    pub files: Vec<String>,
+    /// Both sides changed something outside the open folder, where no agent can put it together.
+    pub elsewhere: bool,
+}
+
+impl From<String> for Clash {
+    fn from(reason: String) -> Self {
+        Clash { reason, files: vec![], elsewhere: false }
+    }
+}
+
 /// Brings a branch into the folder's branch. On a clash the folder is left as it was, and the reason comes back.
 pub fn merge(folder: &str, branch: &str, expected: Option<&str>, message: &str) -> Result<(), String> {
+    begin_merge(folder, branch, expected, message).map_err(|clash| {
+        call_off(folder, &clash);
+        clash.reason
+    })
+}
+
+/// Leaves a folder as it was before a merge that clashed.
+pub fn call_off(folder: &str, clash: &Clash) {
+    if !clash.files.is_empty() {
+        git(folder, &["merge", "--abort"]);
+    }
+}
+
+/// The same, but on a clash that can be worked out in the folder the merge stays open.
+pub fn begin_merge(folder: &str, branch: &str, expected: Option<&str>, message: &str) -> Result<(), Clash> {
     let now = git(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
     let current = if now.code == 0 { now.output.trim() } else { "" };
     if let Some(expected) = expected.filter(|e| *e != current) {
-        return Err(format!("The folder is on {} now, not {expected}.", if current.is_empty() { "a detached commit" } else { current }));
+        return Err(format!("The folder is on {} now, not {expected}.", if current.is_empty() { "a detached commit" } else { current }).into());
     }
     // Someone may be in the middle of a merge of their own here. Ours can't start then, and calling it off would call off
     // theirs, with every clash they already worked out.
-    if git(folder, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).code == 0 {
-        return Err("Another merge is not finished in the folder. Finish it or call it off first.".into());
+    if is_merging(folder) {
+        return Err("Another merge is not finished in the folder. Finish it or call it off first.".to_owned().into());
     }
     // The user's hooks check commits people write. One that refuses this message would stop every task's finished work.
     let said = with_identity(folder, &[&NO_HOOKS[..], &["merge", "--no-ff", "--no-edit", "--no-verify", "-m", message, branch]].concat());
@@ -512,17 +646,24 @@ pub fn merge(folder: &str, branch: &str, expected: Option<&str>, message: &str) 
         return Ok(());
     }
     let clashes = git(folder, &["diff", "--name-only", "--diff-filter=U"]).output;
-    git(folder, &["merge", "--abort"]);
-    let files: Vec<&str> = clashes.lines().map(str::trim).filter(|f| !f.is_empty()).take(8).collect();
+    let all: Vec<&str> = clashes.lines().map(str::trim).filter(|f| !f.is_empty()).collect();
+    // Git names them from the top of the project, but work goes on in the folder that is open.
+    let inside: Vec<String> = git(folder, &["diff", "--name-only", "--relative", "--diff-filter=U", "-z"]).output.split('\0').filter(|f| !f.is_empty()).map(str::to_owned).collect();
+    let open = !all.is_empty() && inside.len() == all.len();
+    if !open {
+        git(folder, &["merge", "--abort"]);
+    }
+    let files: Vec<&str> = all.iter().take(8).copied().collect();
     // Git lists the files it would have to write over, each after a tab, or after two spaces when they are staged.
     let own: Vec<&str> = said.errors.lines().filter(|_| said.errors.contains("overwritten by merge")).filter_map(|line| line.strip_prefix('\t').or_else(|| line.strip_prefix("  "))).map(str::trim).take(8).collect();
-    Err(if !own.is_empty() {
+    let reason = if !own.is_empty() {
         format!("In the folder, {} {} changes that are not committed. Commit them or take them out of the way first.", own.join(", "), if own.len() == 1 { "has" } else { "have" })
     } else if files.is_empty() {
         last_lines(&said)
     } else {
         format!("It clashes with work that went in first, in {}.", files.join(", "))
-    })
+    };
+    Err(Clash { reason, elsewhere: !open && !all.is_empty(), files: if open { inside } else { vec![] } })
 }
 
 /// Removes a task's copy, and its branch unless its work is kept. Links are removed first, so the real folders they point
@@ -553,12 +694,17 @@ pub fn keep_copy(folder: &str, dir: &Path, branch: &str, message: &str) -> bool 
         remove_copy(folder, dir, branch, true);
         return false;
     }
+    // Files with both versions in them are nobody's work. What the task had made was committed before the merge began.
+    let place = dir.display().to_string();
+    if is_merging(&place) {
+        back_to_commit(&place);
+    }
     // The folder may be on a commit without a branch, such as during a rebase, so its latest commit is what counts.
     let base = head(folder);
     let save = || commit_all(folder, dir, message, base.as_deref());
     let saved = save().or_else(|error| {
         // A Git that was ended halfway leaves its lock behind. No agent works in this copy any more, so nobody needs it.
-        let lock = git(&dir.display().to_string(), &["rev-parse", "--git-path", "index.lock"]).output;
+        let lock = git(&place, &["rev-parse", "--git-path", "index.lock"]).output;
         if !lock.trim().is_empty() && fs::remove_file(dir.join(lock.trim())).is_ok() { save() } else { Err(error) }
     });
     match saved {
@@ -760,6 +906,54 @@ mod tests {
         assert_eq!(files.lines().collect::<Vec<_>>(), [".gitignore", "a.txt", "packages/app/first.ts", "packages/app/index.ts", "packages/app/second.ts"]);
         assert!(app.join("node_modules/inner/index.js").exists() && Path::new(&root).join("node_modules/outer/index.js").exists());
         assert!(branches_under(&open, "agent-room/x/").is_empty() && !keep_copy(&open, &copy, branch, "x"));
+    }
+
+    #[test]
+    fn a_clash_can_be_worked_out_in_the_copy() {
+        let (dir, root) = repo();
+        let open = Path::new(&root).join("app");
+        fs::create_dir(&open).unwrap();
+        fs::write(open.join("b.txt"), "one\n").unwrap();
+        commit_all(&root, Path::new(&root), "App", None).unwrap();
+        let open = open.display().to_string();
+        let (copy, branch) = (dir.path().join("copies/1"), "agent-room/x/1");
+        let place = copy.join("app").display().to_string();
+        let begins = |name: &str, theirs: &str| {
+            let (work, _) = add_copy(&open, &copy, branch).unwrap();
+            fs::write(work.join("b.txt"), "mine\n").unwrap();
+            assert!(commit_all(&open, &copy, "TASK-1", Some("main")).unwrap());
+            fs::write(Path::new(&root).join(name), theirs).unwrap();
+            commit_all(&root, Path::new(&root), "TASK-2: Theirs", None).unwrap();
+            begin_merge(&place, "main", None, "Bring in main").map_err(|clash| clash.files).unwrap_err()
+        };
+        assert_eq!(begins("app/b.txt", "theirs\n"), ["b.txt"]);
+        let files = vec!["b.txt".to_owned()];
+        assert_eq!((with_marks(&place, &files), brought_in(&place, &files)), (files.clone(), vec!["TASK-2: Theirs".to_owned()]));
+        assert_eq!(text_in(&open, &commit_of(&open, "main").unwrap(), "b.txt").as_deref(), Some("theirs\n"));
+        // Stopped before it was worked out: the branch has what the task had made, and no marks.
+        assert!(keep_copy(&open, &copy, branch, "TASK-1: unfinished") && !copy.exists());
+        add_copy(&open, &copy, branch).unwrap();
+        assert_eq!(fs::read_to_string(copy.join("app/b.txt")).unwrap(), "mine\n");
+        assert_eq!(begin_merge(&place, "main", None, "Bring in main").unwrap_err().files, files);
+        // The agent keeps its own version, so the merge changes nothing and still has to end.
+        fs::write(copy.join("app/b.txt"), "mine\n").unwrap();
+        assert!(with_marks(&place, &files).is_empty() && commit_all(&open, &copy, "TASK-1", Some("main")).unwrap() && !is_merging(&place));
+        merge(&open, branch, Some("main"), "Merge TASK-1").unwrap();
+        assert_eq!(fs::read_to_string(Path::new(&root).join("app/b.txt")).unwrap(), "mine\n");
+        // What a check writes into the copy goes away before the next merge.
+        fs::write(copy.join("app/b.txt"), "written\n").unwrap();
+        back_to_commit(&place);
+        assert_eq!(fs::read_to_string(copy.join("app/b.txt")).unwrap(), "mine\n");
+        remove_copy(&open, &copy, branch, false);
+
+        // Work outside the open folder can't be put together by its agent, so nothing stays open.
+        add_copy(&open, &copy, branch).unwrap();
+        fs::write(copy.join("a.txt"), "mine\n").unwrap();
+        commit_all(&open, &copy, "TASK-1", Some("main")).unwrap();
+        fs::write(Path::new(&root).join("a.txt"), "theirs\n").unwrap();
+        commit_all(&root, Path::new(&root), "TASK-3: Theirs", None).unwrap();
+        let clash = begin_merge(&place, "main", None, "Bring in main").unwrap_err();
+        assert!(clash.files.is_empty() && clash.elsewhere && clash.reason.contains("in a.txt") && !is_merging(&place), "{clash:?}");
     }
 
     #[test]

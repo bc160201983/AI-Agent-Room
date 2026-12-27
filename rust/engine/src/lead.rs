@@ -10,6 +10,7 @@ use crate::events::Event;
 use crate::files::{names_private, starts_programs};
 use crate::history::{HALVES, HelpNeeded, Talk, add_words, bullets, clean_history, context_limit, escalation_packet, news, room_history, shortened_note, talk_shortened, too_long};
 use crate::inspect::{ReadRanges, inspect};
+use crate::picture_tool::{TAKE_PICTURE, picture_tool};
 use crate::reviews::{put_change, shared};
 use crate::router::{Prompt, Route, Seen, enabled, ordered_team};
 use crate::run::{Again, Evidence, Live, Patience, Run, Step, WorkLog, Writing, locked, with_time_limit};
@@ -26,6 +27,7 @@ use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
 use agent_room_core::work::{AWAITING_APPROVAL, Phase};
+use agent_room_core::workstream::{DECIDES, stream_at_once};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -56,7 +58,7 @@ impl Place {
         Place { folder: room.workspace_path.clone(), read_only: room.read_only_workspace, copy: false }
     }
 
-    fn writable(&self) -> Option<&str> {
+    pub(crate) fn writable(&self) -> Option<&str> {
         self.folder.as_deref().filter(|_| !self.read_only)
     }
 }
@@ -85,6 +87,8 @@ pub struct AgentTask {
 pub struct Asked {
     declined: HashSet<String>,
     paused_ms: f64,
+    /// Pictures it had taken.
+    pub(crate) pictures: usize,
 }
 
 /// What one message has used and done so far. Handing over to another agent continues the same turn.
@@ -423,10 +427,12 @@ impl Run {
             told = room.memory.clone();
             undecided = room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending && effort.changes.contains(&p.id)).map(|p| p.id.clone()).collect();
             let place = effort.place(&room);
+            // Tasks of an orchestrator that keeps the app's rules.
+            let guarded = task.is_some() && room.workstream.as_ref().is_some_and(|s| s.rules.is_some());
             let tools: Vec<Tool> = TOOLS.iter()
                 .filter(|t| place.writable().is_some() || (t.name != "run_command" && !is_change_tool(&t.name)))
                 .filter(|t| task.is_none() || !["consult_model", "request_handoff", "update_memory"].contains(&t.name.as_str()))
-                .cloned().chain(place.folder.is_some().then(remember_tool)).collect();
+                .cloned().chain(place.folder.is_some().then(remember_tool)).chain((guarded && place.writable().is_some()).then(|| picture_tool(false))).collect();
             // A conversation that has grown too long is shortened, so the work carries on instead of stopping.
             let limit = if std::mem::take(&mut refused) { talk.size() / 2 } else { context_limit(&active) };
             if talk.size() > limit {
@@ -673,7 +679,6 @@ impl Run {
                     let command = arg(args, "command").to_owned();
                     let place = effort.place(&*self.room()?);
                     let (outcome, mut report) = self.perform_command(&place, &active, &command, &mut effort.asked, &log)?;
-                    let guarded = task.is_some() && room.workstream.as_ref().is_some_and(|s| s.rules.is_some());
                     if guarded && let Some(words) = long_words((now_ms() - effort.started - effort.asked.paused_ms) / 60_000.0, &mut effort.told_long) {
                         report += &words;
                     }
@@ -707,6 +712,18 @@ impl Run {
                     if stuck && settings.auto_escalate_terminal && has_teammates && !collaborated {
                         return help(&active, &format!("Command \"{command}\" failed {failures} times in a row"), &tried, js_end(&output, 3000));
                     }
+                } else if call.name == TAKE_PICTURE && guarded {
+                    // As before a command, the changes of this reply have to be on disk.
+                    self.settle(&mut held, &mut talk, &message, &active, settings, &log, effort)?;
+                    let place = effort.place(&*self.room()?);
+                    let taken = self.take_picture(&place, &active, args, &mut effort.asked, &log)?;
+                    if taken.ran {
+                        effort.changed_disk();
+                    }
+                    declined |= taken.declined;
+                    made_progress |= taken.proof.is_some();
+                    tried.push(format!("Picture of \"{}\" -> {}", arg(args, "shows"), if taken.proof.is_some() { "taken" } else { "not taken" }));
+                    talk.turns.push(Turn { image: taken.image, ..Turn::result(call, taken.report) });
                 } else if call.name == "record_dead_end" {
                     let end = arg(args, "dead_end").trim();
                     if !end.is_empty() {
@@ -827,7 +844,15 @@ impl Run {
             if if place.copy { before.read_only_workspace } else { before.workspace_path != place.folder } {
                 return fail("The project folder changed.");
             }
-            if proposal.new_content.is_none() && matches!(stream.autonomy, Autonomy::Low | Autonomy::Other(_)) && !place.copy {
+            let deletes = proposal.new_content.is_none() && matches!(stream.autonomy, Autonomy::Low | Autonomy::Other(_));
+            // The copy is gone when the user looks later, so they are asked now. Older workstreams keep their way.
+            if deletes && place.copy && (stream.rules.is_some() || stream_at_once(stream) == DECIDES) {
+                self.status(AWAITING_APPROVAL);
+                if !self.ask_user(author, &format!("Delete the file {}", proposal.file_path), place.folder.as_deref().unwrap_or_default())? {
+                    return fail("The user does not want this file deleted. Leave it where it is, and go on without that.");
+                }
+            }
+            if deletes && !place.copy {
                 proposal.review_note = Some("Deleting a file waits for your approval at Low autonomy.".into());
             } else if waits {
                 proposal.review_note = Some(STARTS.into());
@@ -906,6 +931,30 @@ impl Run {
         Ok(Settled::Put { proposal: proposal.into(), known })
     }
 
+    /// Whether the room's settings let a command run without asking the user.
+    pub(crate) fn runs_by_itself(&self, room: &Room, command: &str) -> bool {
+        decided(room.command_rules.as_ref(), command).unwrap_or_else(|| match &room.workstream {
+            Some(stream) => runs_without_asking(Some(&stream.autonomy), command) && (stream.autonomy == Autonomy::Full || !names_private(command)),
+            None => room.auto_commands == Some(true),
+        })
+    }
+
+    /// Asks the user, but not again for something they already declined in this turn.
+    pub(crate) fn allowed(&self, step: &Step, agent: &ProviderId, command: &str, folder: &str, asked: &mut Asked) -> Outcome<bool> {
+        if asked.declined.contains(command) {
+            return Ok(false);
+        }
+        let at = now_ms();
+        step.progress(AWAITING_APPROVAL);
+        self.status(AWAITING_APPROVAL);
+        let approved = self.ask_user(agent, command, folder)?;
+        asked.paused_ms += now_ms() - at;
+        if !approved {
+            asked.declined.insert(command.into());
+        }
+        Ok(approved)
+    }
+
     /// Runs a command for an agent, asking the user first unless the room's settings cover it.
     pub(crate) fn perform_command(&self, place: &Place, agent: &ProviderId, command: &str, asked: &mut Asked, log: &WorkLog) -> Outcome<(CommandOutcome, String)> {
         let step = log.start(agent, WorkKind::Command, &command_label(command));
@@ -919,22 +968,9 @@ impl Run {
         }
         // The setting as it is now, so turning it down takes effect during a run.
         let latest = self.room()?;
-        let automatic = decided(latest.command_rules.as_ref(), command).unwrap_or_else(|| match &latest.workstream {
-            Some(stream) => runs_without_asking(Some(&stream.autonomy), command) && (stream.autonomy == Autonomy::Full || !names_private(command)),
-            None => latest.auto_commands == Some(true),
-        });
-        let mut approved = automatic;
-        // Don't ask again for a command the user already declined in this turn.
-        if !approved && !asked.declined.contains(command) {
-            let at = now_ms();
-            step.progress(AWAITING_APPROVAL);
-            self.status(AWAITING_APPROVAL);
-            approved = self.ask_user(agent, command, folder)?;
-            asked.paused_ms += now_ms() - at;
-        }
+        let automatic = self.runs_by_itself(&latest, command);
         let shown = latest.workstream.is_some().then(|| js_start(command, 2000).to_owned());
-        if !approved {
-            asked.declined.insert(command.into());
+        if !automatic && !self.allowed(&step, agent, command, folder, asked)? {
             step.end_with("Declined", StepState::Skipped, Evidence { command: shown, ..Default::default() });
             let report = "Not run. The user declined this command. Do not retry it or work around it. Continue without it, or explain why it is needed.";
             return Ok((CommandOutcome::Declined, report.into()));

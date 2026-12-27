@@ -125,10 +125,15 @@ fn reads_a_workstream_and_checks_it_like_the_window() {
     });
     // Alone, an agent has nobody to review its work, and commands ask unless the phone says otherwise.
     let Ok(New::Stream(alone)) = ask(with(base.clone(), json!({ "agents": [claude], "autonomy": "wild", "branch": null, "parallel": null, "readOnly": true })), "Look", &[]) else { panic!() };
-    assert!(!alone.rules.unwrap().review && alone.autonomy == Autonomy::Low && alone.parallel == 1 && alone.read_only && alone.branch.unwrap().mode == BranchMode::Current);
-    // Without Git, agents work one at a time.
+    assert!(!alone.rules.unwrap().review && alone.autonomy == Autonomy::Low && alone.parallel == DECIDES && alone.read_only && alone.branch.unwrap().mode == BranchMode::Current);
+    // Older phones send a 1 that nobody chose.
+    for (more, at_once) in [(json!({ "parallel": 1 }), DECIDES), (json!({ "parallel": 1, "fixed": true }), 1), (json!({ "parallel": 2 }), 2)] {
+        let Ok(New::Stream(setup)) = ask(with(base.clone(), more), "Look", &[]) else { panic!() };
+        assert_eq!(setup.parallel, at_once);
+    }
+    // Without Git no number is possible yet, so it is left to the orchestrator.
     let Ok(New::Stream(slow)) = ask(with(base.clone(), json!({ "folder": text(&plain), "branch": null })), "Look", &[]) else { panic!() };
-    assert_eq!(slow.parallel, 1);
+    assert_eq!(slow.parallel, DECIDES);
 
     for (more, goal, words) in [
         (json!({}), "", "goal"),

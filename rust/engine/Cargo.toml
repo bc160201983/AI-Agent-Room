@@ -10,6 +10,7 @@ agent-room-core = { path = "../core" }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gethostname = "1.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
 regex = "1"
 sha2 = "0.10"
 serde.workspace = true
@@ -18,7 +19,7 @@ similar = "2.7"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_StationsAndDesktops", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # Lists the network addresses of this PC. On Windows it leaves out Tailscale's.

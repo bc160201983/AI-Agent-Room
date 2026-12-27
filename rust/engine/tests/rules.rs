@@ -5,7 +5,6 @@ use agent_room_core::make::StreamPatch;
 use agent_room_core::model::*;
 use agent_room_core::rooms::Access;
 use agent_room_core::store::Store;
-use agent_room_core::work::WAITS_FOR_MERGE;
 use agent_room_engine::{Brain, Engine, Event, SendOptions, Timing, Waits};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -547,14 +546,15 @@ fn files_that_start_programs_wait_for_the_user() {
         ("claude", 1) => asks(vec![write(".claude/settings.json", "{}"), write("b.txt", "new\n")]),
         _ => says("Changed."),
     };
-    for copies in [false, true] {
-        let s = stage(play).repo().team(&[CLAUDE]).patch(StreamPatch { autonomy: Some(Autonomy::High), check: copies.then(|| has("good")), ..Default::default() });
+    for (at_once, check) in [(1, false), (1, true), (0, false)] {
+        let copies = check || at_once == 0;
+        let s = stage(play).repo().team(&[CLAUDE]).patch(StreamPatch { autonomy: Some(Autonomy::High), check: check.then(|| has("good")), parallel: Some(at_once), ..Default::default() });
         let s = s.rules(|r| r.review = false);
         s.go("Go");
         assert_eq!((s.read("b.txt").as_str(), s.project(".claude").exists()), ("new\n", false));
         let waiting: Vec<DiffProposal> = s.room().diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending).cloned().collect();
         if copies {
-            assert!(waiting.is_empty() && s.told("claude").last().unwrap().contains("only the user may change it here"));
+            assert!(waiting.is_empty() && s.told("claude").iter().any(|words| words.contains("only the user may change it here")));
         } else {
             assert!(waiting[0].review_note.as_ref().unwrap().contains("waits for your approval"));
             s.engine.apply_change(&s.id, &waiting[0].id).unwrap();
@@ -564,6 +564,29 @@ fn files_that_start_programs_wait_for_the_user() {
     let s = stage(play).team(&[CLAUDE]).rules(|r| r.review = false);
     s.go("Go");
     assert_eq!(s.read(".claude/settings.json"), "{}");
+}
+
+#[test]
+fn no_file_is_deleted_without_the_user_at_low_autonomy() {
+    for allowed in [true, false] {
+        let s = stage(|_, part, round| match (part, round) {
+            ("orchestrator", 1) => asks(vec![add("Clean up"), run(1, json!({}))]),
+            ("orchestrator", _) => says(&format!("Done.{MET}")),
+            ("claude", 1) => asks(vec![call("delete_file", json!({ "path": "old.txt", "explanation": "Not used" })), write("b.txt", "new\n")]),
+            _ => says("Changed."),
+        });
+        std::fs::write(s.project("old.txt"), "x\n").unwrap();
+        // How a room begins: the orchestrator decides, so its tasks work in copies.
+        let s = s.repo().team(&[CLAUDE]).rules(|r| (r.review, r.evidence) = (false, false)).patch(StreamPatch { autonomy: Some(Autonomy::Low), ..Default::default() });
+        let running = s.engine.send(&s.id, "Go", SendOptions::default()).unwrap();
+        s.until("the question", |e| matches!(e, Event::CommandRequested(r) if r.command == "Delete the file old.txt"));
+        assert!(s.project("old.txt").exists());
+        let ask = s.engine.command_requests().pop().unwrap();
+        s.engine.answer_command(&ask.id, allowed);
+        running.join().unwrap();
+        assert_eq!((s.stream().apart, s.read("b.txt").as_str(), s.project("old.txt").exists()), (Some(true), "new\n", !allowed));
+        assert_eq!(s.told("claude").last().unwrap().contains("does not want this file deleted"), !allowed);
+    }
 }
 
 #[test]
@@ -885,7 +908,7 @@ fn the_users_command_rules_come_first() {
     let ask = s.engine.command_requests().pop().unwrap();
     s.engine.answer_command(&ask.id, false);
     running.join().unwrap();
-    let steps: Vec<_> = s.room().messages.iter().flat_map(|m| m.steps().to_vec()).filter_map(|s| s.detail).collect();
+    let steps: Vec<_> = s.room().messages.iter().flat_map(|m| m.steps().to_vec()).filter(|s| s.kind == WorkKind::Command).filter_map(|s| s.detail).collect();
     assert_eq!(steps, ["Exit 0", "Declined"]);
 }
 
@@ -930,6 +953,21 @@ fn stops_giving_out_work_at_the_spending_limit() {
     assert!(s.room().messages.last().unwrap().content.contains("**Stopped at your limit.** The spending limit of $0.5"));
 }
 
+/// Waits until a file on a branch has this text, seen from a task's copy or the project.
+fn comes_in(folder: &str, branch: &str, name: &str, text: &str) {
+    let end = Instant::now() + Duration::from_secs(20);
+    let there = || Command::new("git").args(["show", &format!("{branch}:{name}")]).current_dir(folder).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(text));
+    while !there() {
+        assert!(Instant::now() < end, "{name} never came in");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn steps(room: &Room, task: &str, target: &str) -> Vec<String> {
+    let of_task = |m: &&RoomMessage| m.workstream.as_ref().is_some_and(|w| w.task_id.as_deref() == Some(task));
+    room.messages.iter().filter(of_task).flat_map(|m| m.steps()).filter(|step| step.target.starts_with(target)).map(|step| step.detail.clone().unwrap_or_default()).collect()
+}
+
 #[test]
 fn a_room_can_work_on_a_branch_of_its_own() {
     let s = stage(|request, part, round| match (part, round) {
@@ -938,14 +976,17 @@ fn a_room_can_work_on_a_branch_of_its_own() {
         ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
         ("orchestrator", _) => says(&format!("Done.{MET}")),
         (who, _) if who.starts_with("review") => {
-            std::thread::sleep(Duration::from_millis(700));
+            if last(request).contains("The task (TASK-1)") {
+                // The other one goes in while this one is still being reviewed.
+                comes_in(request.cwd.as_ref().unwrap(), "agents/shop", "gemini.txt", "x");
+            }
             says(OK)
         }
         (who, _) if request.messages.len() == 1 => asks(vec![write(&format!("{who}.txt"), "x\n")]),
         _ => says("Changed."),
     })
     .repo()
-    .patch(StreamPatch { parallel: Some(2), branch: Some(WorkstreamBranch { mode: BranchMode::Local, name: Some("agents/shop".into()), ..Default::default() }), ..Default::default() });
+    .patch(StreamPatch { check: Some(has("good")), parallel: Some(2), branch: Some(WorkstreamBranch { mode: BranchMode::Local, name: Some("agents/shop".into()), ..Default::default() }), ..Default::default() });
     s.go("Go");
     assert!(s.stream().tasks.iter().all(|t| t.status == TaskStatus::Done), "{:?}", s.stream().tasks);
     let folder = s.project("");
@@ -953,13 +994,383 @@ fn a_room_can_work_on_a_branch_of_its_own() {
     assert!(on_branch.contains("claude.txt") && on_branch.contains("gemini.txt"), "{on_branch}");
     // The user's own branch is as it was.
     assert_eq!(git(&folder, &["ls-tree", "--name-only", "main"]).trim(), "a.txt");
-    // While the first one was being reviewed, the other said that it waits, and its merge counts from when it could begin.
-    s.until("a task to wait for the other", |e| matches!(e, Event::Step { step, .. } if step.target == "git merge agents/shop" && step.detail.as_deref() == Some(WAITS_FOR_MERGE)));
+    // The first one was checked again with the work that went in meanwhile, and reviewed once.
+    let (room, first) = (s.room(), s.task(1).id);
+    let updated = "Up to date with agents/shop";
+    assert_eq!(steps(&room, &first, "git merge agents/shop"), [updated, updated]);
+    assert_eq!(steps(&room, &first, "git merge TASK-1"), ["Other work went in meanwhile, so this is checked with it first", "Merged into agents/shop"]);
+    assert_eq!(steps(&room, &first, if cfg!(windows) { "findstr" } else { "grep" }).len(), 2);
+    let reviews = ["review claude", "review gemini", "review chatgpt"].map(|who| s.told(who)).concat();
+    assert_eq!(reviews.iter().filter(|words| words.contains("The task (TASK-1)")).count(), 1);
+}
+
+#[test]
+fn work_that_only_fails_beside_other_work_is_nobodys_fault() {
+    // Both files may not be there together, and Gemini's goes in while Claude's is reviewed.
+    let check = if cfg!(windows) { "if ((Test-Path claude.txt) -and (Test-Path gemini.txt)) { exit 1 }" } else { "! { [ -f claude.txt ] && [ -f gemini.txt ]; }" };
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
+        ("orchestrator", _) if request.messages.iter().any(|m| m.content.contains("TASK-1 is marked done")) => says(&format!("Done.{MET}")),
+        ("orchestrator", _) => says("I wait."),
+        ("claude", 3) => {
+            assert!(last(request).contains("passed for this work alone, but fails together with other work"), "{}", last(request));
+            asks(vec![call("rename_file", json!({ "path": "claude.txt", "new_path": "other.txt", "explanation": "x" }))])
+        }
+        ("claude" | "gemini", 1) => asks(vec![write(&format!("{part}.txt"), "x\n")]),
+        ("claude" | "gemini", _) => says("Changed."),
+        (_, _) => {
+            if round == 1 && last(request).contains("The task (TASK-1)") {
+                comes_in(request.cwd.as_ref().unwrap(), "main", "gemini.txt", "x");
+            }
+            says(OK)
+        }
+    })
+    .repo()
+    .patch(StreamPatch { check: Some(check.into()), parallel: Some(2), ..Default::default() });
+    s.go("Go");
+    let task = s.task(1);
+    assert!(task.status == TaskStatus::Done && task.refused.is_none(), "{task:#?}");
+    assert_eq!((s.read("other.txt").as_str(), s.read("gemini.txt").as_str(), s.read("claude.txt").as_str()), ("x\n", "x\n", ""));
+}
+
+/// Two tasks that change the same line. Gemini's goes in first. Claude's third turn is the first one to put both together.
+fn same_line(more: impl Fn(&Request, &str, usize) -> Answer + Send + Sync + 'static) -> Stage {
+    stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
+        ("gemini", 1) => asks(vec![write("a.txt", "good\ntwo\n")]),
+        ("claude", 1) => {
+            comes_in(request.cwd.as_ref().unwrap(), "main", "a.txt", "two");
+            asks(vec![write("a.txt", "good\none\n")])
+        }
+        ("gemini", _) | ("claude", 2) => says("Changed."),
+        _ => more(request, part, round),
+    })
+    .repo()
+    .rules(|r| r.retries = 0.0.into())
+    .patch(StreamPatch { parallel: Some(2), ..Default::default() })
+}
+
+#[test]
+fn an_agent_puts_its_work_together_with_what_went_in_first() {
+    let s = same_line(|request, part, round| match (part, round) {
+        ("orchestrator", 2) => says("I wait."),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        ("claude", 3) => {
+            let words = last(request);
+            assert!(words.contains("These files have both versions in them:\n- a.txt") && words.contains("What went in there first:\n- TASK-2: Two"), "{words}");
+            let text = std::fs::read_to_string(Path::new(request.cwd.as_ref().unwrap()).join("a.txt")).unwrap();
+            assert!(text.contains("<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> "), "{text}");
+            asks(vec![write("a.txt", "good\none and two\n")])
+        }
+        ("claude", 4) => says("Both are in."),
+        (who, _) if who.starts_with("review") => {
+            let words = last(request);
+            // It sees what the task adds to the other work, and never the marks.
+            assert!(!words.contains("<<<<<<<") && (words.contains("(TASK-2)") || words.contains("-two\n+one and two")), "{words}");
+            says(OK)
+        }
+        other => panic!("{other:?}"),
+    });
+    s.go("Go");
+    let task = s.task(1);
+    assert_eq!((task.status.clone(), s.read("a.txt").as_str()), (TaskStatus::Done, "good\none and two\n"), "{task:#?}");
+    // Nobody was to blame, so it was no retry either.
+    assert!(task.refused.is_none() && task.tries.is_none(), "{task:#?}");
+    let folder = s.project("");
+    assert_eq!((git(&folder, &["branch", "--list"]).trim(), git(&folder, &["status", "--porcelain"]).as_str()), ("* main", ""));
+    // Taking it back leaves the work that went in first.
     let room = s.room();
-    let steps = |start: &str| room.messages.iter().flat_map(|m| m.steps()).filter(|step| step.target.starts_with(start)).cloned().collect::<Vec<_>>();
-    let (begins, ends) = (steps("git merge agents/shop"), steps("git merge TASK-"));
-    assert!(begins.len() == 2 && ends.len() == 2 && begins.iter().all(|step| step.detail.as_deref() == Some("Up to date with agents/shop")));
-    assert!(begins.iter().map(|step| *step.started_at).fold(0.0, f64::max) >= ends.iter().map(|step| *step.finished_at.unwrap()).fold(f64::MAX, f64::min));
+    let latest = room.diff_proposals.iter().find(|p| p.status == ProposalStatus::Applied).unwrap();
+    s.engine.revert_change(&s.id, &latest.id).unwrap();
+    assert_eq!(s.read("a.txt"), "good\ntwo\n");
+}
+
+#[test]
+fn work_that_was_not_put_together_is_kept_without_marks() {
+    let s = same_line(|request, part, round| match (part, round) {
+        ("orchestrator", 2) => says("I wait."),
+        ("orchestrator", 3) => {
+            assert!(request.messages.iter().any(|m| m.content.contains("Its agent could not put both together. Its work is kept")), "{:?}", last(request));
+            let folder = Path::new(request.cwd.as_ref().unwrap());
+            assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "good\ntwo\n");
+            let branches = git(folder, &["branch", "--list", "--format=%(refname:short)", "agent-room/*"]);
+            assert_eq!(branches.lines().count(), 1, "{branches}");
+            // What the task had made is there, without the marks and what was changed around them.
+            assert_eq!(git(folder, &["show", &format!("{}:a.txt", branches.trim())]), "good\none\n");
+            // The next turn goes on from there.
+            asks(vec![run(1, json!({ "agent": "claude" }))])
+        }
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        // It writes one more thing and leaves the marks where they are.
+        ("claude", 3) => asks(vec![write("more.txt", "more\n"), call("edit_file", json!({ "path": "a.txt", "old_text": "good", "new_text": "better", "explanation": "x" }))]),
+        ("claude", 4..=6) => says("I looked at it."),
+        ("claude", 7) => says("It was finished."),
+        ("claude", 8) => asks(vec![write("a.txt", "good\none and two\n")]),
+        ("claude", _) => says("Both are in."),
+        (who, _) if who.starts_with("review") => says(OK),
+        other => panic!("{other:?}"),
+    });
+    s.go("Go");
+    let task = s.task(1);
+    assert_eq!((task.status.clone(), s.read("a.txt").as_str(), s.read("more.txt").as_str()), (TaskStatus::Done, "good\none and two\n", "more\n"), "{task:#?}");
+}
+
+/// Four agents at a time, and every task adds a line at the same place of one file.
+#[test]
+fn many_tasks_at_once_all_go_in() {
+    const TASKS: usize = 8;
+    let s = stage(|request, part, round| {
+        let words = last(request);
+        let task = (1..=TASKS).find(|n| words.contains(&format!("(TASK-{n}): Part")));
+        match (part, task) {
+            ("orchestrator", _) if round == 1 => {
+                let given = (1..=TASKS).map(|n| run(n, json!({})));
+                asks(std::iter::once(add(&"Part\n".repeat(TASKS))).chain(given).collect())
+            }
+            ("orchestrator", _) if (1..=TASKS).all(|n| request.messages.iter().any(|m| m.content.contains(&format!("TASK-{n} is marked done")))) => says(&format!("Done.{MET}")),
+            ("orchestrator", _) => says("I wait."),
+            (who, _) if who.starts_with("review") => says(OK),
+            (_, Some(n)) => {
+                let shared = std::fs::read_to_string(Path::new(request.cwd.as_ref().unwrap()).join("a.txt")).unwrap();
+                if words.contains("have both versions in them") {
+                    let both: String = shared.lines().filter(|line| !["<<<<<<<", "=======", ">>>>>>>"].iter().any(|mark| line.starts_with(mark))).map(|line| format!("{line}\n")).collect();
+                    return asks(vec![write("a.txt", &both)]);
+                }
+                std::thread::sleep(Duration::from_millis(37 * n as u64 % 90));
+                asks(vec![write("a.txt", &format!("{shared}part {n}\n")), write(&format!("{n}.txt"), "x\n")])
+            }
+            _ => says("Made it."),
+        }
+    })
+    .repo()
+    .patch(StreamPatch { parallel: Some(4), check: Some(has("good")), ..Default::default() });
+    s.go("Go");
+    let tasks = s.stream().tasks;
+    assert!(tasks.iter().all(|t| t.status == TaskStatus::Done && t.refused.is_none()), "{tasks:#?}");
+    let text = s.read("a.txt");
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    let mut wanted: Vec<String> = (1..=TASKS).map(|n| format!("part {n}")).collect();
+    wanted.insert(0, "good".into());
+    assert_eq!(lines, wanted, "every part is in once");
+    assert!((1..=TASKS).all(|n| s.project(&format!("{n}.txt")).exists()));
+    let folder = s.project("");
+    assert_eq!((git(&folder, &["branch", "--list"]).trim(), git(&folder, &["status", "--porcelain"]).as_str(), git(&folder, &["worktree", "list"]).lines().count()), ("* main", "", 1));
+}
+
+/// Two tasks, given out together. Says where the agents worked, and how many of them were at work at the same moment.
+fn two_together(asks_for_it: impl Fn(usize) -> bool + Send + Sync + 'static) -> (Stage, Arc<Mutex<Vec<String>>>, Arc<AtomicUsize>) {
+    let places: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (working, most) = (AtomicUsize::new(0), Arc::new(AtomicUsize::new(0)));
+    let (seen, peak) = (places.clone(), most.clone());
+    let s = stage(move |request, part, round| match part {
+        "orchestrator" if asks_for_it(round) => {
+            let known = request.messages.iter().map(|m| m.content.matches("TASK-").count()).max().unwrap_or_default();
+            let next = if round == 1 { 1 } else { 3 };
+            assert!(round == 1 || known > 0);
+            asks(vec![add(&format!("Part {next}\nPart {}", next + 1)), run(next, json!({ "agent": "claude" })), run(next + 1, json!({ "agent": "gemini" }))])
+        }
+        "orchestrator" => says(&format!("Done.{MET}")),
+        who if who.starts_with("review") => says(OK),
+        who if request.messages.len() == 1 => {
+            seen.lock().unwrap().push(request.cwd.clone().unwrap());
+            peak.fetch_max(working.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(400));
+            working.fetch_sub(1, Ordering::SeqCst);
+            // Whatever the user or an agent left there has to be there.
+            assert!(!last(request).contains("Part 3") || Path::new(request.cwd.as_ref().unwrap()).join("mine.txt").exists());
+            asks(vec![write(&format!("{who}-{round}.txt"), "x\n")])
+        }
+        _ => says("Made it."),
+    });
+    (s, places, most)
+}
+
+#[test]
+fn the_orchestrator_decides_how_many_work_at_once() {
+    for with_rules in [true, false] {
+        let (s, places, most) = two_together(|round| round == 1);
+        std::fs::create_dir(s.project("build")).unwrap();
+        std::fs::write(s.project("build/out.bin"), "x").unwrap();
+        std::fs::write(s.project(".gitignore"), "build/\n").unwrap();
+        let s = s.repo();
+        if !with_rules {
+            s.engine.change_room(&s.id, |room| { room.workstream.as_mut().unwrap().rules = None; Ok(()) }).unwrap();
+        }
+        // Nothing was chosen: this is how a room begins.
+        s.go("Go");
+        assert_eq!((most.load(Ordering::SeqCst), s.stream().apart), (2, Some(true)), "rules: {with_rules}");
+        let project = s.project("").display().to_string();
+        assert!(places.lock().unwrap().iter().all(|place| !Path::new(place).starts_with(&project)), "each has its own copy");
+        assert!(s.told("orchestrator")[0].contains("is your decision: from one to 4"));
+        assert!(s.told("claude")[0].contains("It doesn’t have what Git ignores: build/."), "{}", s.told("claude")[0]);
+        let folder = s.project("");
+        assert!(s.stream().tasks.iter().all(|t| t.status == TaskStatus::Done) && git(&folder, &["status", "--porcelain"]).is_empty());
+        assert_eq!(git(&folder, &["ls-files"]).lines().filter(|name| name.starts_with("claude-") || name.starts_with("gemini-")).count(), 2);
+    }
+}
+
+#[test]
+fn work_that_is_not_committed_is_never_left_behind() {
+    let (s, places, most) = two_together(|round| round == 1 || round == 3);
+    let s = s.repo();
+    let folder = s.project("");
+    std::fs::write(s.project("mine.txt"), "x\n").unwrap();
+    s.go("Go");
+    // A copy would be without the user's file, so they work in the folder itself, one after the other.
+    let project = folder.display().to_string();
+    let same = |place: &str| std::fs::canonicalize(place).is_ok_and(|place| place == std::fs::canonicalize(&project).unwrap());
+    assert!(most.load(Ordering::SeqCst) == 1 && places.lock().unwrap().iter().all(|place| same(place)), "{places:?}");
+    assert!(s.told("orchestrator")[0].contains("Agents work one at a time, because the project has changes that aren’t committed"));
+    let said = |room: &Room| room.messages.iter().flat_map(|m| m.steps()).filter(|step| step.target == "Agents at once").count();
+    assert_eq!((said(&s.room()), s.stream().apart, s.stream().tasks.iter().filter(|t| t.status == TaskStatus::Done).count()), (1, Some(false), 2));
+    assert!(git(&folder, &["log", "--oneline"]).lines().count() == 1, "nothing was committed for the user");
+
+    // The button in the settings.
+    assert!(agent_room_engine::github::save_all(&s.engine, &project).unwrap().is_empty());
+    assert_eq!((git(&folder, &["status", "--porcelain"]).as_str(), git(&folder, &["log", "-1", "--format=%s"]).trim()), ("", "Work so far"));
+    places.lock().unwrap().clear();
+    s.go("Go on");
+    assert!(most.load(Ordering::SeqCst) == 2 && !places.lock().unwrap().iter().any(|place| same(place)), "{places:?}");
+    assert_eq!((said(&s.room()), s.stream().apart), (1, Some(true)));
+}
+
+#[test]
+fn a_folder_is_made_ready_for_copies() {
+    let s = stage(|_, _, _| says("Nothing."));
+    let (folder, path) = (s.project(""), s.project("").display().to_string());
+    let save = || agent_room_engine::github::save_all(&s.engine, &path);
+    let put = |name: &str, text: &str| { std::fs::create_dir_all(s.project(name).parent().unwrap()).unwrap(); std::fs::write(s.project(name), text).unwrap(); };
+    for name in [".env", "node_modules/x/index.js", "src/main.ts"] {
+        put(name, "x\n");
+    }
+    let names = |left: Vec<agent_room_engine::github::LeftOut>| left.into_iter().map(|one| one.name).collect::<Vec<_>>();
+    // It isn't in Git yet. What doesn't belong there stays out, and nothing is deleted.
+    assert_eq!(names(save().unwrap()), [".env", "node_modules"]);
+    assert_eq!(git(&folder, &["ls-files"]).lines().collect::<Vec<_>>(), [".gitignore", "a.txt", "src/main.ts"]);
+    assert_eq!((git(&folder, &["branch", "--show-current"]).trim(), git(&folder, &["log", "-1", "--format=%s"]).trim(), git(&folder, &["status", "--porcelain"]).as_str()), ("main", "First version", ""));
+    assert!(s.project(".env").exists() && s.project("node_modules/x/index.js").exists());
+    // Again with nothing new, which changes nothing.
+    assert!(save().unwrap().is_empty() && git(&folder, &["log", "--oneline"]).lines().count() == 1);
+    // What is in the commits already stays, also a file with such a name.
+    git(&folder, &["add", "--force", "node_modules/x/index.js"]);
+    git(&folder, &["-c", "user.name=T", "-c", "user.email=t@localhost", "commit", "-qm", "Mine"]);
+    put("a.txt", "changed\n");
+    put("sub/node_modules/y.js", "x\n");
+    put("keys/id_rsa", "x\n");
+    assert_eq!(names(save().unwrap()), ["keys/id_rsa"]);
+    let known = git(&folder, &["ls-files"]);
+    assert!(known.contains("node_modules/x/index.js") && !known.contains("id_rsa") && !known.contains("y.js"), "{known}");
+    assert_eq!((git(&folder, &["status", "--porcelain"]).as_str(), git(&folder, &["show", "HEAD:a.txt"]).as_str()), ("", "changed\n"));
+    // A merge of the user isn't finished for them.
+    for args in [&["config", "user.name", "T"][..], &["config", "user.email", "t@localhost"], &["switch", "-qc", "other"], &["commit", "-qm", "Theirs", "--allow-empty"], &["switch", "-q", "main"]] {
+        git(&folder, args);
+    }
+    git(&folder, &["merge", "--no-ff", "--no-commit", "other"]);
+    assert!(save().unwrap_err().to_string().contains("merge was begun"));
+}
+
+#[test]
+fn tasks_that_were_lined_up_start_by_themselves() {
+    let (begun, fourth) = mpsc::channel();
+    let (begun, fourth) = (Mutex::new(begun), Mutex::new(fourth));
+    let working = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let peak = most.clone();
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![
+            add("One\nTwo\nThree | x | after: 1\nFour"),
+            run(1, json!({ "agent": "claude", "files": "a.txt" })),
+            run(2, json!({ "agent": "gemini", "files": "src/*.ts" })),
+            run(3, json!({ "agent": "claude" })),
+            run(4, json!({ "agent": "chatgpt", "files": "src/four.ts, b.txt" })),
+        ]),
+        ("orchestrator", 2) => {
+            let words = request.messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+            assert!(words.contains("TASK-3 is lined up. It starts by itself once TASK-1 is done") && words.contains("TASK-4 is lined up. It starts by itself once TASK-2 is done, which changes the same files"), "{words}");
+            // It is still thinking when the others go on.
+            fourth.lock().unwrap().recv_timeout(Duration::from_secs(20)).expect("the fourth task has to start without the orchestrator");
+            says("I wait.")
+        }
+        ("orchestrator", _) if [3, 4].iter().all(|n| request.messages.iter().any(|m| m.content.contains(&format!("TASK-{n} is marked done")))) => says(&format!("Done.{MET}")),
+        ("orchestrator", _) => says("I wait."),
+        (who, _) => {
+            peak.fetch_max(working.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(60));
+            // The first two are at work together before either goes on.
+            let end = Instant::now() + Duration::from_secs(20);
+            while peak.load(Ordering::SeqCst) < 2 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            working.fetch_sub(1, Ordering::SeqCst);
+            let words = last(request);
+            let task = ["One", "Two", "Three", "Four"].into_iter().find(|title| words.contains(&format!("): {title}")));
+            match task {
+                Some("Four") => {
+                    assert!(Path::new(request.cwd.as_ref().unwrap()).join("src/two.ts").exists(), "the work it shares files with is in");
+                    begun.lock().unwrap().send(()).unwrap();
+                    asks(vec![write("src/four.ts", "4\n")])
+                }
+                Some("Two") => asks(vec![write("src/two.ts", "2\n")]),
+                Some(title) => asks(vec![write(&format!("{}.txt", title.to_lowercase()), "x\n")]),
+                None => says(&format!("{who} made it.")),
+            }
+        }
+    })
+    .repo()
+    .rules(|r| (r.review, r.evidence) = (false, false))
+    .patch(StreamPatch { parallel: Some(2), ..Default::default() });
+    s.go("Go");
+    let tasks = s.stream().tasks;
+    assert!(tasks.iter().all(|t| t.status == TaskStatus::Done && t.lined_up.is_none()), "{tasks:#?}");
+    assert_eq!((most.load(Ordering::SeqCst), s.read("one.txt").as_str(), s.read("three.txt").as_str(), s.read("src/four.ts").as_str()), (2, "x\n", "x\n", "4\n"));
+    // The board said what they wait for.
+    s.until("a task that is lined up", |e| matches!(e, Event::StreamUpdated(stream) if stream.tasks.iter().any(|t| t.lined_up.as_deref() == Some("once TASK-1 is done"))));
+}
+
+#[test]
+fn what_waits_for_a_task_that_failed_does_not_start() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo | x | after: 1"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
+        ("orchestrator", 2) => {
+            assert!(request.messages.iter().any(|m| m.content.contains("Lined up behind it: TASK-2.")), "{:?}", request.messages);
+            asks(vec![call("update_task", json!({ "task": 1, "status": "blocked", "note": "No" })), call("update_task", json!({ "task": 2, "status": "removed" }))])
+        }
+        ("orchestrator", _) => says("I need you.\n<<<RUN_ENDS: needs user>>>"),
+        ("claude", 1) => asks(vec![write("one.txt", "1\n")]),
+        ("claude", _) => says("Changed."),
+        (who, _) if who.starts_with("review") => says(NO),
+        other => panic!("{other:?}"),
+    })
+    .repo()
+    .rules(|r| r.retries = 0.0.into())
+    .patch(StreamPatch { parallel: Some(2), ..Default::default() });
+    s.go("Go");
+    assert_eq!((s.stream().tasks.len(), s.task(1).status, s.read("one.txt").as_str()), (1, TaskStatus::Blocked, ""));
+}
+
+#[test]
+fn nothing_starts_while_the_orchestrator_tests() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo\nThree | x | after: 2"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" })), run(3, json!({ "agent": "claude" }))]),
+        ("orchestrator", 2) => asks(vec![call("verify_task", json!({ "task": 1, "command": has("good") }))]),
+        ("orchestrator", _) if request.messages.iter().any(|m| m.content.contains("TASK-3 is marked done")) => says(&format!("Done.{MET}")),
+        ("orchestrator", _) => says("I wait."),
+        ("gemini", 1) => {
+            std::thread::sleep(Duration::from_millis(400));
+            says("Looked.")
+        }
+        _ => says("Looked."),
+    })
+    .repo()
+    .rules(|r| (r.review, r.evidence) = (false, false))
+    .patch(StreamPatch { parallel: Some(2), ..Default::default() });
+    s.go("Go");
+    let room = s.room();
+    let tested = room.messages.iter().flat_map(|m| m.steps()).find(|step| step.kind == WorkKind::Command && step.command.as_deref() == Some(has("good").as_str())).expect("a test").clone();
+    let (second, third) = (s.task(2), s.task(3));
+    assert_eq!(third.status, TaskStatus::Done);
+    assert!(*second.finished_at.unwrap() <= *tested.started_at && *tested.finished_at.unwrap() <= *third.started_at.unwrap(), "{tested:?} {:?} {:?}", second.finished_at, third.started_at);
 }
 
 #[test]
@@ -1318,4 +1729,197 @@ fn the_user_gives_a_running_task_to_another_agent() {
         assert!(s.stream().agents.unwrap().iter().any(|a| a.provider_id == CHATGPT));
         assert!(s.engine.give_task(&s.id, &id, &GEMINI).is_err(), "nobody works on it any more");
     }
+}
+
+/// A small program with a window. A square moves through it when the word is "moves".
+#[cfg(windows)]
+fn window_of(s: &Stage, how: &str) -> String {
+    let script = r#"Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$f = New-Object System.Windows.Forms.Form
+$f.Text = 'Made-up player'; $f.Size = '400,300'; $f.BackColor = 'White'
+if ($args[0] -ne 'empty') {
+  $p = New-Object System.Windows.Forms.Panel; $p.BackColor = 'SteelBlue'; $p.Size = '90,90'; $p.Location = '10,80'; $f.Controls.Add($p)
+}
+if ($args[0] -eq 'moves') { $t = New-Object System.Windows.Forms.Timer; $t.Interval = 50; $t.Add_Tick({ $p.Left = ($p.Left + 7) % 300 }); $t.Start() }
+Set-Content pid.txt $PID
+Write-Host 'made-up player started'
+[void]$f.ShowDialog()"#;
+    std::fs::write(s.project("player.ps1"), script).unwrap();
+    format!("powershell -NoProfile -ExecutionPolicy Bypass -File player.ps1 {how}")
+}
+
+fn picture(more: Value) -> ToolCall {
+    let mut args = json!({ "shows": "The square moves through the window", "seconds": 0.5 });
+    args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    call("take_picture", args)
+}
+
+/// Runs one task whose agent changes a file, asks for the pictures one after another, and reports.
+#[cfg(windows)]
+fn pictured(pictures: Vec<Value>, review: &'static str) -> Stage {
+    stage(move |_, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Make the player play")]),
+        ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude", "kind": "build" }))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        ("claude", 1) => asks(vec![write("b.txt", "one\n")]),
+        ("claude", n) => pictures.get(n - 2).map_or_else(|| says("It plays."), |one| asks(vec![picture(one.clone())])),
+        (part, _) if part.starts_with("review") => says(review),
+        other => panic!("{other:?}"),
+    })
+}
+
+#[cfg(windows)]
+#[test]
+fn a_picture_of_the_program_counts_and_the_reviewer_sees_it() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = seen.clone();
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Make the player play")]),
+        ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude", "kind": "build" }))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        ("claude", 1) => {
+            assert!(request.messages.iter().any(|m| m.content.contains("use take_picture after your last change")));
+            asks(vec![write("b.txt", "one\n"), picture(json!({ "command": "powershell -NoProfile -ExecutionPolicy Bypass -File player.ps1 moves", "pictures": 2 }))])
+        }
+        ("claude", _) => {
+            let told = request.messages.last().unwrap();
+            look.lock().unwrap().push((told.content.clone(), told.image.clone()));
+            says("The square moves.")
+        }
+        (part, _) if part.starts_with("review") => {
+            look.lock().unwrap().push((request.messages[0].content.clone(), request.images.first().cloned()));
+            says(OK)
+        }
+        other => panic!("{other:?}"),
+    });
+    window_of(&s, "moves");
+    s.go("The player should play");
+    let task = s.task(1);
+    assert_eq!((task.status.clone(), s.proof(1)), (TaskStatus::Done, vec!["review".to_owned(), "picture".into()]));
+    let seen = seen.lock().unwrap();
+    let (told, image) = &seen[0];
+    assert!(told.contains("of it changed") && told.contains("It should show: The square moves through the window.") && told.contains("made-up player started"), "{told}");
+    let picture = std::fs::read(&image.as_ref().unwrap().path).unwrap();
+    assert!(picture.starts_with(b"\x89PNG"));
+    let (asked, image) = &seen[1];
+    assert!(asked.contains("Image 1. Should show: The square moves through the window. Taken by the app: "), "{asked}");
+    assert_eq!(std::fs::read(&image.as_ref().unwrap().path).unwrap(), picture);
+    // The picture belongs to the room and goes with it.
+    let set = task.proof.unwrap().iter().find_map(|p| p.picture.clone()).unwrap();
+    let folder = s.dir.path().join("data").join("attachments").join(&set);
+    assert!(folder.join("image-1.png").is_file() && folder.join("small.png").is_file());
+    let room = s.room();
+    assert!(room.messages.iter().flat_map(|m| m.steps()).any(|step| step.picture.as_ref().is_some_and(|p| p.set == set) && step.kind == WorkKind::Command));
+    assert_eq!(agent_room_engine::attachments::image_sets(&room).into_iter().collect::<Vec<_>>(), [set]);
+}
+
+/// Nobody has to review here, but the app can't tell what a picture shows.
+#[cfg(windows)]
+#[test]
+fn a_picture_alone_needs_somebody_who_looks_at_it() {
+    let command = "powershell -NoProfile -ExecutionPolicy Bypass -File player.ps1";
+    let with = |how: &str, review| {
+        let s = pictured(vec![json!({ "command": format!("{command} {how}") })], review).rules(|r| { r.review = false; r.retries = 0.0.into(); });
+        window_of(&s, how);
+        s.go("The player should play");
+        (s.task(1), s.proof(1))
+    };
+    let (task, _) = with("stands", NO);
+    assert!(task.status != TaskStatus::Done && task.result.as_ref().unwrap().contains("Handle an empty cart"), "{task:#?}");
+    let (task, proof) = with("stands", OK);
+    assert_eq!((task.status, proof), (TaskStatus::Done, vec!["review".to_owned(), "picture".into()]));
+    // A window that draws nothing shows nothing.
+    let (_, proof) = with("empty", OK);
+    assert_eq!(proof, ["review"]);
+}
+
+#[test]
+fn a_picture_needs_the_same_permission_as_a_command() {
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let heard = answers.clone();
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Look at the shop")]),
+        ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude", "kind": "look" }))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        ("claude", 1) => asks(vec![
+            picture(json!({ "command": "node server.js", "page": "http://localhost:9/" })), picture(json!({ "command": "node server.js", "page": "http://localhost:9/" })),
+            picture(json!({ "page": "a page.html" })), picture(json!({ "page": "https://example.com/" })), picture(json!({ "page": "../secret.html" })), picture(json!({})),
+            picture(json!({ "file": "shot.png" })), picture(json!({ "file": "a.txt" })),
+        ]),
+        ("claude", _) => {
+            heard.lock().unwrap().extend(request.messages.iter().map(|m| m.content.clone()).filter(|text| text.starts_with("No picture") || text.starts_with("The reviewer")));
+            says("Looked.")
+        }
+        _ => says("Nothing."),
+    }).patch(StreamPatch { autonomy: Some(Autonomy::Low), ..Default::default() });
+    std::fs::write(s.project("a page.html"), "<h1>Shop</h1>").unwrap();
+    // The smallest PNG there is.
+    let png = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 250, 207, 0, 0, 2, 7, 1, 2, 154, 28, 49, 113, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+    std::fs::write(s.project("shot.png"), png).unwrap();
+    let engine = s.engine.clone();
+    let going = engine.send(&s.id, "Look", SendOptions::default()).unwrap();
+    let mut wanted = Vec::new();
+    for _ in 0..2 {
+        let events = s.events.lock().unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if let Event::CommandRequested(request) = event {
+                wanted.push(request.command.clone());
+                engine.answer_command(&request.id, false);
+                break;
+            }
+        }
+    }
+    going.join().unwrap();
+    // The same thing isn't asked twice, and what is not allowed at all isn't asked.
+    assert_eq!(wanted, ["node server.js", "Open a page.html in a browser and take a picture"]);
+    let answers = answers.lock().unwrap();
+    let told = ["user declined", "user declined", "user declined", "Only pages on this computer", "escapes workspace root", "Say what to show", "The reviewer and the user see shot.png. It is no evidence", "a.txt is not there, or it is no PNG"];
+    assert_eq!(answers.len(), told.len(), "{answers:#?}");
+    for (answer, part) in answers.iter().zip(told) {
+        assert!(answer.contains(part), "{part}: {answer}");
+    }
+    assert!(!s.proof(1).contains(&"picture".to_owned()));
+}
+
+#[cfg(windows)]
+#[test]
+fn the_orchestrator_can_look_for_itself() {
+    let command = "powershell -NoProfile -ExecutionPolicy Bypass -File player.ps1 stands";
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Make the player play")]),
+        ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude", "kind": "build" }))]),
+        ("orchestrator", 3) => asks(vec![picture(json!({ "command": command, "task": 1, "pictures": 2 }))]),
+        ("orchestrator", _) => {
+            let told = request.messages.last().unwrap();
+            assert!(told.image.is_some() && told.content.starts_with("Kept as evidence for TASK-1.") && told.content.contains("Nothing in the window changed"), "{}", told.content);
+            says(&format!("Done.{MET}"))
+        }
+        ("claude", 1) => asks(vec![write("b.txt", "one\n")]),
+        ("claude", _) => says("Changed."),
+        (part, _) if part.starts_with("review") => says(OK),
+        other => panic!("{other:?}"),
+    });
+    window_of(&s, "stands");
+    s.go("The player should play");
+    assert_eq!(s.proof(1), ["review", "picture"]);
+}
+
+/// The program and what it started are gone when the user stops.
+#[cfg(windows)]
+#[test]
+fn a_stop_ends_the_program_that_is_pictured() {
+    let s = pictured(vec![json!({ "command": "powershell -NoProfile -ExecutionPolicy Bypass -File player.ps1 moves", "seconds": 60 })], OK);
+    window_of(&s, "moves");
+    let going = s.engine.send(&s.id, "Play", SendOptions::default()).unwrap();
+    s.until("the picture", |event| matches!(event, Event::Step { step, .. } if step.detail.as_deref() == Some("Taking a picture")));
+    std::thread::sleep(Duration::from_millis(1500));
+    let at = Instant::now();
+    s.engine.stop(&s.id);
+    going.join().unwrap();
+    assert!(at.elapsed() < Duration::from_secs(8));
+    let id = s.read("pid.txt").trim().to_owned();
+    assert!(!id.is_empty());
+    let left = Command::new("tasklist").args(["/FI", &format!("PID eq {id}"), "/NH"]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&left.stdout).to_lowercase().contains("powershell"));
 }

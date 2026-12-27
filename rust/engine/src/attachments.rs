@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -157,9 +157,20 @@ pub fn save_images(store: &Store, files: &[Attachment]) -> Outcome<Option<String
     Ok(Some(id))
 }
 
-/// The sets of pictures in a room's messages.
+/// The small copy of a picture that shows finished work, for lists.
+pub const SMALL: &str = "small.png";
+
+/// Where a set of pictures is.
+pub fn set_folder(store: &Store, id: &str) -> Option<PathBuf> {
+    (id.len() == 36 && Uuid::parse_str(id).is_ok()).then(|| store.folder().join("attachments").join(id))
+}
+
+/// The sets of pictures in a room: those the user sent, and those that show finished work.
 pub fn image_sets(room: &Room) -> BTreeSet<String> {
-    room.messages.iter().filter_map(|m| m.image_set.clone()).collect()
+    let sent = room.messages.iter().filter_map(|m| m.image_set.clone());
+    let taken = room.messages.iter().flat_map(|m| m.steps()).filter_map(|s| Some(s.picture.as_ref()?.set.clone())).filter(|set| !set.is_empty());
+    let kept = room.tasks().iter().flat_map(|t| t.proof.iter().flatten()).filter_map(|p| p.picture.clone());
+    sent.chain(taken).chain(kept).collect()
 }
 
 /// Deletes pictures of a room that is gone for good. A copy of a room shares its pictures, so what another room still has
@@ -207,11 +218,13 @@ pub(crate) fn keep_opened(store: &Store, room_id: &str, bytes: &[u8], mime: &str
 /// The pictures of the latest message from the user.
 pub fn images_for<'a>(store: &Store, messages: impl Iterator<Item = &'a RoomMessage>) -> Outcome<Vec<Image>> {
     let latest = messages.filter(|m| m.role == MessageRole::User).last().and_then(|m| m.image_set.as_deref());
-    let Some(id) = latest else { return Ok(vec![]) };
-    if Uuid::parse_str(id).is_err() || id.len() != 36 {
-        return fail("Invalid image reference.");
-    }
-    let Ok(items) = fs::read_dir(store.folder().join("attachments").join(id)) else { return fail("Attached images are missing. Please attach them again.") };
+    latest.map_or_else(|| Ok(vec![]), |id| set_images(store, id))
+}
+
+/// The pictures of one set, in their order.
+pub fn set_images(store: &Store, id: &str) -> Outcome<Vec<Image>> {
+    let Some(folder) = set_folder(store, id) else { return fail("Invalid image reference.") };
+    let Ok(items) = fs::read_dir(folder) else { return fail("Attached images are missing. Please attach them again.") };
     let mut images: Vec<(u32, Image)> = items.flatten().filter_map(|item| {
         let name = item.file_name().to_string_lossy().into_owned();
         let (number, kind) = name.strip_prefix("image-")?.split_once('.')?;
@@ -265,6 +278,8 @@ pub struct StreamDraft {
     pub agent: AgentChoice,
     pub helpers: Vec<AgentChoice>,
     pub parallel: u32,
+    /// The user chose that number. Missing in a draft from before the orchestrator could decide.
+    pub fixed: bool,
     pub check: String,
     pub branch: BranchMode,
     pub branch_name: String,

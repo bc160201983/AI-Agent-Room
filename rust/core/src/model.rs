@@ -110,7 +110,7 @@ names!(
 );
 names!(
     /// What shows that a task is really done.
-    ProofKind { Check = "check", Command = "command", Review = "review", Benchmark = "benchmark", Answer = "answer", Read = "read" }
+    ProofKind { Check = "check", Command = "command", Review = "review", Benchmark = "benchmark", Answer = "answer", Read = "read", Picture = "picture" }
 );
 names!(
     /// What a task is for: it changes the project, or it only finds out, tests or measures.
@@ -159,6 +159,16 @@ record!(FileLine {
     pub line: Num,
 });
 
+record!(
+    /// A picture that shows finished work.
+    Picture {
+        /// The folder it is in, among the room's attachments. Empty until it is taken.
+        pub set: String,
+        /// What it should show, in the words of the agent that asked for it.
+        pub shows: String,
+    }
+);
+
 record!(WorkStep {
     pub id: String,
     pub provider_id: ProviderId,
@@ -179,6 +189,8 @@ record!(WorkStep {
     pub output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locations: Option<Vec<FileLine>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
 });
 
 record!(PlanStep {
@@ -426,6 +438,9 @@ record!(
         pub kind: ProofKind,
         pub text: String,
         pub at: Time,
+        /// The folder of the picture it is about.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub picture: Option<String>,
     }
 );
 
@@ -553,6 +568,9 @@ record!(WorkstreamTask {
     /// What it was for. Once it is done, whether it changed the project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<TaskKind>,
+    /// What it waits for before it starts by itself, in the run that is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lined_up: Option<String>,
     /// When a run was stopped while an agent worked on the task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<Time>,
@@ -598,6 +616,12 @@ record!(Workstream {
     /// How many agents may work at the same time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel: Option<Num>,
+    /// The user chose that number. Without this, a 1 is only what every workstream began with, and the orchestrator decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<bool>,
+    /// Tasks worked in copies of their own in the last run, so what agents made so far is in the project's commits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apart: Option<bool>,
     /// A command that must pass in a task's own copy before its work goes in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,

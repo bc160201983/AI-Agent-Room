@@ -14,6 +14,7 @@ pub mod find;
 pub mod gate;
 mod http;
 mod pictures;
+pub mod beside;
 pub mod process;
 mod registry;
 pub mod release;

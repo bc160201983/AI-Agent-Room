@@ -18,6 +18,10 @@ pub fn proof(kind: ProofKind, text: impl Into<String>) -> Proof {
     Proof { kind, text: js_start(&text.into(), 300).into(), at: now_ms().into(), ..Default::default() }
 }
 
+pub fn picture_proof(picture: &Picture) -> Proof {
+    Proof { picture: Some(picture.set.clone()), ..proof(ProofKind::Picture, picture.shows.clone()) }
+}
+
 /// Whether a command that worked says anything about the work. Printing a word doesn't.
 pub fn shows_something(command: &str) -> bool {
     pattern!(EMPTY, r#"(?ix)^\s*(powershell(\.exe)?\s+(-\w+\s+)*(-c(ommand)?\s+)?["']?)?(echo|cd|chdir|pwd|dir|ls|cls|clear|true|exit|rem|type|cat|get-content|get-childitem|get-location|write-output|write-host|sleep|start-sleep|whoami|hostname|date|git\s+(status|log|show|branch|add|commit|config|remote|rev-parse)|(node|npm|python3?|cargo|git|go|dotnet)\s+(--version|-v))\b"#);
@@ -36,7 +40,7 @@ pub fn missing_proof(rules: &StreamRules, check: &str, changed: bool, proof: &[P
     if !rules.evidence {
         return None;
     }
-    if changed && ![ProofKind::Check, ProofKind::Command, ProofKind::Review, ProofKind::Benchmark].into_iter().any(has) {
+    if changed && ![ProofKind::Check, ProofKind::Command, ProofKind::Review, ProofKind::Benchmark, ProofKind::Picture].into_iter().any(has) {
         return Some("nothing shows that its changes work: no check, test or review passed after them");
     }
     proof.is_empty().then_some("nothing shows what was done: no file was read, no command worked and no team answered")

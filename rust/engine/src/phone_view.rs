@@ -14,7 +14,7 @@ use agent_room_core::json::Num;
 use agent_room_core::ledger::{Entry, PlanWindow, Totals};
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
-use agent_room_core::workstream::{stream_agents, task_state};
+use agent_room_core::workstream::{DECIDES, stream_agents, stream_at_once, task_state};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -221,9 +221,10 @@ fn setup(room: &Room) -> Vec<Value> {
         if let Some(name) = stream.branch.as_ref().filter(|b| b.mode != BranchMode::Current).and_then(|b| b.name.clone()) {
             rows.push(("Branch", name));
         }
-        rows.push(("At the same time", match stream.parallel.map_or(1.0, |n| *n) {
-            n if n > 1.0 => format!("{n} agents"),
-            _ => "1 agent".into(),
+        rows.push(("At the same time", match stream_at_once(stream) {
+            DECIDES => "The orchestrator decides".into(),
+            1 => "1 agent".into(),
+            n => format!("{n} agents"),
         }));
         rows.push(("Check for each task", stream.check.clone().filter(|check| !check.trim().is_empty()).unwrap_or_else(|| "None".into())));
         rows.push(("Commands", AUTONOMY_LEVELS.iter().find(|level| level.id == stream.autonomy).unwrap_or(&AUTONOMY_LEVELS[0]).title.into()));

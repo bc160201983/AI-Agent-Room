@@ -8,7 +8,7 @@ use crate::glyphs as glyph;
 use crate::icons::{icon, mark, mark_tile, sign, spinner, state_icon};
 use crate::inspector::Panel;
 use crate::menu::{Item, Menu, sheet, small, title};
-use crate::tasks::{gate_text, proof_glyph, state_hue, state_title};
+use crate::tasks::{gate_text, proof_glyph, starts, state_hue, state_title};
 use crate::text::answer;
 use crate::theme::*;
 use crate::window::{Dialog, OVER, RoomWindow, heading, icon_button, mono, tip};
@@ -49,6 +49,23 @@ fn facts(room: &Room, task: &WorkstreamTask, running: bool) -> Vec<(&'static str
     add("Tried again", task.tries.map(|n| *n).filter(|n| *n > 0.0).map(|n| if n == 1.0 { "Once".into() } else { format!("{n} times") }));
     add("Cost", Some(*task.cost_usd).filter(|cost| *cost > 0.0).map(usd));
     facts
+}
+
+/// Pictures of a task, the newest first, each with its time: those its agents had taken, and those the orchestrator kept
+/// for it.
+fn pictures_of(task: &WorkstreamTask, work: &[&RoomMessage]) -> Vec<(f64, Picture)> {
+    const MOST: usize = 9;
+    let taken = work.iter().flat_map(|m| m.steps()).filter_map(|step| Some((step.finished_at.map_or(0.0, |at| *at), step.picture.clone()?)));
+    let kept = task.proof.iter().flatten().filter_map(|p| Some((*p.at, Picture { set: p.picture.clone()?, shows: p.text.clone(), ..Default::default() })));
+    let mut all: Vec<(f64, Picture)> = Vec::new();
+    for (at, picture) in taken.chain(kept).filter(|(_, p)| !p.set.is_empty()) {
+        if !all.iter().any(|(_, known)| known.set == picture.set) {
+            all.push((at, picture));
+        }
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.truncate(MOST);
+    all
 }
 
 /// How the app ends a reply when an agent could not go on.
@@ -206,6 +223,7 @@ impl RoomWindow {
             parts.push(part("What to do".into(), answer(SharedString::from(format!("details-{id}")), text, 14.0, cx).into_any_element()));
         }
         parts.extend(later);
+        parts.extend(self.task_pictures(task, &work, cx));
         if let Some(proof) = task.proof.as_ref().filter(|p| !p.is_empty()) {
             let rows = proof.iter().map(|p| div().flex().items_start().gap(px(8.)).line_height(px(20.)).child(icon(proof_glyph(&p.kind), 14.0, LIVE).mt(px(4.))).child(div().flex_1().min_w_0().child(p.text.clone())));
             parts.push(part("Evidence".into(), div().flex().flex_col().gap(px(4.)).children(rows).into_any_element()));
@@ -240,11 +258,13 @@ impl RoomWindow {
                 parts.push(part(title.into(), body.when(!cards.is_empty(), |this| this.child(div().flex().flex_col().gap(px(8.)).pt(px(4.)).children(cards))).into_any_element()));
             }
         }
-        if parts.is_empty() {
+        let begins = starts(task).map(|when| format!("{when}. Its agent begins by itself, and the others go on meanwhile."));
+        let words = begins.or_else(|| {
             let waits: Vec<_> = task.after.iter().flatten().filter_map(|n| tasks.iter().find(|t| *t.number == **n && t.status != TaskStatus::Done)).map(task_name).collect();
-            let words = if waits.is_empty() { "No agent has started this yet. The orchestrator gives it out when it is its turn.".to_owned() } else { format!("This starts when {} {} done.", waits.join(", "), if waits.len() == 1 { "is" } else { "are" }) };
-            parts.push(div().text_color(c(MUTED)).line_height(px(20.)).child(words));
-        }
+            let turn = || "No agent has started this yet. The orchestrator gives it out when it is its turn.".to_owned();
+            parts.is_empty().then(|| if waits.is_empty() { turn() } else { format!("This starts when {} {} done.", waits.join(", "), if waits.len() == 1 { "is" } else { "are" }) })
+        });
+        parts.extend(words.map(|words| div().text_color(c(MUTED)).line_height(px(20.)).child(words)));
 
         let used = self.usage.sums.tasks.get(id).map(|used| used.input.tokens + used.output.tokens).filter(|n| *n > 0);
         let mut figures = facts(&room, task, running);
@@ -307,6 +327,21 @@ impl RoomWindow {
                 .children(foot)
                 .into_any_element(),
         )
+    }
+
+    /// Pictures of what a task made, the newest first.
+    fn task_pictures(&self, task: &WorkstreamTask, work: &[&RoomMessage], cx: &Context<Self>) -> Option<Div> {
+        let cards: Vec<Div> = pictures_of(task, work).into_iter().filter_map(|(at, picture)| {
+            let shot = self.work_picture(&format!("task-{}", picture.set), &picture, cx)?;
+            Some(
+                div()
+                    .w(px(224.))
+                    .child(shot)
+                    .child(div().mt(px(4.)).text_size(SMALL).line_height(px(17.)).text_color(c(SOFT)).line_clamp(3).child(picture.shows))
+                    .child(div().text_size(SMALL).text_color(c(FAINT)).child(moment(at))),
+            )
+        }).collect();
+        (!cards.is_empty()).then(|| div().child(heading("Pictures")).child(div().flex().flex_wrap().gap(px(12.)).children(cards)))
     }
 
     /// What happens with a task this moment, for each agent that is on it.

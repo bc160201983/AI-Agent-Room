@@ -151,6 +151,7 @@ pub struct Evidence {
     pub locations: Option<Vec<FileLine>>,
     pub command: Option<String>,
     pub output: Option<String>,
+    pub picture: Option<Picture>,
 }
 
 /// Something an agent is doing. When the run is stopped, the engine marks it as stopped.
@@ -214,6 +215,12 @@ impl Step {
         self.log.publish(self.step.clone());
     }
 
+    /// It takes a picture, which will be there when it ends.
+    pub fn pictures(&mut self, shows: &str) {
+        self.step.picture = Some(Picture { shows: js_start(shows, 300).into(), ..Default::default() });
+        self.log.publish(self.step.clone());
+    }
+
     pub fn done(self, detail: &str) {
         self.end(detail, StepState::Done);
     }
@@ -227,8 +234,8 @@ impl Step {
     }
 
     pub fn end_with(self, detail: &str, state: StepState, evidence: Evidence) {
-        let Evidence { proposal_id, locations, command, output } = evidence;
-        self.log.publish(WorkStep { detail: Some(js_start(detail, 200).into()), state, finished_at: Some(now_ms().into()), proposal_id, locations, command, output, ..self.step });
+        let Evidence { proposal_id, locations, command, output, picture } = evidence;
+        self.log.publish(WorkStep { detail: Some(js_start(detail, 200).into()), state, finished_at: Some(now_ms().into()), proposal_id, locations, command, output, picture: picture.or(self.step.picture), ..self.step });
     }
 }
 

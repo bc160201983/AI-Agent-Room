@@ -86,6 +86,48 @@ fn plan(request: &Request, steps: &[(&str, PlanStatus)]) {
     request.watch.tell(Event::Plan(PlanUpdate { source: PlanSource::Claude, steps, done_only: false }));
 }
 
+const SIDE_BY_SIDE: [&str; 5] = ["Show the menu", "Count every item", "Round the total", "Test the empty cart", "Add prices to the menu"];
+
+/// Three agents at once. Two of them change the same lines, two tasks wait for others, and one is shown in a picture.
+fn side_by_side(request: &Request, part: &str, round: usize, asked: &str) -> Result<Reply, AgentError> {
+    let since = request.messages.iter().rev().take_while(|m| m.role != Role::User || m.content != asked).filter(|m| m.role == Role::Assistant).count();
+    let give = |n: u32, agent: &str, files: &str| call("run_task", json!({ "task": n, "agent": agent, "instructions": "Do it", "files": files }));
+    let save = |path: &str, text: String| call("propose_file_edit", json!({ "path": path, "new_content": text, "explanation": "What the task asks for" }));
+    if part == "orchestrator" {
+        return match round {
+            1 => write(request, "Three of these can be built at the same time. The other two start by themselves.", vec![
+                call("add_tasks", json!({ "tasks": "Show the menu\nCount every item\nRound the total\nTest the empty cart | It costs nothing | after: 2\nAdd prices to the menu" })),
+                give(1, "claude", "menu.html"), give(2, "chatgpt", "cart.js"), give(3, "gemini", ""), give(4, "chatgpt", "cart.test.js"), give(5, "claude", "menu.html"),
+            ]),
+            _ if (1..=5).all(|n| request.messages.iter().any(|m| m.content.contains(&format!("TASK-{n} is marked done")))) => write(request, "The menu shows its prices, and the cart adds up.\n<<<RUN_ENDS: goal met>>>\nGOAL MET\nAll tasks were checked.", vec![]),
+            _ => write(request, "I’ll wait for the agents.", vec![]),
+        };
+    }
+    if part == "reviewer" {
+        think(request, 2)?;
+        return write(request, "VERDICT: APPROVED\nThe change is small, complete and covered.", vec![]);
+    }
+    let now = |path: &str| request.cwd.as_ref().and_then(|cwd| std::fs::read_to_string(std::path::Path::new(cwd).join(path)).ok()).unwrap_or_default();
+    let page = |more: &str| format!("<!doctype html><meta charset=utf-8><body style=\"margin:0;font:28px Segoe UI;background:#fdf6ec;color:#3b2a1a\"><h1 style=\"background:#b4532a;color:#fff;margin:0;padding:32px 48px\">Corner Café</h1><ul style=\"padding:24px 80px;line-height:2.2\"><li>Espresso{more}<li>Flat white{more}<li>Cinnamon roll{more}</ul>\n");
+    let title = asked.split_once("): ").map_or("", |(_, rest)| rest.lines().next().unwrap_or_default());
+    think(request, if since == 0 { 3 } else { 2 })?;
+    if asked.contains("have both versions in them") {
+        return match since {
+            0 => write(request, "Another task changed the same lines, so I’ll put both together.", vec![save("cart.js", "export function total(items) {\n  const sum = items.reduce((sum, item) => sum + item.price * item.count, 0);\n  return Math.round(sum * 100) / 100;\n}\n".into())]),
+            _ => write(request, "The total counts every item and is rounded once.", vec![]),
+        };
+    }
+    match (title, since) {
+        ("Show the menu", 0) => write(request, "I’ll build the page.", vec![save("menu.html", page(""))]),
+        ("Add prices to the menu", 0) => write(request, "The page is there. Now the prices.", vec![save("menu.html", page(" · 3.20"))]),
+        ("Show the menu" | "Add prices to the menu", 1) => write(request, "Let me look at it.", vec![call("take_picture", json!({ "page": "menu.html", "shows": "The menu of the café, easy to read", "width": 900, "height": 560 }))]),
+        ("Count every item", 0) => write(request, "The count is missing.", vec![save("cart.js", now("cart.js").replace("item.price", "item.price * item.count") + "// Counts every item\n")]),
+        ("Round the total", 0) => write(request, "I’ll round the sum.", vec![save("cart.js", now("cart.js") + "export const round = (sum) => Math.round(sum * 100) / 100;\n")]),
+        ("Test the empty cart", 0) => write(request, "A short test.", vec![save("cart.test.js", "import { total } from './cart.js';\nif (total([]) !== 0) throw new Error('not empty');\n".into())]),
+        _ => write(request, "That works now.", vec![]),
+    }
+}
+
 /// The folder with the made-up programs and past conversations of the test, never the user's own.
 fn made_up() -> PathBuf {
     std::env::var_os("ROOM_MADE_UP").map_or_else(|| r"C:\Made up".into(), PathBuf::from)
@@ -218,6 +260,11 @@ impl Brain for Played {
         think(request, 1)?;
         let shop = |name: &str| format!("export function {name}(items) {{\n  return items.reduce((sum, item) => sum + item.price * item.count, 0);\n}}\n");
         let ruled = system.contains("RULES THE APP KEEPS");
+        let of_them = |text: &str| SIDE_BY_SIDE.iter().any(|title| text.contains(&format!("): {title}")));
+        let task = request.messages.iter().rfind(|m| m.role == Role::User && of_them(&m.content)).map(|m| m.content.clone());
+        if part != "side" && if part == "orchestrator" { ruled && system.contains("built side by side") } else { task.is_some() } {
+            return side_by_side(request, &part, round, &task.unwrap_or_default());
+        }
         match (part.as_str(), round) {
             ("reviewer", _) if asked.contains("function sum(") && !asked.contains("function total(") => {
                 think(request, 2)?;

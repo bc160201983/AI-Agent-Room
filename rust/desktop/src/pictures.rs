@@ -5,6 +5,8 @@ use crate::icons::icon;
 use crate::format::file_size;
 use crate::theme::*;
 use crate::window::{RoomWindow, icon_button, pressable, tip};
+use agent_room_core::model::Picture;
+use agent_room_engine::attachments::{SMALL as SMALL_COPY, set_folder, set_images};
 use gpui_kit::*;
 use std::fs::File;
 use std::io::Read;
@@ -132,6 +134,37 @@ impl RoomWindow {
             }
             Err(problem) => self.say(problem, cx),
         }
+    }
+
+    /// Opens a picture that shows finished work.
+    fn show_work(&mut self, set: &str, cx: &mut Context<Self>) {
+        let found = self.engine.as_ref().and_then(|engine| set_images(&engine.store, set).ok()).and_then(|images| images.into_iter().next());
+        match found {
+            Some(image) => self.show_picture(image.path, cx),
+            None => self.say("This picture is no longer on this PC.".into(), cx),
+        }
+    }
+
+    /// A small view of a picture that shows finished work. It opens large. Pictures of another PC stay there.
+    pub fn work_picture(&self, key: &str, picture: &Picture, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let folder = set_folder(&self.engine.as_ref()?.store, &picture.set).filter(|_| self.remote.is_none())?;
+        let set = picture.set.clone();
+        let gone = || div().size_full().flex().items_center().justify_center().text_size(SMALL).text_color(c(FAINT)).child("Picture not found").into_any_element();
+        Some(
+            pressable(SharedString::from(format!("shot-{key}")), format!("Open picture: {}", picture.shows))
+                .w(px(224.))
+                .h(px(140.))
+                .flex_none()
+                .overflow_hidden()
+                .border_1()
+                .border_color(c(LINE))
+                .rounded(R_PART)
+                .bg(c(WELL))
+                .hover(|s| s.border_color(c(EDGE_STRONG)))
+                .tooltip(tip(picture.shows.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_work(&set, cx)))
+                .child(img(folder.join(SMALL_COPY)).size_full().rounded(R_PART).object_fit(ObjectFit::Contain).with_fallback(gone)),
+        )
     }
 
     pub fn close_picture(&mut self, cx: &mut Context<Self>) {

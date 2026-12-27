@@ -15,7 +15,7 @@ mod tests;
 
 pub use act::{NewPull, NewRelease, Reason, checked, good_tag, next_tag};
 pub use ask::{Guess, PLACE, Sorting, writers};
-pub use create::{Created, First, LeftOut, NewRepo, Why, repo_name};
+pub use create::{Created, First, LeftOut, NewRepo, Why, repo_name, save_all};
 pub use gh::{Call, Gh, Program};
 pub use read::{Asset, Changed, Check, Choice, Comment, Fit, Issue, IssueLine, Label, Named, Overview, Patch, Pull, PullLine, Release, Review, Standing, Which};
 

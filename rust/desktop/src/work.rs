@@ -48,12 +48,13 @@ pub fn proposal_state(status: &ProposalStatus) -> &str {
 fn summary(steps: &[WorkStep]) -> String {
     let count = |kind: WorkKind, wanted: fn(&&WorkStep) -> bool| steps.iter().filter(|s| s.kind == kind).filter(wanted).count();
     let done: fn(&&WorkStep) -> bool = |s| s.state == StepState::Done;
-    let reads = steps.iter().filter(|s| s.kind == WorkKind::Read && s.state == StepState::Done).map(|s| &s.target).collect::<BTreeSet<_>>().len();
+    let reads = steps.iter().filter(|s| s.kind == WorkKind::Read && s.state == StepState::Done && s.picture.is_none()).map(|s| &s.target).collect::<BTreeSet<_>>().len();
     let parts = [
         (count(WorkKind::Search, done), "search", "searches"),
         (reads, "file read", "files read"),
         (count(WorkKind::Edit, |s| s.proposal_id.is_some()), "edit", "edits"),
-        (count(WorkKind::Command, |s| s.state != StepState::Skipped), "command", "commands"),
+        (count(WorkKind::Command, |s| s.state != StepState::Skipped && s.picture.is_none()), "command", "commands"),
+        (steps.iter().filter(|s| s.picture.as_ref().is_some_and(|p| !p.set.is_empty())).count(), "picture", "pictures"),
     ];
     parts.iter().filter(|(n, ..)| *n > 0).map(|(n, one, more)| format!("{n} {}", if *n == 1 { one } else { more })).collect::<Vec<_>>().join(", ")
 }
@@ -112,6 +113,7 @@ impl RoomWindow {
     }
 
     fn work_row(&self, message: &str, step: &WorkStep, change: Option<&DiffProposal>, named: bool, live: bool, cx: &Context<Self>) -> Div {
+        let key = format!("step:{message}:{}", step.id);
         // A step that was saved while running and has no run any more was cut off.
         let state = if step.state == StepState::Running && !live { StepState::Stopped } else { step.state.clone() };
         let done = state == StepState::Done;
@@ -126,7 +128,11 @@ impl RoomWindow {
         let until = if running { Some(now_ms()) } else { step.finished_at.map(|end| *end) };
         let took = until.map(|end| end - *step.started_at).filter(|ms| *ms >= 1000.0).map(duration).unwrap_or_default();
         let result = [detail, &took].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
-        let title = step.command.as_deref().map_or_else(|| step.target.clone(), visible_command);
+        let title = match &step.picture {
+            // The user decides about the command itself.
+            Some(picture) if !asks => picture.shows.clone(),
+            _ => step.command.as_deref().map_or_else(|| step.target.clone(), visible_command),
+        };
         let verb = match change {
             Some(change) if done => match change_kind(change) {
                 ChangeKind::Create => "Proposed new file".into(),
@@ -139,9 +145,9 @@ impl RoomWindow {
         let locations = step.locations.as_deref().unwrap_or_default();
         let output = step.output.as_deref().filter(|text| !text.is_empty());
         // A picture the agent looked at opens when its row is clicked.
-        let picture = (step.kind == WorkKind::Read && is_picture(&step.target)).then(|| link_address(&step.target));
+        let picture = (step.kind == WorkKind::Read && step.picture.is_none() && is_picture(&step.target)).then(|| link_address(&step.target));
+        let shot = step.picture.as_ref().filter(|p| !p.set.is_empty()).and_then(|p| self.work_picture(&key, p, cx));
         let more = !locations.is_empty() || output.is_some();
-        let key = format!("step:{message}:{}", step.id);
         let open = more && self.flipped(&key);
         let waiting = change.is_some_and(|change| change.status == ProposalStatus::Pending);
         let sign = match state {
@@ -174,9 +180,9 @@ impl RoomWindow {
                             .tooltip(tip(short(&title)))
                             .when(more, |this| this.role(Role::Button).aria_label(format!("{verb} {}", one_line(&title))).aria_expanded(open).tab_index(0).focus_visible(ring).cursor_pointer().on_click(self.flip(key.clone(), cx)))
                             .when_some(picture.filter(|_| !more), |this, address| this.role(Role::Button).aria_label(format!("Open {}", one_line(&title))).tab_index(0).focus_visible(ring).cursor_pointer().hover(|s| s.text_color(c(TEXT))).on_click(cx.listener(move |this, _, window, cx| this.follow(&address, window, cx))))
-                            .child(icon(work_icon(&step.kind), 14.0, FAINT))
+                            .child(icon(if step.picture.is_some() { glyph::IMAGE } else { work_icon(&step.kind) }, 14.0, FAINT))
                             .child(div().flex_none().child(verb))
-                            .child(div().min_w_0().truncate().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(TEXT)).child(short(&one_line(&title))))
+                            .child(div().min_w_0().truncate().text_color(c(TEXT)).when(step.picture.is_none() || asks, |this| this.font_family(mono(cx)).font_weight(CODE).text_size(SMALL)).child(short(&one_line(&title))))
                             .when(more, |this| this.child(icon(if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON_RIGHT }, 12.0, FAINT))),
                     )
                     .child(
@@ -192,6 +198,7 @@ impl RoomWindow {
                             .child(if running && !asks { spinner(12.0, self.beat).into_any_element() } else { icon(if done && !waiting { glyph::CHECK } else { glyph::CIRCLE_ALERT }, 14.0, sign).into_any_element() }),
                     ),
             )
+            .when_some(shot, |this, shot| this.child(shot.ml(px(indent)).mt(px(4.)).mb(px(8.))))
             .when_some(output.filter(|_| open), |this, output| {
                 let id = format!("output-{key}");
                 this.child(
@@ -211,7 +218,7 @@ impl RoomWindow {
                         .text_size(SMALL)
                         .line_height(px(19.))
                         .text_color(c(SOFT))
-                        .child(SelectableText::new(SharedString::from(id), if step.kind == WorkKind::Command { format!("$ {title}\n{output}") } else { output.to_owned() })),
+                        .child(SelectableText::new(SharedString::from(id), if step.kind == WorkKind::Command { format!("$ {}\n{output}", step.command.as_deref().map_or_else(|| title.clone(), visible_command)) } else { output.to_owned() })),
                 )
             })
             .when(open && !locations.is_empty(), |this| {

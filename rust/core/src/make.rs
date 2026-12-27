@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::rules::usual_rules;
 use crate::rooms::{Result, message, now_ms};
 use crate::store::Store;
-use crate::workstream::setup_problem;
+use crate::workstream::{DECIDES, setup_problem};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -23,6 +23,7 @@ pub struct WorkstreamSetup {
     pub orchestrator: AgentChoice,
     /// The first is the main agent.
     pub agents: Vec<AgentChoice>,
+    /// How many work at once. With 0, which is the default, the orchestrator decides.
     pub parallel: u32,
     pub check: String,
     pub branch: Option<WorkstreamBranch>,
@@ -51,12 +52,14 @@ fn set_team(stream: &mut Workstream, agents: &[AgentChoice], parallel: u32, chec
     let mut seen = BTreeSet::new();
     let agents: Vec<AgentChoice> = agents.iter().filter(|a| seen.insert(a.provider_id.clone())).cloned().collect();
     let check = check.trim();
-    if let Some(problem) = setup_problem(Some(&agents), Some(parallel.into()), None, Some(check)) {
+    if let Some(problem) = setup_problem(Some(&agents), (parallel != DECIDES).then(|| parallel.into()), None, Some(check)) {
         return message(problem);
     }
     stream.agent = agents[0].clone();
     stream.agents = Some(agents);
-    stream.parallel = Some(f64::from(parallel).into());
+    // Versions before the orchestrator could decide read this as one at a time.
+    stream.parallel = Some(f64::from(parallel.max(1)).into());
+    stream.fixed = (parallel != DECIDES).then_some(true);
     stream.check = (!check.is_empty()).then(|| check.to_owned());
     Ok(())
 }
@@ -201,7 +204,7 @@ impl Store {
             }
             if patch.agents.is_some() || patch.parallel.is_some() || patch.check.is_some() {
                 let agents = patch.agents.unwrap_or_else(|| crate::workstream::stream_agents(stream).into_iter().cloned().collect());
-                let parallel = patch.parallel.unwrap_or_else(|| crate::workstream::stream_parallel(stream, true));
+                let parallel = patch.parallel.unwrap_or_else(|| crate::workstream::stream_at_once(stream));
                 let check = patch.check.unwrap_or_else(|| stream.check.clone().unwrap_or_default());
                 set_team(stream, &agents, parallel, &check)?;
             }
@@ -334,6 +337,29 @@ mod tests {
         assert_eq!((room.memory.goal.as_str(), &stream.agent.provider_id, stream.check.as_deref(), &stream.autonomy, stream.parallel), ("New goal", &ProviderId::ChatGpt, None, &Autonomy::Low, Some(2.0.into())));
         assert!(store.patch_stream(&room.id, StreamPatch { agents: Some(vec![]), ..Default::default() }).is_err());
         assert!(store.fork(&room.id, "x").is_err());
+    }
+
+    #[test]
+    fn the_orchestrator_decides_unless_a_number_was_chosen() {
+        use crate::workstream::{MAX_PARALLEL, stream_at_once, stream_parallel};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Access::ReadWrite);
+        let room = store.create_workstream(&WorkstreamSetup { parallel: DECIDES, ..setup() }).unwrap();
+        let stream = room.workstream.as_ref().unwrap();
+        // An older version of the app reads one at a time.
+        assert_eq!((stream.parallel, stream.fixed, stream_at_once(stream)), (Some(1.0.into()), None, DECIDES));
+        assert_eq!((stream_parallel(stream, true), stream_parallel(stream, false)), (MAX_PARALLEL, 1));
+        for (chosen, at_most) in [(1, 1), (3, 3), (DECIDES, MAX_PARALLEL)] {
+            store.patch_stream(&room.id, StreamPatch { parallel: Some(chosen), ..Default::default() }).unwrap();
+            // Another change leaves the choice alone.
+            let room = store.patch_stream(&room.id, StreamPatch { check: Some("x".into()), ..Default::default() }).unwrap();
+            let stream = room.workstream.as_ref().unwrap();
+            assert_eq!((stream_at_once(stream), stream_parallel(stream, true)), (chosen, at_most));
+        }
+        // Workstreams from before: nobody chose the 1, and a higher number was chosen.
+        for (saved, choice) in [(None, DECIDES), (Some(1.0), DECIDES), (Some(2.0), 2), (Some(9.0), MAX_PARALLEL)] {
+            assert_eq!(stream_at_once(&Workstream { parallel: saved.map(Into::into), ..Default::default() }), choice);
+        }
     }
 
     #[test]
