@@ -2,6 +2,34 @@
 
 Each section below is also the notes for that version's GitHub release.
 
+## 2.3.1 — 2026-12-28
+
+The app finds GitHub's program `gh` and Git also when you installed them while it was open. With Git found, agents work side by side again.
+
+**Updating:** on Windows, the native app offers this version by itself. Choose **Update** and then **Restart to update**. If agents are working, the app asks first. Coming from 2.1.0, stop your agents before you update, because that version closes without installing while they work. Your rooms, tasks and settings stay.
+
+**This version is for Windows.** The apps for macOS, Linux and Android are still in [2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0). The phone app from there works with this version.
+
+### Fixed
+
+- **The app finds GitHub's program and Git also when they were installed while it was open.** It looked for them only in the folders it knew from its own start, and kept those over updates and while it ran in the background. So GitHub seemed to be missing, and agents worked one at a time because the project "isn't a Git repository". Now it looks again each time, and the agents and their commands find newly installed programs too.
+- The GitHub window has a **Look again** button for right after you installed `gh` or signed in.
+- **Agents no longer say that `gh` is missing or signed out when it isn't.** Some looked in a closed-off shell of their own that has no sign-in. They are now told to use the room's commands, which have yours. A command that failed because a program wasn't there or wasn't signed in is also no longer kept as something never to try again.
+- Pull requests and branches on GitHub also work when only `gh` is signed in and Git has no sign-in of its own.
+- Projects are recognized by more kinds of SSH addresses, and a folder that you connect to GitHub outside the app is noticed within half a minute.
+- If Git isn't installed, or can't read a folder that has a Git history, **Workstream settings → Team** says that instead of offering to set up Git.
+
+### Downloads
+
+| System | File |
+| --- | --- |
+| Windows 10 or 11, 64-bit | `AI-Agent-Room-Rust-2.3.1-windows-x64-setup.exe` |
+| macOS, Linux and Android | [version 2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0) |
+
+The files without **Rust** in their names are the older app built with Electron. It has none of what is new here.
+
+The files aren't signed with a Microsoft developer certificate, so Windows warns you the first time. See [Opening it the first time](https://github.com/bc160201983/AI-Agent-Room#download) for what to do. Checksums are in `SHA256SUMS-rust.txt` and `SHA256SUMS.txt`.
+
 ## 2.3.0 — 2026-12-27
 
 Agents spend their time on building: they think and test less, work side by side by themselves, and show what they built.
