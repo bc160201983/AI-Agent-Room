@@ -1157,6 +1157,63 @@ fn something_is_built_after_two_tasks_that_only_look() {
     }
 }
 
+/// Each task is called a build and each has a name of its own, but all of them only improve the same test. What was on
+/// the list before comes first then, and without that the app asks once what the goal still needs.
+#[test]
+fn work_on_the_same_tests_does_not_go_on_for_ever() {
+    for planned in [true, false] {
+        let build = json!({ "kind": "build", "instructions": "Change tests/sum.js" });
+        let s = stage(move |request, part, round| match (part, round) {
+            ("orchestrator", 1) => asks(vec![add(if planned { "Reject bad rows\nSpeed up the menu" } else { "Reject bad rows" }), run(1, build.clone())]),
+            ("orchestrator", n @ 2..=4) => {
+                let number = if planned { n + 1 } else { n };
+                asks(vec![add(&format!("Reject rows of kind {n}")), run(number, build.clone())])
+            }
+            ("orchestrator", 5) => {
+                let words = last(request);
+                assert!(words.contains("was not started. The last 3 tasks that changed something only worked on tests/sum.js"), "{words}");
+                assert_eq!(words.contains("which were on the list before: TASK-2 (Speed up the menu)"), planned, "{words}");
+                asks(vec![if planned { run(2, json!({ "kind": "build", "instructions": "Change menu.js" })) } else { run(4, build.clone()) }])
+            }
+            // Something of the project changed, so the test may be worked on again.
+            ("orchestrator", 6) if planned => asks(vec![run(5, build.clone())]),
+            ("orchestrator", _) => says(&format!("Done.{MET}")),
+            _ if last(request).contains("Speed up the menu") => asks(vec![write("menu.js", "fast\n")]),
+            (_, n) if n % 2 == 1 => asks(vec![write("tests/sum.js", &format!("check {n}\n"))]),
+            _ => says("Made it."),
+        })
+        .rules(|r| (r.review, r.evidence) = (false, false));
+        s.go("Go");
+        let tasks = s.stream().tasks;
+        assert!(tasks.iter().all(|t| t.status == TaskStatus::Done), "{:?}", tasks.iter().map(|t| (&t.title, &t.status)).collect::<Vec<_>>());
+        assert_eq!(tasks.iter().filter(|t| t.kind == Some(TaskKind::Look)).count(), 4);
+        assert_eq!(tasks.iter().any(|t| t.kind == Some(TaskKind::Build)), planned);
+    }
+}
+
+/// A fix of the project itself never waits, and the reviewer hears when files only test.
+#[test]
+fn a_fix_of_the_project_comes_between_work_on_its_tests() {
+    let on = |file: &str| json!({ "kind": "build", "instructions": format!("Change {file}") });
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Reject bad rows\nSpeed up the menu"), run(1, on("tests/sum.js"))]),
+        ("orchestrator", n @ 2..=3) => asks(vec![add(&format!("Reject rows of kind {n}")), run(n + 1, on("tests/sum.js"))]),
+        ("orchestrator", 4) => asks(vec![add("Fix the total"), run(5, on("src/cart.js"))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        (who, _) if who.starts_with("review") => {
+            let words = last(request);
+            assert_eq!(words.contains("These files only test or measure"), words.contains("tests/sum.js"), "{words}");
+            says(OK)
+        }
+        (_, n) if n % 2 == 1 => asks(vec![write(if last(request).contains("Fix the total") { "src/cart.js" } else { "tests/sum.js" }, &format!("{n}\n"))]),
+        _ => says("Made it."),
+    })
+    .rules(|r| r.evidence = false);
+    s.go("Go");
+    assert_eq!((s.task(5).status, s.task(5).kind), (TaskStatus::Done, Some(TaskKind::Build)));
+    assert_eq!((s.task(4).kind, s.task(2).status), (Some(TaskKind::Look), TaskStatus::Todo));
+}
+
 /// The second task goes on until the third one has begun, which is only given out after the first report.
 #[test]
 fn agents_go_on_while_the_orchestrator_gives_out_more() {

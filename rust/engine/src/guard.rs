@@ -131,7 +131,7 @@ pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
         parts.push("- A task is done only with evidence the app collected itself: a check or test that passed after the changes, an approved review, or for research what was read or answered. Saying so is not evidence. When run_task or update_task says evidence is missing, get it: use verify_task with a command that shows it works, or run the task again.".into());
     }
     if rules.review {
-        parts.push("- Another agent than the one that did the work reviews every task with changes. Its objections go back to the agent by themselves.".into());
+        parts.push("- Another agent than the one that did the work reviews every task with changes. Its objections go back to the agent by themselves. So don’t make tasks that only review or accept work, and don’t make tasks out of a review’s remarks.".into());
     }
     if *rules.retries > 0.0 {
         parts.push(format!("- A task that isn’t accepted is tried again by itself up to {} times. When you get it back after that, change the approach instead of repeating it.", *rules.retries));
@@ -140,7 +140,7 @@ pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
         parts.push("- An agent whose work on a task was refused twice doesn’t get that task again. The app gives it to another agent, also when you name the first one, and somebody else than the one that did the work reviews it. When everybody was refused twice, the app stops trying and you ask the user.".into());
     }
     if builds_come_first(plan) {
-        parts.push(format!("- Building comes before testing. Say with run_task’s kind what a task is for. After {MOST_LOOKS} finished tasks in a row that only looked, tested or measured, run_task refuses another one while something that builds could start. Don’t make a task of its own for checking a change: the agent that makes it measures it too."));
+        parts.push(format!("- Building comes before testing. Say with run_task’s kind what a task is for. After {MOST_LOOKS} finished tasks in a row that only looked, tested or measured, run_task refuses another one while something that builds could start. Don’t make a task of its own for checking a change: the agent that makes it measures it too. Tests, benchmarks and tools only have to give a right answer, not to be perfect. After {MOST_TOOLING} tasks in a row on the same ones, run_task goes on with what was on the list before."));
     }
     if let Some(benchmark) = &rules.benchmark {
         parts.push(format!("- The benchmark `{}` measures the project{}. Results more than {}% worse than before are not accepted. Use run_benchmark to measure at other times.", benchmark.command, if benchmark.every_task { " after each task that changes files" } else { "" }, *benchmark.tolerance));
@@ -243,6 +243,8 @@ impl Run {
             format!("The changes, oldest first:\n{}", diffs.join("\n\n")),
             // Otherwise every new review finds something else, and the work never ends.
             task.refused.as_ref().and_then(|list| list.last()).map(|r| format!("Earlier work on this task was refused:\n{}\n\nCheck whether that was put right. Something new is only a reason to refuse when it makes the work wrong.", r.why)).unwrap_or_default(),
+            // Otherwise a script that only measures is made perfect all night, and the goal waits.
+            if changes.iter().all(|p| helps_only(&p.file_path)) { "These files only test or measure. Unless the goal asks for them, they are no part of what the user gets. Approve them when what they show is right. That they could be stricter or more complete, or would take made-up or damaged input, is a remark.".into() } else { String::new() },
         ].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         for reviewer in self.reviewers(by, plan, settings)? {
             let settings = agent_room_core::workstream::with_choice(settings, &reviewer);

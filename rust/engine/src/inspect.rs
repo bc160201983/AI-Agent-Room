@@ -214,7 +214,12 @@ pub fn inspect(run: &Run, folder: Option<&str>, agent: &ProviderId, call: &ToolC
         if read.content.ends_with("...[truncated]") {
             detail += " · partial";
         }
-        let note = if draft.is_some() { "[Your changed version. It is waiting for the user, so the file on disk is still the old one.]\n" } else { "" };
+        let note = if draft.is_none() { "" } else if run.room()?.workstream.as_ref().is_some_and(|s| s.rules.is_some()) {
+            // Such a workstream often writes changes without asking, and an agent must not wait for an answer then.
+            "[Your changed version. It is not on the disk yet, so the file there is still the old one.]\n"
+        } else {
+            "[Your changed version. It is waiting for the user, so the file on disk is still the old one.]\n"
+        };
         done(detail, format!("{note}{}", read.content))
     };
     let result = work();

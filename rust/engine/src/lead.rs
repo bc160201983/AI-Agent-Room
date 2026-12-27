@@ -104,6 +104,8 @@ pub struct Effort {
     warned_at: Option<usize>,
     rereading: bool,
     changes: HashSet<String>,
+    /// How often it was told that it has worked on its task for long.
+    told_long: usize,
     /// Set when a workstream gave this agent one task.
     pub task: Option<AgentTask>,
     /// What the agent says is left of its task, when it is not finished.
@@ -135,6 +137,15 @@ impl Effort {
             None => Place::of(room),
         }
     }
+}
+
+/// What an agent hears after every half hour on one task. Someone who tests everything there is doesn't notice the time.
+fn long_words(minutes: f64, told: &mut usize) -> Option<String> {
+    let due = (minutes / 30.0) as usize;
+    (due > *told).then(|| {
+        *told = due;
+        format!("\n\n[You have worked on this task for {} minutes. If the change is made or the question is answered, stop testing and write your report now. If not, say in it what is left. Start no more long runs the task can do without.]", minutes as usize)
+    })
 }
 
 /// What starts an agent's work on a message.
@@ -299,7 +310,9 @@ impl Run {
                 "2. Read the related code first and follow how the project already does things. Each step takes time, so ask for everything you need at once: several reads and searches in one step, and whole functions rather than small slices. What you read stays in this conversation, so never read it again unless a note here says earlier steps were shortened.".into(),
                 "3. Respect every PINNED INVARIANT and NEVER repeat any DEAD-END already tried.".into(),
                 editing,
-                "5. Check your work, for example by running the tests, when you can. Never say something works if you did not check it.".into(),
+                "5. Check your work, for example by running the tests, when you can. Never say something works if you did not check it.".to_owned() + if room.workstream.as_ref().is_some_and(|s| s.rules.is_some()) {
+                    " Tests and scripts that only measure have to give a right answer, not to be perfect. Try a small sample before a long run: a command is stopped after 15 minutes."
+                } else { "" },
                 "6. Finish with a short report: what you changed, how you checked it, and anything that is not done or still uncertain.".to_owned() + &if room.workstream.as_ref().is_some_and(|s| s.rules.is_some()) {
                     format!(" End it with a line of its own that says whether the task is finished, so {TASK_DONE} or {TASK_OPEN}. The user does not see that line.")
                 } else { String::new() },
@@ -659,7 +672,11 @@ impl Run {
                     self.settle(&mut held, &mut talk, &message, &active, settings, &log, effort)?;
                     let command = arg(args, "command").to_owned();
                     let place = effort.place(&*self.room()?);
-                    let (outcome, report) = self.perform_command(&place, &active, &command, &mut effort.asked, &log)?;
+                    let (outcome, mut report) = self.perform_command(&place, &active, &command, &mut effort.asked, &log)?;
+                    let guarded = task.is_some() && room.workstream.as_ref().is_some_and(|s| s.rules.is_some());
+                    if guarded && let Some(words) = long_words((now_ms() - effort.started - effort.asked.paused_ms) / 60_000.0, &mut effort.told_long) {
+                        report += &words;
+                    }
                     talk.turns.push(Turn::result(call, report));
                     let ran = match outcome {
                         CommandOutcome::Skipped => continue,
@@ -926,9 +943,9 @@ impl Run {
         let ran = self.run_command(place, command, Duration::from_secs(15 * 60), None)?;
         let output = ran.all();
         let evidence = Evidence { output: shown.is_some().then(|| js_end(&output, 1500).to_owned()), command: shown, ..Default::default() };
-        let (detail, state) = if ran.killed { ("Stopped".to_owned(), StepState::Stopped) } else { (format!("Exit {}", ran.exit()), if ran.passed() { StepState::Done } else { StepState::Failed }) };
+        let (detail, state) = if ran.killed { ("Stopped after 15 min".to_owned(), StepState::Stopped) } else { (format!("Exit {}", ran.exit()), if ran.passed() { StepState::Done } else { StepState::Failed }) };
         step.end_with(&detail, state, evidence);
-        let report = format!("Exit code: {}{}\nOutput:\n{}", ran.exit(), if ran.killed { " (stopped before it finished)" } else { "" }, js_end(&output, 3500));
+        let report = format!("Exit code: {}{}\nOutput:\n{}", ran.exit(), if ran.killed { " (stopped after 15 minutes, the limit for one command. Don’t run it again as it is. Use a smaller sample or a part of it. Only what can’t be made smaller, such as a build, belongs in the background.)" } else { "" }, js_end(&output, 3500));
         Ok((CommandOutcome::Ran(ran), report))
     }
 
@@ -1076,5 +1093,20 @@ fn update_memory(memory: &mut MemoryState, args: &Fields) {
     }
     if let Some(notes) = args.get("notes").and_then(|v| v.as_str()) {
         memory.notes = notes.into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_every_half_hour_how_long_it_takes() {
+        let mut told = 0;
+        assert_eq!(long_words(29.9, &mut told), None);
+        assert!(long_words(31.0, &mut told).unwrap().contains("for 31 minutes"));
+        assert_eq!(long_words(59.0, &mut told), None);
+        assert!(long_words(95.0, &mut told).is_some());
+        assert_eq!(long_words(100.0, &mut told), None);
     }
 }

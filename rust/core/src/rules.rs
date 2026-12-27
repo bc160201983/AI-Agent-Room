@@ -46,6 +46,8 @@ pub fn missing_proof(rules: &StreamRules, check: &str, changed: bool, proof: &[P
 pub const MOST_REFUSALS: usize = 2;
 /// This many tasks in a row may only look, test or measure. Then something has to be built.
 pub const MOST_LOOKS: usize = 2;
+/// After this many tasks in a row on the same tests or tools, what was on the list before them comes first.
+pub const MOST_TOOLING: usize = 3;
 /// Refusals that are kept for one task.
 const KEPT_REFUSALS: usize = 20;
 
@@ -73,7 +75,7 @@ pub fn refuse(task: &mut WorkstreamTask, agent: &AgentChoice, why: &str) {
 
 /// What a task is for. Without a word about it, its title says so.
 pub fn task_kind(task: &WorkstreamTask) -> TaskKind {
-    pattern!(LOOKS, r"(?i)^\W*(re-?)?(analy[sz]e|assess|audit|benchmark|break down|capture|check|compare|confirm|determine|diagnose|discover|evaluate|examine|explain|explore|find|identify|inspect|investigate|locate|look|map|measure|observe|profile|prove|read|reproduce|research|review|run|study|survey|test|time|trace|understand|validate|verify)\b");
+    pattern!(LOOKS, r"(?i)^\W*(obtain\s+)?(independent(ly)?\s+(\w+\s+){0,2})?(re-?)?(analy[sz]e|assess|audit|benchmark|break down|capture|check|compare|confirm|determine|diagnose|discover|evaluate|examine|explain|explore|find|identify|inspect|investigate|locate|look|map|measure|observe|profile|prove|read|reproduce|research|review|run|study|survey|test|time|trace|understand|validate|verify)\b");
     pattern!(BUILDS, r"(?i)\b(and|then|,|&|\+)\s+(then\s+)?(add|apply|build|change|correct|create|fix|implement|improve|make|reduce|remove|repair|replace|rewrite|shorten|speed up|update|write)\b");
     match &task.kind {
         Some(kind) if kind.known() => kind.clone(),
@@ -95,7 +97,96 @@ pub fn progress(tasks: &[WorkstreamTask]) -> Progress {
     done.sort_by(|a, b| a.finished_at.map_or(0.0, |t| *t).total_cmp(&b.finished_at.map_or(0.0, |t| *t)));
     let looked = |t: &&&WorkstreamTask| task_kind(t) == TaskKind::Look;
     let looks = done.iter().filter(looked).count();
-    Progress { built: done.len() - looks, looked: looks, in_a_row: done.iter().rev().take_while(looked).count() }
+    // Looking that was given up took its time as well. Otherwise a task that is never accepted would not count at all.
+    let at = |t: &WorkstreamTask| t.finished_at.or(t.started_at).map_or(0.0, |t| *t);
+    let mut worked: Vec<&WorkstreamTask> = tasks.iter().filter(|t| t.status == TaskStatus::Done || (t.status == TaskStatus::Blocked && t.started_at.is_some() && looked(&t))).collect();
+    worked.sort_by(|a, b| at(a).total_cmp(&at(b)));
+    Progress { built: done.len() - looks, looked: looks, in_a_row: worked.iter().rev().take_while(|t| looked(t)).count() }
+}
+
+/// Whether a file only tests, measures or helps along the way, going by its folder and its name.
+pub fn helps_only(path: &str) -> bool {
+    pattern!(FOLDER, r"(?i)(^|[/\\])(\.?te?mp|__tests__|bench(es|marks?)?|build|diagnostics?|dist|e2e|out|probes?|specs?|target|testing|tests?|tools)[/\\]");
+    pattern!(NAME, r"(?i)(^|[/\\])((bench|benchmark|probe|tests?)([_-][^/\\]*)?|[^/\\]*[._-](bench|benchmark|probe|spec|tests?))\.\w+$");
+    FOLDER.is_match(path) || NAME.is_match(path)
+}
+
+/// Notes, logs and results say nothing about what a task was for.
+fn is_note(path: &str) -> bool {
+    pattern!(NOTE, r"(?i)\.(csv|log|md|rst|txt)$");
+    NOTE.is_match(path)
+}
+
+/// The files a task changed, without notes and logs, and when it last did.
+fn changed_files(room: &Room, task_id: &str) -> (Vec<String>, f64) {
+    let (mut files, mut last) = (vec![], 0.0f64);
+    for message in room.messages.iter().filter(|m| m.workstream.as_ref().is_some_and(|w| w.task_id.as_deref() == Some(task_id))) {
+        for step in message.steps().iter().filter(|s| s.kind == WorkKind::Edit && s.state == StepState::Done && !is_note(&s.target)) {
+            last = last.max(*step.started_at);
+            let file = step.target.replace('\\', "/");
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
+    (files, last)
+}
+
+/// Whether a task changed nothing but tests and tools, whatever it was called. Then it built nothing for the goal.
+pub fn only_helped(room: &Room, task_id: &str) -> bool {
+    let files = changed_files(room, task_id).0;
+    !files.is_empty() && files.iter().all(|f| helps_only(f))
+}
+
+/// The latest tasks in a row that worked on the same tests or tools and on nothing of the project itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tooling {
+    /// The ids of the tasks, the latest first.
+    pub tasks: Vec<String>,
+    /// The files, the ones most of the tasks changed first.
+    pub files: Vec<String>,
+}
+
+pub fn tooling(room: &Room) -> Tooling {
+    // The user may well want those tools. What was done before their last message doesn't count.
+    let asked = room.messages.iter().rev().find(|m| m.role == MessageRole::User && m.compaction_marker.is_none()).map_or(0.0, |m| *m.timestamp);
+    let mut worked: Vec<(&WorkstreamTask, Vec<String>, f64)> = room.tasks().iter().map(|t| {
+        let (files, at) = changed_files(room, &t.id);
+        (t, files, at)
+    }).filter(|(_, files, at)| !files.is_empty() && *at > asked).collect();
+    worked.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let (mut found, mut times) = (Tooling::default(), Vec::<(String, usize)>::new());
+    for (task, files, _) in worked {
+        let same = times.is_empty() || files.iter().any(|f| times.iter().any(|(known, _)| known == f));
+        if !same || !files.iter().all(|f| helps_only(f)) {
+            break;
+        }
+        found.tasks.push(task.id.clone());
+        for file in files {
+            match times.iter_mut().find(|(known, _)| *known == file) {
+                Some((_, count)) => *count += 1,
+                None => times.push((file, 1)),
+            }
+        }
+    }
+    times.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    found.files = times.into_iter().map(|(file, _)| file).collect();
+    found
+}
+
+/// Whether words about a task name a file of the project itself, and none of the tools it went round in.
+pub fn is_about_the_project(words: &str, tools: &[String]) -> bool {
+    pattern!(FILE, r"[\w.@-]*(?:[/\\][\w.@-]+)+\.[A-Za-z]\w{0,7}\b|\b[\w-]+\.(?:blood|c|cc|cpp|cs|css|dart|go|h|hlsl|hpp|html|inc|java|js|json|jsx|kt|lua|m|mjs|php|ps1|py|rb|rs|sh|sql|swift|toml|ts|tsx|vue|xaml|yaml|yml|zig)\b");
+    let name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
+    let known: Vec<String> = tools.iter().map(|f| name(f)).collect();
+    let named: Vec<&str> = FILE.find_iter(words).map(|m| m.as_str()).filter(|f| !is_note(f)).collect();
+    named.iter().any(|f| !helps_only(f)) && !named.iter().any(|f| known.contains(&name(f)))
+}
+
+/// What was on the list before the app went round in the same tools, and could start now.
+pub fn older_tasks<'a>(tasks: &'a [WorkstreamTask], tools: &Tooling, team: &[AgentChoice]) -> Vec<&'a WorkstreamTask> {
+    let began = tasks.iter().filter(|t| tools.tasks.contains(&t.id)).filter_map(|t| t.started_at).fold(f64::MAX, |a, b| a.min(*b));
+    tasks.iter().filter(|t| t.status == TaskStatus::Todo && !tools.tasks.contains(&t.id) && *t.created_at <= began && waits_for(tasks, t).is_empty() && !all_out(t, team)).collect()
 }
 
 /// The tasks that build something and could start now, when a task that only looks has to wait for one of them. Empty
@@ -191,6 +282,61 @@ mod tests {
         assert_eq!(missing_proof(&strict, "npm test", false, &has(&[ProofKind::Read])), None);
         assert!(missing_proof(&strict, "", false, &[]).is_some());
         assert_eq!(missing_proof(&StreamRules::default(), "", true, &[]), None);
+    }
+
+    #[test]
+    fn knows_what_only_helps() {
+        for path in ["build/task12/summarize.ps1", "tests/audit_imports.py", "tools\\dev\\eng4-test.sh", "src/cart.test.ts", "test_cart.py", "bench.c", "native/out/x.cpp", "src/__tests__/a.js"] {
+            assert!(helps_only(path), "{path}");
+        }
+        for path in ["src/player.c", "native/src/guest_memory.h", "shaders.hlsl", "build.rs", "src/latest.rs", "contest/entry.py", "scripts/player.gd", "protest.js", "lib/builder/main.dart"] {
+            assert!(!helps_only(path), "{path}");
+        }
+        let tools = ["build/task12/summarize.ps1".to_owned()];
+        assert!(is_about_the_project("Move the reader to Blood in src/decode/reader.blood", &tools));
+        assert!(is_about_the_project("Fix the total in cart.js, and see tests/cart.js", &tools));
+        for words in ["Reject incomplete trace summaries", "Correct summarize.ps1:169", "Correct build/task12/summarize.ps1 against trace.c:401 in src/trace.c", "See HANDOFF.md, about 1.5 times, e.g. now"] {
+            assert_eq!(is_about_the_project(words, &tools), false, "{words}");
+        }
+    }
+
+    #[test]
+    fn sees_that_it_goes_round_in_the_same_tools() {
+        let mut room = Room { workstream: Some(Workstream::default()), ..Default::default() };
+        let mut time = 10.0;
+        let mut work = |room: &mut Room, number: f64, files: &[&str]| {
+            time += 10.0;
+            let id = format!("t{number}");
+            let steps = files.iter().map(|f| WorkStep { kind: WorkKind::Edit, state: StepState::Done, target: (*f).into(), started_at: (time + 1.0).into(), ..Default::default() }).collect();
+            room.messages.push(RoomMessage { role: MessageRole::Assistant, timestamp: time.into(), steps: Some(steps), workstream: Some(WrittenBy { task_id: Some(id.clone()), ..Default::default() }), ..Default::default() });
+            let tasks = &mut room.workstream.as_mut().unwrap().tasks;
+            if !tasks.iter().any(|t| t.id == id) {
+                tasks.push(WorkstreamTask { id: id.clone(), number: number.into(), created_at: time.into(), started_at: Some(time.into()), ..Default::default() });
+            }
+            tasks.iter_mut().find(|t| t.id == id).unwrap().status = TaskStatus::Done;
+        };
+        room.workstream.as_mut().unwrap().tasks.push(WorkstreamTask { id: "old".into(), number: 1.0.into(), created_at: 5.0.into(), ..Default::default() });
+        work(&mut room, 2.0, &["src/player.c", "tests/a.py"]);
+        assert!(!only_helped(&room, "t2") && tooling(&room).tasks.is_empty());
+        work(&mut room, 3.0, &["build/sum.ps1", "tests/a.py", "README.md"]);
+        work(&mut room, 4.0, &["build/sum.ps1"]);
+        // A review and a report change nothing that counts.
+        work(&mut room, 5.0, &["HANDOFF.md"]);
+        work(&mut room, 3.0, &["build/sum.ps1"]);
+        work(&mut room, 6.0, &["build/other.ps1", "build/sum.ps1"]);
+        assert!(only_helped(&room, "t3") && !only_helped(&room, "t5"));
+        let round = tooling(&room);
+        assert_eq!((round.tasks.len(), round.files[0].as_str()), (3, "build/sum.ps1"));
+        assert_eq!(older_tasks(room.tasks(), &round, &[]).iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["old"]);
+        // The user wrote since, so they want it.
+        room.messages.push(RoomMessage { role: MessageRole::User, timestamp: 1000.0.into(), ..Default::default() });
+        assert!(tooling(&room).tasks.is_empty());
+        // Other tools are other work, and the project itself ends it.
+        room.messages.pop();
+        work(&mut room, 7.0, &["tests/b.py"]);
+        assert_eq!(tooling(&room).tasks, ["t7"]);
+        work(&mut room, 8.0, &["src/player.c"]);
+        assert!(tooling(&room).tasks.is_empty());
     }
 
     #[test]

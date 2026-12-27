@@ -13,6 +13,7 @@ Each section below is also the notes for that version's GitHub release.
 - **Your own messages** can be copied, and edited and sent again.
 - **An agent whose work is refused twice is replaced.** The app then gives the task to another agent on the team, with the work so far and the whole reason, and the room says who takes over. The new agent never reviews its own work. When everyone's work was refused, the app stops trying and asks you.
 - **Fixing comes before more testing.** After two tasks in a row that only looked, tested or measured, something has to be built first. The task panel counts both. Switch it off under **Workstream settings → Rules → Build before more testing**.
+- **No more endless polishing of tests and tools.** When three tasks in a row only changed the same test, benchmark or tool, the app goes on with what was on the list before, whatever the new tasks are called. Reviews of such files only ask whether what they show is right.
 - **Tasks really run side by side.** With more than one agent at once, the next task starts as soon as an agent is free, instead of when all are done. A task that needs the computer to itself, such as a measurement, waits for the others.
 - **Change who does a task while it runs.** **Give to…** on the card above the message box and in the task's window hands it to another agent, which goes on from what is there.
 - **Reasoning for each agent.** Every agent under **Agents that can take tasks** has its own effort menu.
@@ -23,6 +24,7 @@ Each section below is also the notes for that version's GitHub release.
 - The side panel and the pages in Settings no longer scroll a little further than what is in them.
 - **A long conversation no longer ends a run.** When it gets too long for the model, the app shortens it and goes on by itself.
 - A task whose agent says that it isn't finished is no longer marked as done.
+- A command that reaches the limit of 15 minutes says so to the agent, which then tries a smaller part, and an agent that works on one task for long is told to finish and report.
 - **The update button works for a copy of the app that lies beside its source code**, and updating while agents work asks first and then really installs.
 
 ## 2.1.0 — 2026-12-26

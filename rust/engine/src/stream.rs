@@ -25,7 +25,7 @@ use agent_room_core::context::{Fullness, active_messages, context_health, js_end
 use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
-use agent_room_core::rules::{MOST_LOOKS, all_out, builds_first, goes_in_circles, missing_proof, progress, refuse, split_after, task_kind, waits_for};
+use agent_room_core::rules::{MOST_LOOKS, MOST_TOOLING, all_out, builds_first, goes_in_circles, is_about_the_project, missing_proof, older_tasks, only_helped, progress, refuse, split_after, task_kind, tooling, waits_for};
 use agent_room_core::work::{Phase, WAITS_FOR_MERGE};
 use agent_room_core::workstream::{model_name, separate_copies, stream_agents, stream_parallel, task_name, template_info, with_choice};
 use serde_json::json;
@@ -686,6 +686,8 @@ struct Shift {
     sent: SentBack,
     /// How many tasks were finished when it was told to plan something that builds.
     pressed: Option<usize>,
+    /// How many turns the tasks had had when it was told that it goes round in the same tools.
+    turned: Option<usize>,
 }
 
 /// What came of the orchestrator's tool calls in one reply.
@@ -879,7 +881,7 @@ impl<'a> Conductor<'a> {
     fn work_beside<'scope>(&mut self, scope: &'scope Scope<'scope, '_>, tidier: &Tidier) -> Outcome<()> where 'a: 'scope {
         let run = self.run;
         let mut patience = Patience::default();
-        let mut shift = Shift { floor: Floor::new(), seen: HashSet::new(), asked: Asked::default(), turns: HashMap::new(), idle: 0, gave_task: false, sent: SentBack::default(), pressed: None };
+        let mut shift = Shift { floor: Floor::new(), seen: HashSet::new(), asked: Asked::default(), turns: HashMap::new(), idle: 0, gave_task: false, sent: SentBack::default(), pressed: None, turned: None };
         let mut last_words = String::new();
         let mut warned = false;
         // Its model can take less than the app thinks. Then the conversation is halved instead of giving up.
@@ -1220,10 +1222,14 @@ impl<'a> Conductor<'a> {
             log.did(by, WorkKind::Plan, &format!("{name} · {}", task.title), "Not started: something has to be built first");
             return Ok(Some(why));
         }
+        let instructions = args.get("instructions").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        if builds_come_first(&self.plan) && let Some((detail, why)) = self.same_tools(&room, &task, &instructions, shift) {
+            log.did(by, WorkKind::Plan, &format!("{name} · {}", task.title), &detail);
+            return Ok(Some(why));
+        }
         let mode = self.plan.mode.clone().or_else(|| args.get("mode").and_then(|v| v.as_str()).map(TaskMode::from).filter(TaskMode::known)).unwrap_or_default();
         let council = mode == TaskMode::Council && guarded && self.plan.agents.len() > 1;
         // Asking for a finished change again means that it wasn't right.
-        let instructions = args.get("instructions").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
         if task.status == TaskStatus::Done && !council && task_kind(&task) == TaskKind::Build {
             room = run.not_right(&task, &instructions, &self.plan.agents)?;
         }
@@ -1270,6 +1276,30 @@ impl<'a> Conductor<'a> {
             return None;
         }
         Some(format!("{words} There is no task that builds anything either. If the goal needs a change, add it with add_tasks and run it now, with what is known so far. If the goal really needs no change, give this task out again."))
+    }
+
+    /// Why a task that goes on with the same tests and tools has to wait. Each review finds something else in them, and
+    /// new tasks for that never end, whatever they are called. What was on the list before them comes first. Gives what
+    /// the room shows and what the orchestrator is told.
+    fn same_tools(&self, room: &Room, task: &WorkstreamTask, instructions: &str, shift: &mut Shift) -> Option<(String, String)> {
+        let round = tooling(room);
+        let older = older_tasks(room.tasks(), &round, &self.plan.agents);
+        let words = format!("{}\n{}\n{instructions}", task.title, task.details);
+        // Saying that it is about the project helps for a while only, because the tasks of a loop say so too.
+        let named = round.tasks.len() < 2 * MOST_TOOLING && task_kind(task) == TaskKind::Build && is_about_the_project(&words, &round.files);
+        let wanted = named || older.iter().any(|t| t.id == task.id);
+        if round.tasks.len() < MOST_TOOLING || wanted {
+            return None;
+        }
+        let files = round.files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let count = round.tasks.len();
+        let why = format!("{} was not started. The last {count} tasks that changed something only worked on {files}. Those test or measure, and unless the goal asks for them they are no part of what the user gets. They are good enough now: what reviews still find in them is a remark, not a task.", task_name(task));
+        let detail = format!("Not started: the last {count} tasks only worked on tests and tools");
+        if !older.is_empty() {
+            return Some((detail, format!("{why} Go on with one of these, which were on the list before: {}. If one of them makes no sense any more, set it to blocked or removed with the reason. If the project itself needs a fix first, say in its instructions which of the project’s files it changes.", older.iter().take(8).map(|t| format!("{} ({})", task_name(t), t.title)).collect::<Vec<_>>().join(", "))));
+        }
+        let turns = shift.turns.values().sum();
+        (shift.turned.replace(turns) != Some(turns)).then(|| (detail, format!("{why} Look at the goal: what does the user still not have? Add that with add_tasks and run it, and name the files of the project it is about. Only when the goal itself asks for these files, give this task out again.")))
     }
 }
 
@@ -1525,6 +1555,9 @@ impl Run {
         }
         // The user wrote, so what the app had stopped trying gets another chance.
         self.new_chances(&conductor.plan.agents)?;
+        if builds_come_first(&conductor.plan) {
+            self.settle_kinds()?;
+        }
         // Instructions stay the same unless the user changes the workstream's settings. Changes to the tasks arrive as
         // tool results.
         conductor.prepare_words(&*self.room()?)?;
@@ -1759,6 +1792,16 @@ impl Run {
         Ok(())
     }
 
+    /// Notes what finished tasks were for where that is missing, because an earlier version of the app did them.
+    fn settle_kinds(&self) -> Outcome<()> {
+        let room = self.room()?;
+        let helped: Vec<&String> = room.tasks().iter().filter(|t| t.status == TaskStatus::Done && t.kind.is_none() && only_helped(&room, &t.id)).map(|t| &t.id).collect();
+        if !helped.is_empty() {
+            self.change_stream(|s| s.tasks.iter_mut().filter(|t| helped.contains(&&t.id)).for_each(|t| t.kind = Some(TaskKind::Look)))?;
+        }
+        Ok(())
+    }
+
     /// Notes that the orchestrator found something wrong with a finished change, which counts like a refused review.
     fn not_right(&self, task: &WorkstreamTask, why: &str, team: &[AgentChoice]) -> Outcome<Arc<Room>> {
         let guarded = stream_of(&*self.room()?)?.rules.is_some();
@@ -1894,7 +1937,7 @@ impl Run {
             }
             if passed && plan.changes {
                 // What it was for is one thing. Work that changed nothing has built nothing.
-                t.kind = Some(if changed { task_kind(&WorkstreamTask { kind: task.kind.clone().or_else(|| t.kind.clone()), ..t.clone() }) } else { TaskKind::Look });
+                t.kind = Some(if changed && !only_helped(&after, &task.id) { task_kind(&WorkstreamTask { kind: task.kind.clone().or_else(|| t.kind.clone()), ..t.clone() }) } else { TaskKind::Look });
             }
             t.status = if passed { TaskStatus::Done } else if error.is_some() || refused { TaskStatus::Blocked } else { TaskStatus::Todo };
             t.cost_usd = round6(*t.cost_usd + message.and_then(|m| m.cost_usd).map_or(0.0, |n| *n)).into();
