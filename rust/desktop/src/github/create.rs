@@ -56,8 +56,15 @@ impl RoomWindow {
     /// Opens the form for a new repository.
     pub(super) fn create_project(&mut self, room: Option<String>, into: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.github.there {
-            // It says how to get GitHub's program.
-            return self.choose_project(room, window, cx);
+            return self.with_hub(window, cx, |hub| Ok(hub.there()), move |this, there, window, cx| {
+                this.github.there = there.unwrap_or_default();
+                // The user may have gone on to something else meanwhile.
+                if !matches!(this.dialog, None | Some(Dialog::Follow(_))) {
+                    return cx.notify();
+                }
+                // Without it, that dialog says how to get GitHub's program.
+                if this.github.there { this.create_project(room, into, window, cx) } else { this.choose_project(room, window, cx) }
+            });
         }
         let line = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         let (name, about) = (line("Name", window, cx), line("What it is, in a few words", window, cx));

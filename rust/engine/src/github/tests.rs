@@ -26,6 +26,8 @@ pub struct Fake {
     /// What looks at everything that is sent there.
     hooks: Mutex<Option<PathBuf>>,
     made: Mutex<Option<Value>>,
+    /// The program isn't on this PC.
+    missing: Mutex<bool>,
 }
 
 fn list(nodes: Vec<Value>) -> Value {
@@ -161,7 +163,7 @@ pub fn pull(number: u64, title: &str, branch: &str) -> Value {
 
 impl Gh for Fake {
     fn there(&self) -> bool {
-        true
+        !*locked(&self.missing)
     }
 
     /// What Git sends to GitHub goes to a folder on this PC.
@@ -266,11 +268,22 @@ impl Desk {
 }
 
 #[test]
+fn says_when_githubs_program_comes_or_goes() {
+    let desk = desk();
+    let told = || desk.events.try_iter().filter(|event| matches!(event, Event::GitHub { repo } if repo.is_empty())).count();
+    assert!(desk.hub.there() && desk.hub.there() && told() == 0);
+    *locked(&desk.gh.missing) = true;
+    assert!(!desk.hub.there() && !desk.hub.there() && told() == 1);
+    *locked(&desk.gh.missing) = false;
+    assert!(desk.hub.there() && told() == 1);
+}
+
+#[test]
 fn knows_a_project_by_its_name_or_address() {
-    for text in ["mira/Night-Sky", " https://github.com/mira/Night-Sky ", "https://github.com/mira/Night-Sky.git", "http://www.github.com/mira/Night-Sky/issues/12?x=1#a", "git@github.com:mira/Night-Sky.git", "ssh://git@github.com/mira/Night-Sky.git", "github.com/mira/Night-Sky", "https://token@github.com/mira/Night-Sky"] {
+    for text in ["mira/Night-Sky", " https://github.com/mira/Night-Sky ", "https://github.com/mira/Night-Sky.git", "http://www.github.com/mira/Night-Sky/issues/12?x=1#a", "git@github.com:mira/Night-Sky.git", "ssh://git@github.com/mira/Night-Sky.git", "github.com/mira/Night-Sky", "https://token@github.com/mira/Night-Sky", "git@github.com-work:mira/Night-Sky.git", "ssh://git@ssh.github.com:443/mira/Night-Sky.git", "ssh://git@www.github.com/mira/Night-Sky.git"] {
         assert_eq!(repo_in(text).as_deref(), Some("mira/Night-Sky"), "{text}");
     }
-    for text in ["", "mira", "mira/", "-mira/x", "mira/..", "mira/a b", "mira/x/y", "https://gitlab.com/mira/x", "https://github.com.evil.example/mira/x", "https://evil.example/github.com/mira/x", "--help/x", "mira/x;rm"] {
+    for text in ["", "mira", "mira/", "-mira/x", "mira/..", "mira/a b", "mira/x/y", "https://gitlab.com/mira/x", "https://github.com.evil.example/mira/x", "https://github.com-evil.example/mira/x", "github.com-evil.example/mira/x", "https://evil.example/github.com/mira/x", "--help/x", "mira/x;rm"] {
         assert_eq!(repo_in(text), None, "{text}");
     }
     assert_eq!(slug("Kratos dies during the cutscene, at the mirror!"), "kratos-dies-during-the-cutscene");

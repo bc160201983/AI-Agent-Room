@@ -519,7 +519,7 @@ fn instructions(room: &Room, stream: &Workstream, plan: &Plan) -> String {
         "7. If the user only asks a question, answer it. Do not add tasks for it.".into(),
     ]);
     if writable {
-        parts.push("8. Agents change files and run commands through the room tools. Their CLIs run in plan or read-only mode on purpose, so an agent that says it cannot write files or run commands, or that its role does not allow changes, is mistaken. Give the task again and tell it to use the room tools, or give it to another agent. Never ask the user to change modes or settings for this.".into());
+        parts.push("8. Agents change files and run commands through the room tools. Their CLIs run in plan or read-only mode on purpose, so an agent that says it cannot write files or run commands, or that its role does not allow changes, is mistaken. Give the task again and tell it to use the room tools, or give it to another agent. Never ask the user to change modes or settings for this. The same goes for one that says Git or `gh` is missing or signed out without having tried it with `run_command`: that was its own shell, and `run_command` has the user’s programs and sign-in. If `run_command` itself said so, it is true: do what can go ahead without it, then ask the user to install it or sign in.".into());
     }
     parts.push(format!("{}. Only the agents named above can take tasks. If the user asks for another agent or orchestrator by name, call use_agent. Do not change the team on your own: if an agent keeps failing, use another one on the team or ask the user.", if writable { 9 } else { 8 }));
     parts.join("\n")
@@ -2041,7 +2041,8 @@ impl Run {
         let (copies, decides) = (in_copies(stream, &git), stream_at_once(stream) == DECIDES);
         if root.is_some() && !copies {
             if !decides && stream_parallel(stream, true) > 1 {
-                conductor.current()?.log.did(&by, WorkKind::Plan, "Agents at once", "One at a time. Working together needs a Git repository on a branch, with a commit");
+                let why = git.silent.map_or("One at a time. Working together needs a Git repository on a branch, with a commit".into(), |needs| format!("One at a time, because {}", needs.why()));
+                conductor.current()?.log.did(&by, WorkKind::Plan, "Agents at once", &why);
             } else if let Some(needs) = needs_of(stream, &git).filter(|_| decides && stream.apart != Some(false)) {
                 // Said once. After that it stands in the settings, and the orchestrator knows it.
                 conductor.current()?.log.did(&by, WorkKind::Plan, "Agents at once", &format!("One at a time, because {}.{}", needs.why(), if needs.button().is_some() { " Workstream settings, under Team, has a button for it" } else { "" }));
@@ -2077,7 +2078,15 @@ impl Run {
         Ok(plan)
     }
 
+    /// How Git can sign in to GitHub when it isn't set up for that itself.
+    fn for_git(&self) -> Vec<String> {
+        self.engine.hub().map(|hub| hub.for_git()).unwrap_or_default()
+    }
+
     fn prepare_branch(&self, root: &str, branch: &WorkstreamBranch, git: GitInfo, by: &ProviderId, conductor: &mut Conductor) -> Outcome<GitInfo> {
+        if let Some(needs) = git.silent {
+            return fail(format!("The workstream can’t make a branch, because {}.", needs.short()));
+        }
         if !git.repo {
             return fail("This folder is not a Git repository, so the workstream can’t make a branch. Choose Current branch in the workstream settings, or make it a repository first.");
         }
@@ -2114,7 +2123,7 @@ impl Run {
         }
         if shares && branch.pushed != Some(true) {
             let step = conductor.current()?.log.start(by, WorkKind::Command, &format!("git push -u origin {name}"));
-            if let Err(error) = keeps_private(root).and_then(|()| push(root, name, &self.cancel)) {
+            if let Err(error) = keeps_private(root).and_then(|()| push(root, name, &self.for_git(), &self.cancel)) {
                 step.failed("Could not push to GitHub");
                 return Err(error);
             }
@@ -2778,7 +2787,7 @@ impl Run {
             // One after the other, so that an earlier state never arrives after a later one.
             let sent = self.in_turn(&sends, Some(&mut sending), WAITS_FOR_MERGE).and_then(|_turn| {
                 keeps_private(folder)?;
-                push(folder, target, &self.cancel)
+                push(folder, target, &self.for_git(), &self.cancel)
             });
             match sent {
                 Ok(()) => sending.done("On GitHub"),

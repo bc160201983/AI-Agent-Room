@@ -119,7 +119,7 @@ fn brain() -> Arc<dyn Brain> {
 
 /// The program that talks to GitHub. Another folder, such as a copy for a test, gets only the one it is told to use.
 pub fn github_program() -> Program {
-    if env::args_os().any(|arg| arg == "--data") { Program(env::var_os("AGENT_ROOM_GH").map(PathBuf::from)) } else { Program::find() }
+    if env::args_os().any(|arg| arg == "--data") { Program::Only(env::var_os("AGENT_ROOM_GH").map(PathBuf::from)) } else { Program::Installed }
 }
 
 fn main() {

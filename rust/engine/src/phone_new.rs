@@ -229,6 +229,9 @@ pub(crate) fn read(input: &Map<String, Value>, text: &str, settings: &AppSetting
         return Err(problem);
     }
     let git = if parallel > 1 || branch.mode != BranchMode::Current { git_info(&place) } else { GitInfo::default() };
+    if let Some(needs) = git.silent.filter(|_| branch.mode != BranchMode::Current) {
+        return Err(format!("A new branch can’t be made, because {}.", needs.short()));
+    }
     if branch.mode != BranchMode::Current && !git.committed() {
         return Err("A new branch needs a Git repository with a commit. Choose the current branch.".into());
     }

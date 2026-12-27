@@ -161,6 +161,10 @@ pub fn run_command(command: &str, folder: &str, limit: Duration, cancel: &Cancel
 /// What a folder needs before each agent can have its own copy of the project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Needs {
+    /// Git itself isn't on this PC.
+    Program,
+    /// It has a Git history that Git refuses to read, such as one that belongs to another user of the PC.
+    Access,
     /// It isn't in Git yet.
     Git,
     /// It is, but without a commit.
@@ -177,6 +181,8 @@ impl Needs {
     /// Why agents work one at a time.
     pub fn why(self) -> &'static str {
         match self {
+            Needs::Program => "Git isn’t installed on this PC, and side by side each agent needs its own copy of the project",
+            Needs::Access => "Git can’t read this folder, although it has a Git history",
             Needs::Git => "the folder isn’t a Git repository, and side by side each agent needs its own copy of the project",
             Needs::Commit => "the project has no commit yet, and side by side each agent needs its own copy of the project",
             Needs::Branch => "the folder isn’t on a Git branch, so work from several copies has no place to go",
@@ -185,13 +191,18 @@ impl Needs {
         }
     }
 
+    /// The same without what copies are for.
+    pub fn short(self) -> &'static str {
+        self.why().split_once(", and side by side").map_or(self.why(), |(why, _)| why)
+    }
+
     /// The button in the workstream's settings that takes care of it.
     pub fn button(self) -> Option<&'static str> {
         match self {
             Needs::Git => Some("Set up Git here"),
             Needs::Commit => Some("Make the first commit"),
             Needs::Saving => Some("Commit the changes"),
-            Needs::Branch | Needs::Modules => None,
+            Needs::Program | Needs::Access | Needs::Branch | Needs::Modules => None,
         }
     }
 }
@@ -200,6 +211,8 @@ impl Needs {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitInfo {
     pub repo: bool,
+    /// Why Git says nothing about the folder, when it isn't that there is no repository.
+    pub silent: Option<Needs>,
     pub branch: Option<String>,
     pub origin: Option<String>,
     pub dirty: bool,
@@ -226,7 +239,7 @@ impl GitInfo {
     /// folder are the user's own.
     pub fn needs(&self, branch: &BranchMode, checked: bool, apart: bool) -> Option<Needs> {
         Some(match () {
-            () if !self.repo => Needs::Git,
+            () if !self.repo => self.silent.unwrap_or(Needs::Git),
             () if !self.commits => Needs::Commit,
             () if !self.together(branch) => Needs::Branch,
             () if self.modules && !checked => Needs::Modules,
@@ -372,12 +385,21 @@ fn links_to_projects(top: &str) -> Vec<String> {
 }
 
 pub fn git_info(folder: &str) -> GitInfo {
-    let Some((top, inside)) = Some(folder).filter(|folder| !folder.is_empty() && Path::new(folder).exists()).and_then(project) else {
+    if folder.is_empty() || !Path::new(folder).exists() {
         return GitInfo::default();
+    }
+    let Some((top, inside)) = project(folder) else {
+        let silent = if on_path("git").is_none() {
+            Some(Needs::Program)
+        } else {
+            (!is_readable(folder) && Path::new(folder).ancestors().any(has_history)).then_some(Needs::Access)
+        };
+        return GitInfo { silent, ..GitInfo::default() };
     };
     let answer = |args: &[&str]| Some(git(folder, args)).filter(|said| said.code == 0).map(|said| said.output.trim().to_owned());
     GitInfo {
         repo: true,
+        silent: None,
         branch: answer(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
         origin: answer(&["remote", "get-url", "origin"]),
         dirty: answer(&["status", "--porcelain", "--untracked-files=normal"]).is_some_and(|text| !text.is_empty()),
@@ -399,9 +421,26 @@ pub fn switch_to(folder: &str, name: &str) -> Outcome<()> {
     must(&format!("Could not switch to {name}"), git(folder, &["switch", name]))
 }
 
-/// Publishes the branch to GitHub, or wherever origin points.
-pub fn push(folder: &str, name: &str, cancel: &Cancel) -> Outcome<()> {
-    let said = git_for(folder, &["push", "--set-upstream", "origin", name], Duration::from_secs(180), cancel);
+/// Publishes the branch to GitHub, or wherever origin points. The user's own way to sign in comes first. Where Git has none
+/// for GitHub, it signs in the way `settings` say, as GitHub's program does. Only then may a window ask for it.
+pub fn push(folder: &str, name: &str, settings: &[String], cancel: &Cancel) -> Outcome<()> {
+    let push = |settings: &[String]| {
+        let args: Vec<&str> = settings.iter().flat_map(|one| ["-c", one]).chain(["push", "--set-upstream", "origin", name]).collect();
+        git_for(folder, &args, Duration::from_secs(180), cancel)
+    };
+    let refused = |said: &Said| said.code != 0 && !cancel.is_set() && NOT_SIGNED_IN.iter().any(|words| said.errors.contains(words));
+    let quiet = ["credential.interactive=false".to_owned()];
+    let mut said = push(&quiet);
+    if refused(&said) && !settings.is_empty() && origin(folder).is_some_and(|url| url.starts_with("https://") && crate::github::repo_in(&url).is_some()) {
+        said = push(&[settings, &quiet].concat());
+    }
+    if refused(&said) {
+        let last = push(&[]);
+        // That a sign-in may not change workflow files says more than that there is no other one.
+        if last.code == 0 || !said.errors.contains(NO_WORKFLOWS) {
+            said = last;
+        }
+    }
     if cancel.is_set() { Err(Trouble::Stopped) } else { must("Could not push to GitHub", said) }
 }
 
@@ -818,6 +857,12 @@ pub fn commit_first(folder: &str, message: &str) -> Outcome<()> {
     must("Could not commit the files", with_identity(folder, &["commit", "--quiet", "--allow-empty", "-m", message]))
 }
 
+/// GitHub's answer to a sign-in that may change everything but its workflow files. The one of GitHub's program often is so.
+const NO_WORKFLOWS: &str = "`workflow` scope";
+
+/// What Git says when GitHub doesn't take its sign-in, or it has none.
+const NOT_SIGNED_IN: [&str; 7] = ["Authentication failed", "could not read Username", "could not read Password", "unable to get password from user", "Repository not found", "error: 403", NO_WORKFLOWS];
+
 /// Sends a project to its new place on GitHub. GitHub's program tells Git how to sign in with the account that made the
 /// place. When that isn't enough, Git's own sign-in is tried, without opening a window for it.
 pub fn push_first(folder: &str, branch: &str, settings: &[String]) -> Outcome<()> {
@@ -827,7 +872,7 @@ pub fn push_first(folder: &str, branch: &str, settings: &[String]) -> Outcome<()
     };
     let said = push(settings);
     let why = |words: &[&str]| said.code != 0 && words.iter().any(|word| said.errors.contains(word));
-    if why(&["`workflow` scope", "Authentication failed", "could not read Username", "Repository not found", "error: 403"]) && push(&["credential.interactive=false".into()]).code == 0 {
+    if why(&NOT_SIGNED_IN) && push(&["credential.interactive=false".into()]).code == 0 {
         return Ok(());
     }
     if why(&["GH007", "email privacy"]) {
@@ -1204,6 +1249,16 @@ mod tests {
         let (dir, root) = repo();
         assert_eq!(git_info(&root), GitInfo { repo: true, branch: Some("main".into()), origin: None, dirty: false, commits: true, ..GitInfo::default() });
         assert_eq!(git_info(&dir.path().display().to_string()), GitInfo::default());
+        // A history that Git can't read is no reason to begin a new one.
+        let broken = tempfile::tempdir().unwrap();
+        fs::create_dir(broken.path().join(".git")).unwrap();
+        fs::write(broken.path().join(".git/HEAD"), "?").unwrap();
+        let info = git_info(&broken.path().display().to_string());
+        assert_eq!((info.repo, info.silent), (false, Some(Needs::Access)));
+        let missing = GitInfo { silent: Some(Needs::Program), ..GitInfo::default() };
+        let needs = [info, missing].map(|info| info.needs(&BranchMode::Current, false, false).unwrap());
+        assert_eq!(needs.map(Needs::button), [None, None]);
+        assert_eq!(needs.map(Needs::short), ["Git can’t read this folder, although it has a Git history", "Git isn’t installed on this PC"]);
         let modules = Path::new(&root).join("node_modules");
         fs::create_dir(&modules).unwrap();
         fs::write(modules.join("kept.js"), "keep").unwrap();
@@ -1412,13 +1467,65 @@ mod tests {
         assert!(start_branch(&root, "main").unwrap_err().to_string().contains("already exists"));
         switch_to(&root, "main").unwrap();
         assert!(switch_to(&root, "gone").is_err());
-        assert!(push(&root, "main", &Cancel::new()).unwrap_err().to_string().starts_with("Could not push to GitHub"));
+        assert!(push(&root, "main", &[], &Cancel::new()).unwrap_err().to_string().starts_with("Could not push to GitHub"));
         let origin = dir.path().join("origin").display().to_string();
         fs::create_dir(&origin).unwrap();
         assert_eq!(git(&origin, &["init", "-q", "--bare"]).code, 0);
         assert_eq!(git(&root, &["remote", "add", "origin", &origin]).code, 0);
-        push(&root, "main", &Cancel::new()).unwrap();
+        push(&root, "main", &[], &Cancel::new()).unwrap();
         assert!(git(&origin, &["log", "--oneline", "main"]).output.contains("Start"));
+    }
+
+    /// A server in place of GitHub, which takes nobody. What Git shows it as a sign-in comes back, one for each try.
+    #[test]
+    fn signs_in_as_githubs_program_does_when_git_has_no_way_itself() {
+        use std::io::{Read, Write};
+        // The sign-ins "mira:made-up" and "mira:window".
+        const PROGRAM: &str = "Basic bWlyYTptYWRlLXVw";
+        const WINDOW: &str = "Basic bWlyYTp3aW5kb3c=";
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        let (shown, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut one in server.incoming().flatten() {
+                let (mut asked, mut piece) = (String::new(), [0; 4096]);
+                while !asked.contains("\r\n\r\n") && let Ok(count @ 1..) = one.read(&mut piece) {
+                    asked += &String::from_utf8_lossy(&piece[..count]);
+                }
+                // A name without a password is no sign-in yet.
+                let own = asked.lines().find_map(|line| line.strip_prefix("Authorization: ")).filter(|own| *own != "Basic bWlyYTo=").map(str::to_owned);
+                let (answer, words) = match own.as_deref() {
+                    None => ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"", ""),
+                    Some(PROGRAM) => ("422 Unprocessable", "refusing to allow an OAuth App to create or update workflow `a.yml` without `workflow` scope"),
+                    Some(_) => ("403 Forbidden", ""),
+                };
+                let _ = shown.send(own);
+                let _ = one.write_all(format!("HTTP/1.1 {answer}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{words}", words.len()).as_bytes());
+            }
+        });
+        let (_dir, root) = repo();
+        // No way to sign in of this PC's own user may be asked. In its place is one that has nothing yet and opens a window.
+        for (name, value) in [("credential.helper", ""), (&*format!("url.http://{at}/.insteadOf"), "https://github.com/"), (&*format!("url.http://mira@{at}/.insteadOf"), "https://mira@github.com/"), ("http.proxy", "")] {
+            assert_eq!(git(&root, &["config", name, value]).code, 0);
+        }
+        let window = "!f() { test \"$(git config credential.interactive)\" = false || { echo username=mira; echo password=window; }; }; f";
+        assert_eq!(git(&root, &["config", "--add", "credential.helper", window]).code, 0);
+        let program = |says: &str| vec!["credential.helper=".to_owned(), format!("credential.helper=!f() {{ {says}; }}; f")];
+        let sent = |origin: &str, settings: Vec<String>| {
+            git(&root, &["remote", "remove", "origin"]);
+            assert_eq!(git(&root, &["remote", "add", "origin", origin]).code, 0);
+            let why = push(&root, "main", &settings, &Cancel::new()).unwrap_err().to_string();
+            (seen.try_iter().flatten().collect::<Vec<_>>(), why)
+        };
+        // GitHub's program comes before the window. When its sign-in isn't enough, the window still opens.
+        let (shown, why) = sent("https://github.com/mira/shop.git", program("echo username=mira; echo password=made-up"));
+        assert!(shown == [PROGRAM, WINDOW] && why.contains("without `workflow` scope"), "{shown:?} {why}");
+        // It isn't signed in. Git asks in other words where it knows the name.
+        for origin in ["https://github.com/mira/shop.git", "https://mira@github.com/mira/shop.git"] {
+            assert_eq!(sent(origin, program("true")).0, [WINDOW], "{origin}");
+        }
+        // The program is only for GitHub.
+        assert_eq!(sent(&format!("http://{at}/mira/shop.git"), program("echo username=mira; echo password=made-up")).0, [WINDOW]);
     }
 
     fn put(folder: &Path, name: &str, text: &str) {

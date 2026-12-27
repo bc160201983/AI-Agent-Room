@@ -238,7 +238,11 @@ pub struct Sure {
 /// Choosing a project for the app.
 pub struct Follow {
     query: Entity<InputState>,
+    /// GitHub's program wasn't found, so the dialog says how to get it.
+    missing: bool,
     choices: Option<Vec<Choice>>,
+    /// The list could not be read, such as before the user has signed in.
+    unread: bool,
     problem: Option<String>,
     adding: bool,
     /// The room that is connected to the project. Without one its page opens.
@@ -558,7 +562,9 @@ impl RoomWindow {
 
     /// Asks for a project, for the app or for a room.
     fn choose_project(&mut self, room: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search your projects, or paste an address from github.com"));
+        // Looking again keeps what is typed.
+        let typed = if let Some(Dialog::Follow(follow)) = &self.dialog { follow.query.read(cx).value() } else { SharedString::default() };
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search your projects, or paste an address from github.com").default_value(typed));
         cx.subscribe_in(&query, window, |this, state, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => {
                 let text = state.read(cx).value().to_string();
@@ -569,21 +575,39 @@ impl RoomWindow {
         })
         .detach();
         let there = self.github.there;
-        self.open_dialog(Dialog::Follow(Follow { query: query.clone(), choices: (!there).then(Vec::new), problem: None, adding: false, room }), window, cx);
+        self.open_dialog(Dialog::Follow(Follow { query: query.clone(), missing: !there, choices: (!there).then(Vec::new), unread: false, problem: None, adding: false, room }), window, cx);
         if !there {
-            return;
+            // It may have been installed a moment ago.
+            return self.look_for_gh(false, window, cx);
         }
         query.update(cx, |state, cx| state.focus(window, cx));
         self.with_hub(window, cx, |hub| hub.choices(), |this, choices, _, cx| {
             if let Some(Dialog::Follow(follow)) = &mut this.dialog {
                 match choices {
                     Ok(choices) => follow.choices = Some(choices),
-                    Err(problem) => (follow.choices, follow.problem) = (Some(vec![]), Some(problem.to_string())),
+                    Err(problem) => (follow.choices, follow.unread, follow.problem) = (Some(vec![]), true, Some(problem.to_string())),
                 }
             }
             cx.notify();
         });
         self.start_clock(window, cx);
+    }
+
+    /// Looks for GitHub's program again, and goes on with the dialog when it is there now.
+    fn look_for_gh(&mut self, asked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_hub(window, cx, |hub| Ok(hub.there()), move |this, there, window, cx| {
+            let there = there.unwrap_or_default();
+            this.github.there = there;
+            let Some(Dialog::Follow(follow)) = this.dialog.as_mut().filter(|dialog| matches!(dialog, Dialog::Follow(follow) if follow.missing)) else { return cx.notify() };
+            if there {
+                let room = follow.room.clone();
+                this.choose_project(room, window, cx);
+            } else if asked {
+                let how = if cfg!(windows) { "type where.exe gh there to see which folder it is in, and add that folder to PATH in Windows" } else { "quit this app completely and open it again" };
+                follow.problem = Some(format!("The app still can’t find it. If gh works in a terminal, {how}."));
+            }
+            cx.notify();
+        });
     }
 
     fn add_project(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -626,10 +650,11 @@ impl RoomWindow {
 
     pub fn render_follow(&self, follow: &Follow, window: &Window, cx: &Context<Self>) -> AnyElement {
         let title = if follow.room.is_some() { "Connect this room to GitHub" } else { "Add a GitHub project" };
-        if !self.github.there {
+        if follow.missing {
             return dialog(480., title, cx)
-                .child(aside("The app uses GitHub’s own program, gh, so it never sees your password. It isn’t on this computer yet. Install it from cli.github.com, sign in with gh auth login, and open this app again.").text_size(BASE).line_height(px(20.)))
-                .child(div().flex().mt(px(12.)).child(small("get-gh", "Open cli.github.com", false).child("Open cli.github.com").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://cli.github.com")))))
+                .child(aside("The app uses GitHub’s own program, gh, so it never sees your password. The app can’t find it on this computer. Install it from cli.github.com, sign in with gh auth login, and look again.").text_size(BASE).line_height(px(20.)))
+                .children(follow.problem.clone().map(|problem| div().mt(px(8.)).text_size(BASE).line_height(px(20.)).text_color(c(ASKS)).child(problem)))
+                .child(div().flex().gap(px(8.)).mt(px(12.)).child(small("look-for-gh", "Look again", true).child("Look again").on_click(cx.listener(|this, _, window, cx| this.look_for_gh(true, window, cx)))).child(small("get-gh", "Open cli.github.com", false).child("Open cli.github.com").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://cli.github.com")))))
                 .into_any_element();
         }
         let words = follow.query.read(cx).value().trim().to_lowercase();
@@ -641,15 +666,20 @@ impl RoomWindow {
             pressable(("choice", at), repo.to_owned()).flex().items_center().gap(px(12.)).px(px(8.)).py(px(8.)).border_t_1().border_color(c(LINE)).hover(|s| s.bg(c(TINT))).child(icon(glyph::GITHUB, 16.0, MUTED)).child(div().flex_1().min_w_0().child(div().truncate().child(repo.to_owned())).when(!about.is_empty(), |this| this.child(div().truncate().text_size(SMALL).text_color(c(MUTED)).child(about)))).on_click(cx.listener(move |this, _, window, cx| this.add_project(name.clone(), window, cx)))
         };
         let typed = agent_room_engine::github::repo_in(&words).is_some();
+        let unread = follow.unread && !follow.adding;
+        let again = follow.room.clone();
         let mut rows: Vec<Stateful<Div>> = here.iter().map(|repo| row(0, repo, "The project in this room’s folder".into())).collect();
         rows.extend(own.enumerate().map(|(at, choice)| row(at + 1, &choice.repo, if choice.private { format!("Private. {}", choice.about) } else { choice.about.clone() })));
         dialog(520., title, cx)
             .child(well(Input::new(&follow.query).aria_label("Project").prefix(icon(glyph::SEARCH, 14.0, MUTED))).mb(px(8.)))
             .children(follow.problem.clone().map(|problem| div().py(px(6.)).text_size(BASE).line_height(px(19.)).text_color(c(ASKS)).child(problem)))
+            .when(unread, |this| this.child(div().flex().pt(px(2.)).pb(px(8.)).child(small("read-again", "Look again", true).child("Look again").on_click(cx.listener(move |this, _, window, cx| this.choose_project(again.clone(), window, cx))))))
             .child(if follow.adding {
                 waiting("Reading the project…", self.beat).h(px(90.)).into_any_element()
             } else if follow.choices.is_none() && rows.is_empty() {
                 waiting("Looking for your projects…", self.beat).h(px(90.)).into_any_element()
+            } else if rows.is_empty() && unread && !typed {
+                div().into_any_element()
             } else if rows.is_empty() {
                 aside(if typed { "Press Enter to add it." } else { "None of your projects matches. Another one can be added by its address." }).py(px(12.)).into_any_element()
             } else {

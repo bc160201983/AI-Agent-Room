@@ -1041,6 +1041,7 @@ impl Run {
         }
         let project = project_files(&room, &options.project_files);
         let attached = std::iter::once(project).chain(attachments::in_words(files)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        self.forget_setup()?;
         if room.workstream.is_some() {
             self.workstream(&attached, settings)
         } else {

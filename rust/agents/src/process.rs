@@ -180,7 +180,7 @@ fn command(program: &Path, args: &[String]) -> Command {
     } else {
         Command::new(program)
     };
-    if let Some(path) = crate::find::path().filter(|_| !cfg!(windows)) {
+    if let Some(path) = crate::find::path() {
         command.env("PATH", path);
     }
     // The Command Prompt takes the whole line as it is. Quoting it would change what it means.

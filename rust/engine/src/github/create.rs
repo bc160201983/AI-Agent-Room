@@ -155,7 +155,7 @@ fn ignore(folder: &str, rules: &[String]) -> Outcome<()> {
 /// Whether the app may work with Git in a folder now.
 fn free(engine: &Engine, own: &str) -> Outcome<()> {
     if on_path("git").is_none() {
-        return fail("Git isn’t installed on this PC. Get it from git-scm.com, then open the app again.");
+        return fail("Git isn’t installed on this PC. Get it from git-scm.com, then try again.");
     }
     if !Path::new(own).is_dir() {
         return fail("This room’s folder is no longer on the PC.");
@@ -328,7 +328,7 @@ impl Hub {
         // From here on the project exists, so whatever goes wrong is told beside it.
         let sent = first.folder.as_deref().map_or(Ok(()), |folder| {
             settle(folder, &address(&repo))?;
-            super::locked(&self.state).folders.retain(|_, known| known.is_some());
+            super::locked(&self.state).folders.retain(|_, (known, _)| known.is_some());
             self.bring(folder, &first, &repo, &about)
         });
         let known = self.follow(&repo, first.folder.clone()).and_then(|repo| room.map_or(Ok(()), |room| self.connect(room, Some(&repo))));

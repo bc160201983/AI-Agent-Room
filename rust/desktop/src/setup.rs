@@ -258,6 +258,8 @@ impl Setup {
         };
         let place = if branch.is_empty() { "the branch".to_owned() } else { branch };
         let then = self.made_ready(cx).map_or(String::new(), |needs| match (needs, &git.branch, &self.branch) {
+            (Needs::Program, ..) => " Get it from git-scm.com, then open these settings again.".into(),
+            (Needs::Access, ..) => " Run git status in the folder. Git says there what to do.".into(),
             (Needs::Git | Needs::Commit, ..) => " The button puts the project’s files into a first commit. It stays on this PC.".into(),
             (Needs::Saving, None, _) => " Switch to a branch and commit them first.".into(),
             (Needs::Saving, Some(here), BranchMode::GitHub) => format!(" The button commits them to {here}. They go to GitHub with the new branch when the work starts."),
@@ -286,7 +288,9 @@ impl Setup {
     fn branch_hint(&self) -> String {
         let Some(git) = self.git.as_ref().filter(|_| self.folder.is_some()) else { return if self.folder.is_some() { "Looking at the folder…" } else { "Choose the folder first." }.into() };
         let here = git.branch.as_deref().unwrap_or("the current commit");
-        if !git.repo {
+        if let Some(needs) = git.silent {
+            format!("The work goes straight into the folder, because {}. Branches, and agents working at once, need Git.", needs.short())
+        } else if !git.repo {
             "This folder isn’t a Git repository, so the work goes straight into it. Branches, and agents working at once, need Git.".into()
         } else if !git.commits {
             "This repository has no commits yet. Commit once to use branches, or agents working at once.".into()

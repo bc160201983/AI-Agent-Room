@@ -36,10 +36,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FILE: &str = "github.json";
 const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
+/// How long a folder counts as belonging to no project before Git is asked again.
+const ASK_GIT_AGAIN: Duration = Duration::from_secs(30);
 /// More news than this at once is told in one line.
 const TOLD: usize = 3;
 /// GitHub asks for a pause between changes.
@@ -114,7 +116,9 @@ struct State {
     saved: Saved,
     live: HashMap<String, Live>,
     /// The project each folder belongs to.
-    folders: HashMap<String, Option<String>>,
+    folders: HashMap<String, (Option<String>, Instant)>,
+    /// Whether GitHub's program was there when it was last looked for.
+    there: Option<bool>,
     /// Answers to requests from devices, by the name each gave its request. One that asks again, because the answer got
     /// lost, must not post twice.
     done: Vec<(String, Outcome<Value>)>,
@@ -200,6 +204,9 @@ pub struct Beside {
     pub followed: bool,
     /// The user connected the room to the project. Its folder isn’t a copy of the project, so no pull request can come from it.
     pub by_hand: bool,
+    /// Why Git says nothing about the folder, when that is the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub silent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue: Option<Issue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -300,7 +307,7 @@ pub enum Act {
 /// The project that a name or an address means.
 pub fn repo_in(text: &str) -> Option<String> {
     pattern!(PLAIN, r"^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})$");
-    pattern!(ADDRESS, r"(?i)^(?:(?:https?|ssh|git)://(?:[^/@\s]+@)?(?:www\.)?github\.com(?::\d+)?/|(?:[^/@\s]+@)?github\.com[:/])([^/\s]+)/([^/\s?#]+)");
+    pattern!(ADDRESS, r"(?i)^(?:(?:https?|git)://(?:[^/@\s]+@)?(?:www\.)?github\.com(?::\d+)?/|ssh://(?:[^/@\s]+@)?(?:ssh\.|www\.)?github\.com(?:-[\w.-]+)?(?::\d+)?/|(?:[^/@\s]+@)?(?:ssh\.)?github\.com[:/]|[^/@\s]+@github\.com-[\w.-]+:)([^/\s]+)/([^/\s?#]+)");
     let text = text.trim();
     let whole = match ADDRESS.captures(text) {
         Some(found) => format!("{}/{}", &found[1], &found[2]),
@@ -363,7 +370,7 @@ impl Hub {
         let me = self.me.clone();
         let _ = std::thread::Builder::new().name("github".into()).spawn(move || {
             while let Some(hub) = me.upgrade() {
-                if hub.gh.there() {
+                if hub.there() {
                     for line in hub.projects() {
                         let _ = hub.refresh(&line.repo);
                     }
@@ -376,7 +383,18 @@ impl Hub {
 
     /// Whether GitHub's program is on this PC.
     pub fn there(&self) -> bool {
-        self.gh.there()
+        let there = self.gh.there();
+        let before = locked(&self.state).there.replace(there);
+        if before.is_some_and(|before| before != there) {
+            // The window and the phones show it without being asked again.
+            self.tell("");
+        }
+        there
+    }
+
+    /// Settings with which Git signs in as GitHub's program does.
+    pub fn for_git(&self) -> Vec<String> {
+        self.gh.for_git()
     }
 
     fn engine(&self) -> Outcome<Arc<Engine>> {
@@ -603,14 +621,17 @@ impl Hub {
             if let Some(project) = state.saved.projects.iter().find(|project| project.folder.as_deref().is_some_and(|own| same_folder(own, folder))) {
                 return Some(project.repo.clone());
             }
-            if let Some(known) = state.folders.get(folder) {
+            // One that belongs to none can be connected at any time, also outside the app.
+            if let Some((known, at)) = state.folders.get(folder)
+                && (known.is_some() || at.elapsed() < ASK_GIT_AGAIN)
+            {
                 return known.clone();
             }
         }
         let found = Path::new(folder).is_dir().then(|| origin(folder)).flatten().filter(|url| url.to_lowercase().contains("github.com")).and_then(|url| repo_in(&url));
         let mut state = locked(&self.state);
         let found = found.map(|repo| state.saved.projects.iter().find(|project| project.repo.eq_ignore_ascii_case(&repo)).map_or(repo, |project| project.repo.clone()));
-        state.folders.insert(folder.into(), found.clone());
+        state.folders.insert(folder.into(), (found.clone(), Instant::now()));
         found
     }
 
@@ -634,7 +655,7 @@ impl Hub {
     pub fn look_again(&self, room: &Room) -> Option<String> {
         if let Some(folder) = &room.workspace_path {
             let mut state = locked(&self.state);
-            if state.folders.get(folder).is_some_and(Option::is_none) {
+            if state.folders.get(folder).is_some_and(|(known, _)| known.is_none()) {
                 state.folders.remove(folder);
             }
         }
@@ -697,16 +718,17 @@ impl Hub {
         let link = locked(&self.state).saved.rooms.get(&room.id).cloned().unwrap_or_default();
         let followed = self.project(&repo).is_ok();
         let copy = self.is_copy(room.workspace_path.as_deref(), &repo);
+        let folder = room.workspace_path.as_deref().unwrap_or_default();
+        let git = git_info(folder);
+        let silent = git.silent.map(|needs| needs.short().to_owned());
         if !followed {
-            return Ok(Some(Beside { repo, by_hand: !copy, ..Default::default() }));
+            return Ok(Some(Beside { repo, by_hand: !copy, silent, ..Default::default() }));
         }
         let mut overview = self.overview(&repo)?;
         if overview.branch.is_empty() {
             overview = self.refresh(&repo)?;
         }
         let empty = overview.branch.is_empty();
-        let folder = room.workspace_path.as_deref().unwrap_or_default();
-        let git = git_info(folder);
         // A workstream names its branch. Another room works on whatever its folder is on.
         let own = room.workstream.as_ref().and_then(|stream| stream.branch.as_ref()).filter(|branch| branch.mode != BranchMode::Current).and_then(|branch| branch.name.clone());
         // The branches of another project have nothing to do with this one, even when they have the same name.
@@ -723,7 +745,7 @@ impl Hub {
         let new = |known: Option<&Pull>| git.dirty || known.is_none_or(|pull| head(folder).as_ref() != Some(&pull.head)) && ahead(folder, base);
         let can_make = on_it && pull.as_ref().is_none_or(|pull| !pull.line.open) && new(pull.as_ref());
         let open = overview.issues.iter().map(|line| Named { number: line.number, title: line.title.clone() }).collect();
-        Ok(Some(Beside { repo, followed, by_hand: !copy, open, issue, pull, branch, base: overview.branch.clone(), ways: if overview.may_write { overview.ways.clone() } else { vec![] }, uncommitted: if copy && git.dirty { uncommitted(folder) } else { 0 }, can_make, empty: copy && empty }))
+        Ok(Some(Beside { repo, followed, by_hand: !copy, silent, open, issue, pull, branch, base: overview.branch.clone(), ways: if overview.may_write { overview.ways.clone() } else { vec![] }, uncommitted: if copy && git.dirty { uncommitted(folder) } else { 0 }, can_make, empty: copy && empty }))
     }
 
     /// A pull request for the work in a room, for the user to look over.
@@ -875,7 +897,7 @@ impl Hub {
             }
             let lock = engine.git_turn("", &folder);
             let _turn = locked(&lock);
-            act::share(&folder, new)?;
+            act::share(&folder, new, &self.gh.for_git())?;
         }
         let made = act::new_pull(&*self.gh, repo, new)?;
         if let Some(room) = &new.room {

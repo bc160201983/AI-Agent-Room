@@ -631,6 +631,29 @@ fn agents_see_pictures_and_files_the_user_named() {
     assert!(agent_room_engine::files::picture(&project, "tool.dat").unwrap_err().to_string().contains("isn’t text"));
 }
 
+/// Agents were told never to repeat it, also after the user had installed the program or signed in.
+#[test]
+fn a_missing_program_is_no_dead_end() {
+    let stage = Stage::new(|_, _, round| match round {
+        1 => asks("", vec![call("run_command", json!({ "command": "gh-that-is-not-there auth status" }))]),
+        2 => asks("", vec![call("run_command", json!({ "command": "echo 'redirects when not logged in'; echo two; echo broken; exit 3" }))]),
+        _ => says("Done."),
+    });
+    let failed = |command: &str, end: &str| format!("Command \"{command}\" failed (exit 1): {end}");
+    let foreign = failed("cargo test | tail -5", "+ CategoryInfo : ObjectNotFound: (tail:String) [], CommandNotFoundException");
+    let kept = [failed("npm test", "2 tests failed"), "gh auth login did not help".to_owned(), foreign];
+    // Only Windows has no such program.
+    let kept = &kept[..if cfg!(windows) { 3 } else { 2 }];
+    stage.change(|room| {
+        room.auto_commands = Some(true);
+        room.memory.dead_ends = vec![failed("gh auth status", "+ FullyQualifiedErrorId : CommandNotFoundException"), kept[0].clone(), failed("gh pr list", "please run:  gh auth login")];
+        room.memory.dead_ends.extend_from_slice(&kept[1..]);
+    });
+    stage.send("Go").join().unwrap();
+    let ends = stage.room().memory.dead_ends.clone();
+    assert!(ends.len() == kept.len() + 1 && ends[..kept.len()] == *kept && ends[kept.len()].contains("broken"), "{ends:?}");
+}
+
 #[test]
 fn a_command_of_the_user_runs_and_calls_for_help() {
     let stage = Stage::new(|_, part, _| says(&format!("{part} looked at it")));

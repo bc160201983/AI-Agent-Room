@@ -182,7 +182,7 @@ impl RoomWindow {
                         .pt(px(12.))
                         .border_t_1()
                         .border_color(c(LINE))
-                        .child(aside(if folder { "You connected this room yourself. Its folder isn’t a copy of the project, so no pull request can come from here." } else { "You connected this room yourself. It has no folder, so no pull request can come from here." }))
+                        .child(aside(if let Some(why) = &beside.silent { format!("No pull request can come from here, because {why}.") } else if folder { "You connected this room yourself. Its folder isn’t a copy of the project, so no pull request can come from here.".into() } else { "You connected this room yourself. It has no folder, so no pull request can come from here.".into() }))
                         .child(div().flex().ml(px(-8.)).mt(px(4.)).child(self.disconnect(cx))),
                 )
             })

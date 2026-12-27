@@ -10,7 +10,7 @@ use std::time::Duration;
 const USUAL: Duration = Duration::from_secs(45);
 /// Sending the files of a release can take this long.
 const UPLOAD: Duration = Duration::from_secs(3 * 60 * 60);
-const SIGN_IN: &str = "GitHub’s program isn’t signed in on this PC. Run gh auth login in a terminal, then try again.";
+const SIGN_IN: &str = "GitHub’s program isn’t signed in on this PC. Run gh auth login in a terminal, then try again. If gh works there already, quit this app completely and open it again.";
 
 /// Something to ask of GitHub's program.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,27 +32,35 @@ pub trait Gh: Send + Sync {
 }
 
 /// The program on this PC, when there is one.
-pub struct Program(pub Option<PathBuf>);
+pub enum Program {
+    /// The installed one. It is looked for each time, because it can be installed while the app runs.
+    Installed,
+    /// This one or none, for a test.
+    Only(Option<PathBuf>),
+}
 
 impl Program {
-    pub fn find() -> Self {
-        Program(agent_room_agents::find::on_path("gh"))
+    fn path(&self) -> Option<PathBuf> {
+        match self {
+            Program::Installed => agent_room_agents::find::on_path("gh"),
+            Program::Only(path) => path.clone().filter(|path| path.is_file()),
+        }
     }
 }
 
 impl Gh for Program {
     fn there(&self) -> bool {
-        self.0.is_some()
+        self.path().is_some()
     }
 
     fn for_git(&self) -> Vec<String> {
-        let path = self.0.as_ref().map(|path| path.display().to_string().replace('\\', "/")).filter(|path| !path.contains('\''));
+        let path = self.path().map(|path| path.display().to_string().replace('\\', "/")).filter(|path| !path.contains('\''));
         // The empty one takes away the ways to sign in that Git knows already.
         path.map(|path| vec!["credential.helper=".into(), format!("credential.helper=!'{path}' auth git-credential")]).unwrap_or_default()
     }
 
     fn run(&self, call: &Call, cancel: &Cancel) -> Outcome<String> {
-        let Some(program) = &self.0 else { return fail("GitHub’s program, gh, isn’t installed on this PC. Get it from cli.github.com.") };
+        let Some(program) = &self.path() else { return fail("The app can’t find GitHub’s program, gh, on this PC. Get it from cli.github.com, then try again.") };
         let limit = if call.upload { UPLOAD } else { USUAL };
         let env = [("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_SPINNER_DISABLED", "1"), ("NO_COLOR", "1"), ("GH_PAGER", ""), process::ONLY_INSTALLED];
         // Directly and never through a shell, so that nothing in a title or a path is read as a command.

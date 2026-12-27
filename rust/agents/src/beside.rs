@@ -122,6 +122,8 @@ mod system {
             checked(SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32) != 0)?;
             job
         };
+        // It inherits this app's own PATH, and this brings that up to date.
+        crate::find::path();
         let (reader, writer) = io::pipe()?;
         // SAFETY: the pipe is open. Only its end for writing goes to the program.
         checked(unsafe { SetHandleInformation(writer.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } != 0)?;

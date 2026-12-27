@@ -102,7 +102,7 @@ pub(crate) fn keeps_private(folder: &str) -> Outcome<()> {
 }
 
 /// Brings the work in a folder to GitHub, on its branch. Changes that are not committed yet are committed first.
-pub fn share(folder: &str, new: &NewPull) -> Outcome<()> {
+pub fn share(folder: &str, new: &NewPull, settings: &[String]) -> Outcome<()> {
     let git = git_info(folder);
     if !git.committed() {
         return fail("This room’s folder has no Git history to make a pull request from.");
@@ -122,7 +122,7 @@ pub fn share(folder: &str, new: &NewPull) -> Outcome<()> {
     } else if !ahead(folder, &new.base) {
         return fail(format!("Nothing on {branch} is different from {} yet.", new.base));
     }
-    push(folder, branch, &Cancel::new())
+    push(folder, branch, settings, &Cancel::new())
 }
 
 pub fn new_pull(gh: &dyn Gh, repo: &str, new: &NewPull) -> Outcome<u64> {

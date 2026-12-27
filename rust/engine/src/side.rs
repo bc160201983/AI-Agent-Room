@@ -100,6 +100,7 @@ impl Run {
         let system = [
             &format!("You are {} in AI Agent Room. The user is asking you something in a side chat while the main chat continues.", short_label(&agent)),
             "Answer from the notes below and the project files. You cannot change files or instructions here. If the user wants the work itself to change, tell them to write it in the main chat.",
+            crate::lead::ONLY_THE_USER_KNOWS,
             "Be brief and plain.",
             "=== SHARED MEMORY ===", &memory_for_prompt(&room.memory),
             "=== FILE CHANGES ===", &changes(&room),
@@ -140,6 +141,7 @@ impl Run {
             "The user is talking to you directly now, beside the main chat. You are the same orchestrator here: everything you know and said in the work counts, and in the work you will remember what is said here. The work does not wait for this answer.",
             "Answer from what you know, and read project files when you need to. Only the file tools and act_on_it work here. Your rules about planning, giving out tasks and ending the run do not apply to this answer.",
             "When the user asks for a change to the work, such as an instruction, a change to the plan, tasks or agents, or to stop, call act_on_it. It takes their message into the work, where you act on it at your next step. Then say in a sentence what you will do. Do not say it is done yet. If they only ask something, just answer.",
+            crate::lead::ONLY_THE_USER_KNOWS,
             "Be brief and plain.",
         ].join("\n");
         let passed: Mutex<bool> = Mutex::default();

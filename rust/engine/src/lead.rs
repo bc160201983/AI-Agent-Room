@@ -357,12 +357,14 @@ impl Run {
         if rules == Rules::None {
             return parts.join("\n");
         }
+        let on_pc = config.mode == ConnectionMode::Cli && place.folder.is_some();
         let editing = if place.read_only {
-            "4. Workspace is READ-ONLY: do NOT edit files or run mutating commands; inspect relevant files only and present exact targeted diagnosis & patch recommendations.".to_owned()
+            let unseen = if on_pc { format!(" {ONLY_THE_USER_KNOWS}") } else { String::new() };
+            "4. Workspace is READ-ONLY: do NOT edit files or run mutating commands; inspect relevant files only and present exact targeted diagnosis & patch recommendations.".to_owned() + &unseen
         } else {
             // The command-line programs' own tools are off so every change goes through the room. Agents took that for a read-only project.
-            let cli = if config.mode == ConnectionMode::Cli && place.folder.is_some() {
-                " Your CLI’s own edit and shell tools are off on purpose, so it may say it is in plan or read-only mode. That does not apply here: the project is writable through these room tools, and `run_command` runs commands. Never stop or block a task because of plan mode, read-only mode or your role."
+            let cli = if on_pc {
+                " Your CLI’s own edit and shell tools are off on purpose, so it may say it is in plan or read-only mode. That does not apply here: the project is writable through these room tools, and `run_command` runs commands. Never stop or block a task because of plan mode, read-only mode or your role. Git and GitHub’s program `gh` work through `run_command`, with the user’s sign-in. A shell of your own may have no network and no sign-in, so never conclude from it that one is missing or signed out."
             } else { "" };
             format!("4. Change files with `edit_file` for part of a file, `propose_file_edit` for a new file or a full rewrite, `rename_file` and `delete_file`. Read a file before you change it. Keep each change small, and do not use commands to edit files.{cli}")
         };
@@ -768,12 +770,14 @@ impl Run {
                         made_progress = true;
                         self.drop_dead_ends(&command)?;
                     } else {
-                        // Written down, so that teammates don't repeat it.
                         let end: Vec<&str> = output.lines().collect();
                         let end = end[end.len().saturating_sub(2)..].join(" ");
                         let failed = format!("Command \"{command}\" failed (exit {}): {}", ran.exit(), js_start(&end, 140));
-                        self.add_dead_end(&failed)?;
-                        push_dead_end(&mut told, &failed);
+                        // Written down, so that teammates don't repeat it.
+                        if !about_setup(&failed, &output) {
+                            self.add_dead_end(&failed)?;
+                            push_dead_end(&mut told, &failed);
+                        }
                     }
                     let failures = self.engine.count_failures(&format!("{}:{command}", self.room_id), ran.passed());
                     let stuck = !ran.passed() && failures as f64 >= settings.stuck_failure_threshold.max(1.0);
@@ -1074,6 +1078,15 @@ impl Run {
         Ok(ran)
     }
 
+    /// Earlier versions wrote such failures down, and the agents never tried again.
+    pub(crate) fn forget_setup(&self) -> Outcome<()> {
+        let old = |end: &String| about_setup(end, "");
+        if self.room()?.memory.dead_ends.iter().any(old) {
+            self.change_memory(|memory| memory.dead_ends.retain(|end| !old(end)))?;
+        }
+        Ok(())
+    }
+
     /// A command that works again is no longer a dead end.
     fn drop_dead_ends(&self, command: &str) -> Outcome<()> {
         let about = format!("Command \"{command}\" failed (exit ");
@@ -1181,6 +1194,24 @@ impl Run {
 fn waiting(held: &[Held], room: &Room, effort: &Effort) -> Vec<DiffProposal> {
     let saved = room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Pending && effort.changes.contains(&p.id) && !held.iter().any(|h| h.proposal.id == p.id));
     held.iter().map(|h| &h.proposal).chain(saved).cloned().collect()
+}
+
+/// Said to agents that can't run commands on the PC itself.
+pub(crate) const ONLY_THE_USER_KNOWS: &str = "You can’t check here which programs this PC has or whether they are signed in, so don’t say that one, such as `gh`, is missing or signed out, unless the user or a command that ran in the work said so.";
+
+/// Whether a command failed because its program isn't there or isn't signed in. The user can put that right at any time, so
+/// it is no dead end. `output` can be a long test run that has such words in it, so all of it counts only for Git and gh.
+fn about_setup(failed: &str, output: &str) -> bool {
+    pattern!(GITHUB, r"\b(?:gh|git)\b");
+    // Programs of other systems. Nobody adds them to Windows, so agents had better remember that they aren't there.
+    pattern!(ELSEWHERE, r"\b(?:awk|chmod|cut|export|grep|head|sed|tail|touch|tr|uniq|wc|which|xargs)\b");
+    let Some((command, end)) = failed.strip_prefix("Command \"").and_then(|rest| rest.split_once("\" failed (exit ")) else { return false };
+    let says = |text: &str| ["is not recognized", "CommandNotFoundException", "command not found", "gh auth login", "not logged in"].iter().any(|words| text.contains(words));
+    if cfg!(windows) && ELSEWHERE.is_match(command) {
+        return false;
+    }
+    // The shells of macOS and Linux say 127 for a program they don't find.
+    end.starts_with("127)") || says(end) || GITHUB.is_match(command) && says(output)
 }
 
 fn push_dead_end(memory: &mut MemoryState, text: &str) {

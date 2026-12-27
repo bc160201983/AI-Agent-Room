@@ -314,13 +314,15 @@ fn plain_summary(value: Value) -> Value {
 }
 
 /// The judge gets the answers in a random order. And this app tells the orchestrator of a locked project what can be done
-/// there, where the Electron app says that changes are written straight away, so that one line isn't compared.
+/// there, where the Electron app says that changes are written straight away, so that one line isn't compared. Nor is what only this
+/// app says about Git and GitHub's program.
 fn comparable(mut value: Value) -> Value {
     static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new("Proposal [A-Z]").unwrap());
     static LOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\[READ-ONLY: nothing can be changed\]\n)[^\n]*").unwrap());
+    static PROGRAMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \n](Git and GitHub’s program `gh` work through|You can’t check here which programs this PC has|The same goes for one that says Git or `gh`)[^\n]*").unwrap());
     for request in value["asked"].as_object_mut().unwrap().values_mut().flat_map(|v| v.as_array_mut().unwrap()) {
         let system = LOCKED.replace(request["system"].as_str().unwrap(), "$1").into_owned();
-        request["system"] = system.into();
+        request["system"] = PROGRAMS.replace_all(&system, "").into();
         if request["system"].as_str().unwrap().starts_with("Blind Council Judge") {
             for message in request["messages"].as_array_mut().unwrap() {
                 let text = LETTER.replace_all(message["content"].as_str().unwrap(), "Proposal").into_owned();
