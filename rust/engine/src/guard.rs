@@ -12,7 +12,7 @@ use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::Turn;
 use agent_room_core::catalog::short_label;
 use agent_room_core::changes::change_label;
-use agent_room_core::context::{js_len, js_start};
+use agent_room_core::context::{js_end, js_len, js_start};
 use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
@@ -30,6 +30,49 @@ pub(crate) struct Accepted {
     /// Why the work doesn't count, although its check passed.
     pub held: Option<String>,
     pub regression: bool,
+}
+
+/// Said when the work is fine so far, but nobody was there to review it.
+const NOBODY: &str = "No other agent could review it.";
+
+/// A long text without its middle. The start of a review names the first problems, so it stays.
+pub(crate) fn both_ends(text: &str, most: usize) -> String {
+    if js_len(text) <= most {
+        return text.into();
+    }
+    format!("{}\n…[The middle was cut.]…\n{}", js_start(text, most / 3 * 2), js_end(text, most / 3))
+}
+
+/// Whether finished work was refused for want of a reviewer, which its agent can't do anything about.
+pub(crate) fn unreviewed(gate: Option<&TaskGate>) -> bool {
+    gate.is_some_and(|g| g.held == Some(true) && g.review.is_none() && g.detail.ends_with(NOBODY))
+}
+
+/// Who does a task: the agent that was chosen, or somebody else when its work was refused too often. None when nobody
+/// is left. For this one task it goes past the parts the user gave the agents.
+pub(crate) fn next_coder(plan: &Plan, task: &WorkstreamTask, wanted: &AgentChoice) -> Option<AgentChoice> {
+    if !is_out(task, wanted, &plan.agents) {
+        return Some(wanted.clone());
+    }
+    // Whoever reviews goes on reviewing when somebody else is there to build.
+    let reviewer = plan.rules.as_ref().and_then(|r| r.reviewer.as_ref()).map(|r| &r.provider_id).or(task.gate.as_ref().and_then(|g| g.review.as_ref()).map(|r| &r.reviewer_provider));
+    let mut others: Vec<&AgentChoice> = plan.agents.iter().filter(|a| a.provider_id != wanted.provider_id && !is_out(task, a, &plan.agents)).collect();
+    others.sort_by_key(|a| Some(&a.provider_id) == reviewer);
+    suited(plan.rules.as_ref(), others.into_iter(), &Duty::Build).first().map(|a| (*a).clone())
+}
+
+/// What the room shows when the app gives a task to somebody else.
+pub(crate) fn handed_on(from: &ProviderId, to: &ProviderId) -> String {
+    format!("{} was refused twice, {} takes over", short_label(from), short_label(to))
+}
+
+/// Why the app no longer gives out a task.
+pub(crate) const STOPPED_TRYING: &str = "The app stopped trying, because every agent’s work on it was refused at least twice.";
+
+/// Whether something in the project changed for a task.
+pub(crate) fn changed_for(room: &Room, task: &str) -> bool {
+    let mut ids = room.messages.iter().filter(|m| about_task(m, task)).flat_map(|m| m.diff_proposal_ids.iter().flatten());
+    ids.any(|id| room.diff_proposals.iter().any(|p| p.id == *id && p.status == ProposalStatus::Applied))
 }
 
 /// A project measured once.
@@ -67,6 +110,12 @@ pub(crate) fn duty_words(rules: Option<&StreamRules>, agent: &ProviderId) -> &'s
     }
 }
 
+/// Whether something has to be built after too many tasks that only looked. Not where nothing can be changed, or where
+/// finding out is the goal.
+pub(crate) fn builds_come_first(plan: &Plan) -> bool {
+    plan.changes && plan.rules.as_ref().is_some_and(|r| r.only_looking != Some(true))
+}
+
 /// What the orchestrator is told about the rules.
 pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
     let Some(rules) = &plan.rules else { return vec![] };
@@ -85,7 +134,13 @@ pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
         parts.push("- Another agent than the one that did the work reviews every task with changes. Its objections go back to the agent by themselves.".into());
     }
     if *rules.retries > 0.0 {
-        parts.push(format!("- A task that isn’t accepted is tried again by itself up to {} times, from the second time by another agent when there is one. When you get it back after that, change the approach instead of repeating it.", *rules.retries));
+        parts.push(format!("- A task that isn’t accepted is tried again by itself up to {} times. When you get it back after that, change the approach instead of repeating it.", *rules.retries));
+    }
+    if plan.agents.len() > 1 {
+        parts.push("- An agent whose work on a task was refused twice doesn’t get that task again. The app gives it to another agent, also when you name the first one, and somebody else than the one that did the work reviews it. When everybody was refused twice, the app stops trying and you ask the user.".into());
+    }
+    if builds_come_first(plan) {
+        parts.push(format!("- Building comes before testing. Say with run_task’s kind what a task is for. After {MOST_LOOKS} finished tasks in a row that only looked, tested or measured, run_task refuses another one while something that builds could start. Don’t make a task of its own for checking a change: the agent that makes it measures it too."));
     }
     if let Some(benchmark) = &rules.benchmark {
         parts.push(format!("- The benchmark `{}` measures the project{}. Results more than {}% worse than before are not accepted. Use run_benchmark to measure at other times.", benchmark.command, if benchmark.every_task { " after each task that changes files" } else { "" }, *benchmark.tolerance));
@@ -145,11 +200,11 @@ impl Run {
                     if review.verdict == Verdict::Approved {
                         accepted.proof.push(proof(ProofKind::Review, format!("Approved by {}", short_label(&review.reviewer_provider))));
                     } else if plan.review {
-                        accepted.held = Some(format!("{} did not approve it:\n{}", short_label(&review.reviewer_provider), end_of(review.comments.trim(), 2500)));
+                        accepted.held = Some(format!("{} did not approve it:\n{}", short_label(&review.reviewer_provider), both_ends(review.comments.trim(), 12_000)));
                     }
                     accepted.review = Some(review);
                 }
-                None if plan.review => accepted.held = Some("No other agent could review it.".into()),
+                None if plan.review => accepted.held = Some(NOBODY.into()),
                 None => {}
             }
         }
@@ -186,14 +241,16 @@ impl Run {
             format!("The task ({}): {}\n{}", task_name(task), task.title, task.details),
             format!("What {} reported:\n{}", short_label(by), js_start(&report, 8000)),
             format!("The changes, oldest first:\n{}", diffs.join("\n\n")),
-        ].join("\n\n");
+            // Otherwise every new review finds something else, and the work never ends.
+            task.refused.as_ref().and_then(|list| list.last()).map(|r| format!("Earlier work on this task was refused:\n{}\n\nCheck whether that was put right. Something new is only a reason to refuse when it makes the work wrong.", r.why)).unwrap_or_default(),
+        ].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         for reviewer in self.reviewers(by, plan, settings)? {
             let settings = agent_room_core::workstream::with_choice(settings, &reviewer);
             self.status(format!("{} · {} reviews", task_name(task), short_label(&reviewer.provider_id)));
             let step = log.start(&reviewer.provider_id, WorkKind::Review, &format!("{} · {}", task_name(task), task.title));
             let route = Route { single: true, purpose: Purpose::Review, ..Default::default() };
             let answer = self.inspect(Some(folder), &reviewer.provider_id, &settings, &route, &Seen { log: Some(log), ..Default::default() }, &|_| Prompt {
-                system: "You review the work of another agent. You did not do this work, so judge it on its own: read the changed files and what depends on them. Look for mistakes, missing parts of the task, broken behavior and missing tests. Do not ask for more than the task needs. The first line of your answer must be exactly VERDICT: APPROVED or VERDICT: CHANGES_REQUESTED. Then give the reasons, and for each problem the file and what to change.".into(),
+                system: "You review the work of another agent. You did not do this work, so judge it on its own: read the changed files and what depends on them. Look for mistakes, missing parts of the task, broken behavior and missing tests. Do not ask for more than the task needs. Refuse only for something that makes the work wrong, breaks something, or leaves out a part of the task. Anything smaller is a remark and no reason to refuse: style, naming, wording, precautions for cases that can’t happen here, or polish on a script that only helped along the way. Name every reason to refuse in this one review. The first line of your answer must be exactly VERDICT: APPROVED or VERDICT: CHANGES_REQUESTED. Then give the reasons, and for each problem the file and what to change. Put remarks last, under “Remarks”.".into(),
                 messages: vec![Turn::user(question.clone())],
                 ..Default::default()
             }, None);
@@ -213,7 +270,7 @@ impl Run {
             // An incomplete review may be missing the problems it was about to list.
             let first = answer.reply.text.trim().lines().next().unwrap_or_default().trim().trim_matches('*');
             let verdict = if first == "VERDICT: APPROVED" && !answer.reply.truncated { Verdict::Approved } else { Verdict::ChangesRequested };
-            step.done(if verdict == Verdict::Approved { "Approved" } else { "Changes requested" });
+            step.end_with(if verdict == Verdict::Approved { "Approved" } else { "Changes requested" }, StepState::Done, Evidence { output: Some(both_ends(answer.reply.text.trim(), 6000)), ..Default::default() });
             return Ok(Some(DiffReview { verdict, reviewer_provider: answer.provider, reviewer_model: answer.model, timestamp: now_ms().into(), comments: answer.reply.text, ..Default::default() }));
         }
         Ok(None)
@@ -382,6 +439,8 @@ impl Run {
         let who: Vec<&str> = answered.iter().map(|e| short_label(&e.provider_id)).collect();
         self.change_task(&task.id, |t| {
             t.status = TaskStatus::Done;
+            // A Council advises. It changes nothing.
+            t.kind = plan.changes.then_some(TaskKind::Look);
             t.result = Some(js_start(&words, 4000).into());
             t.proof = Some(vec![proof(ProofKind::Answer, format!("{} answered{}", who.join(", "), council.synthesis.as_ref().map(|s| format!(", {} compared the answers", short_label(&s.provider_id))).unwrap_or_default()))]);
             t.cost_usd = round6(*t.cost_usd + written.cost_usd.map_or(0.0, |n| *n)).into();
@@ -393,7 +452,7 @@ impl Run {
     /// Gives a task to an agent under the room's rules: planned first when wanted, tried again when it isn't accepted,
     /// and taken back when it stays broken.
     pub(crate) fn run_guarded(&self, task: &WorkstreamTask, instructions: &str, choice: &AgentChoice, mode: TaskMode, plan: &Plan, settings: &AppSettings) -> Outcome<String> {
-        let Some(rules) = plan.rules.clone() else { return self.run_task(task, instructions, choice, plan, settings, None) };
+        let Some(rules) = plan.rules.clone() else { return self.run_plain(task, instructions, choice, plan, settings) };
         if mode == TaskMode::Council && plan.agents.len() > 1 {
             return self.council_task(task, instructions, plan, settings);
         }
@@ -413,36 +472,95 @@ impl Run {
             let mut tries = 0;
             loop {
                 let now = self.room()?.tasks().iter().find(|t| t.id == task.id).cloned().unwrap_or_else(|| task.clone());
-                let report = self.run_task(&now, &words, &choice, &plan, settings, Some(&mut kept))?;
+                let report = match self.turn(&now, &words, &choice, &plan, settings, Some(&mut kept))? {
+                    Turned::Report(report) => report,
+                    Turned::Moved(to) => {
+                        words = moved_words(&base, &choice.provider_id);
+                        choice = to;
+                        continue;
+                    }
+                };
                 let room = self.room()?;
                 let Some(after) = room.tasks().iter().find(|t| t.id == task.id) else { return Ok(report) };
                 if after.status == TaskStatus::Done {
                     return Ok(if tries > 0 { format!("{report}\n\nIt was accepted after {tries} automatic {}.", if tries == 1 { "retry" } else { "retries" }) } else { report });
                 }
-                // An agent can't do anything about a change of the user's that is in the way.
-                let refused = after.gate.as_ref().is_some_and(|g| g.detail.ends_with(WAITS));
-                if tries >= *rules.retries as usize || refused || self.halted(&plan).is_some() {
+                // Its agent said what is left, or used all its steps on a part of it. The orchestrator decides how it goes on.
+                if after.status == TaskStatus::Todo && after.gate.is_none() && report.contains(SAYS_LEFT) {
+                    return Ok(report);
+                }
+                // An agent can't do anything about a change of the user's that is in the way, or a reviewer that is missing.
+                let refused = after.gate.as_ref().is_some_and(|g| g.detail.ends_with(WAITS)) || unreviewed(after.gate.as_ref());
+                let next = next_coder(&plan, after, &choice);
+                // Handing it to somebody else is what helps against a loop, so it doesn't count as one more of the same.
+                let takes_over = *rules.retries > 0.0 && next.as_ref().is_some_and(|next| next.provider_id != choice.provider_id);
+                if tries >= *rules.retries as usize && !takes_over || next.is_none() || refused || self.halted(&plan).is_some() {
                     return self.give_up(after, report, tries, &plan, &rules, kept.is_some());
                 }
                 tries += 1;
                 self.change_task(&task.id, |t| t.tries = Some((tries as f64).into()))?;
                 let why = after.result.clone().unwrap_or_default();
                 // The same agent may correct itself once. After that, or when it couldn't work at all, another one tries.
-                if tries > 1 || after.status == TaskStatus::Blocked {
-                    let other = suited(Some(&rules), plan.agents.iter().filter(|a| a.provider_id != choice.provider_id), &Duty::Build).first().map(|a| (*a).clone());
-                    if let Some(other) = other {
+                if let Some(next) = next.filter(|_| takes_over) {
+                    self.show_change(task, &choice.provider_id, &next.provider_id, &handed_on(&choice.provider_id, &next.provider_id))?;
+                    choice = next;
+                } else if tries > 1 || after.status == TaskStatus::Blocked {
+                    let others = plan.agents.iter().filter(|a| a.provider_id != choice.provider_id && !is_out(after, a, &plan.agents));
+                    if let Some(other) = suited(Some(&rules), others, &Duty::Build).first().map(|a| (*a).clone()) {
                         choice = other;
                     }
                 }
-                words = format!("{base}\n\nThis is automatic retry {tries} of {}. The last try was not accepted:\n{}\nCorrect exactly that, then check it.", *rules.retries, end_of(&why, 4000));
+                words = format!("{base}\n\nThis is automatic retry {tries} of {}. The last try was not accepted:\n{}\nCorrect exactly that, then check it.", tries.max(*rules.retries as usize), both_ends(&why, 12_000));
             }
         })();
         if let Some(copy) = kept {
             // Stopped, paused, out of time or failed before it was finished: what it has made stays for the next run.
-            let open = result.is_err() || self.engine.room(&self.room_id).is_ok_and(|room| room.tasks().iter().any(|t| t.id == task.id && (t.status == TaskStatus::Todo || t.gate.is_none())));
+            let open = result.is_err() || self.engine.room(&self.room_id).is_ok_and(|room| room.tasks().iter().any(|t| t.id == task.id && (t.status == TaskStatus::Todo || t.gate.is_none() || unreviewed(t.gate.as_ref()))));
             if open { self.keep_work(task, &plan, &copy) } else { self.drop_copy(&plan, &copy) }
         }
         result
+    }
+
+    /// Without rules nothing is tried again by itself, but the user can still give the task to somebody else.
+    fn run_plain(&self, task: &WorkstreamTask, instructions: &str, choice: &AgentChoice, plan: &Plan, settings: &AppSettings) -> Outcome<String> {
+        let (mut choice, mut words) = (choice.clone(), instructions.to_owned());
+        loop {
+            match self.turn(task, &words, &choice, plan, settings, None)? {
+                Turned::Report(report) => return Ok(report),
+                Turned::Moved(to) => {
+                    words = moved_words(instructions, &choice.provider_id);
+                    choice = to;
+                }
+            }
+        }
+    }
+
+    /// One turn of an agent on a task. The user can end it alone, to give the task to somebody else.
+    fn turn(&self, task: &WorkstreamTask, words: &str, choice: &AgentChoice, plan: &Plan, settings: &AppSettings, kept: Option<&mut Option<TaskCopy>>) -> Outcome<Turned> {
+        let (cancel, _following) = self.cancel.child();
+        let held = self.engine.hold_task(&self.room_id, &task.id, cancel.clone());
+        match (Run { cancel, ..self.clone() }).run_task(task, words, choice, plan, settings, kept) {
+            Err(Trouble::Stopped) if self.check().is_ok() => {
+                let Some(to) = held.next() else { return Err(Trouble::Stopped) };
+                // Its work had gone in at the last moment, so there is nothing left to give away.
+                if self.room()?.tasks().iter().any(|t| t.id == task.id && t.status == TaskStatus::Done) {
+                    return Ok(Turned::Report(format!("{} is marked done. Check it now. If it is not right, run it again with corrections.", task_name(task))));
+                }
+                self.engine.end_turn(self, &task.id, &to.provider_id)?;
+                Ok(Turned::Moved(to))
+            }
+            result => result.map(Turned::Report),
+        }
+    }
+
+    /// Shows under an agent's last work on a task what the app did about it.
+    fn show_change(&self, task: &WorkstreamTask, by: &ProviderId, to: &ProviderId, words: &str) -> Outcome<()> {
+        let room = self.room()?;
+        let Some(reply) = room.messages.iter().rev().find(|m| crate::stream::on_task(m, &task.id)).cloned() else { return Ok(()) };
+        let reply: Live = Arc::new(reply.into());
+        self.track(&reply, Some(&task.id), None).did(by, WorkKind::Handoff, short_label(to), words);
+        self.status(format!("{} · {words}", task_name(task)));
+        self.update(&reply).map(drop)
     }
 
     /// The tries are used up. Work that broke the check goes back out, and the task waits for another idea.
@@ -452,7 +570,7 @@ impl Run {
         let mut taken_back = String::new();
         if in_copy {
             // Its changes were never in the project. Work that never got as far as its check is kept.
-            if halted.is_none() && task.gate.is_some() {
+            if halted.is_none() && task.gate.is_some() && !unreviewed(task.gate.as_ref()) {
                 let changes = self.task_changes(&task.id)?;
                 self.withdraw(&changes, "It was not accepted, so it did not go in.")?;
             }
@@ -463,10 +581,15 @@ impl Run {
             return Ok(format!("{report}{tried}\n\n{why} The task stays on the list."));
         }
         let why = task.result.clone().unwrap_or_default();
+        let nobody = all_out(task, &plan.agents);
+        let stopped = if nobody { format!("{STOPPED_TRYING} Say how to go on, or put another agent on the team.\n") } else { String::new() };
         self.change_task(&task.id, |t| {
             t.status = TaskStatus::Blocked;
-            t.result = Some(js_start(&format!("Not accepted after {} tries.{taken_back}\n{why}", tries + 1), 4000).into());
+            t.result = Some(both_ends(&format!("{stopped}Not accepted after {} tries.{taken_back}\n{why}", tries + 1), 12_000));
         })?;
+        if nobody {
+            return Ok(format!("{report}{tried}{taken_back}\n\n{STOPPED_TRYING} {ASK_THE_USER}"));
+        }
         Ok(format!("{report}{tried}{taken_back}\n\nThe task is blocked now. Change the approach, split it, or tell the user what is needed."))
     }
 
@@ -539,6 +662,23 @@ impl Run {
         let Some(commit) = commit else { return Ok(()) };
         self.change_stream(|s| s.checked = Some(Checked { command: plan.check.clone(), commit, passed, at: now_ms().into(), ..Default::default() })).map(drop)
     }
+}
+
+/// What became of an agent's turn on a task.
+enum Turned {
+    Report(String),
+    /// The user gave the task to this agent meanwhile.
+    Moved(AgentChoice),
+}
+
+/// Part of a report on a task that its agent says is not finished.
+pub(crate) const SAYS_LEFT: &str = "is not finished. The agent says what is left:";
+
+/// What the orchestrator is told about a task that nobody on the team is left for.
+pub(crate) const ASK_THE_USER: &str = "Don’t give it out again in the same form. Go on with the other tasks first. Then tell the user in plain words what keeps going wrong with it, and ask one clear question about how to go on.";
+
+fn moved_words(instructions: &str, from: &ProviderId) -> String {
+    format!("{instructions}\n\nThe user gave you this task while {} was working on it. Go on from what is there already.", short_label(from))
 }
 
 /// A command that worked and says something about the work. The app's own Git steps don't.

@@ -345,6 +345,8 @@ impl RoomWindow {
     /// Stops the work, puts the new version in place and opens it.
     pub fn restart_to_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(app) = self.app_updates.clone() else { return };
+        // Agents at work are asked about first, and the answer comes back here.
+        self.updating = true;
         if !self.may_close(window, cx) {
             return;
         }
@@ -355,7 +357,11 @@ impl RoomWindow {
                 cx.set_restart_path(program);
                 cx.restart();
             }
-            Err(problem) => self.tell(problem, cx),
+            Err(problem) => {
+                // The agents have stopped, but the app stays open with the version it has.
+                (self.leaving, self.updating) = (false, false);
+                self.tell(problem, cx);
+            }
         }
     }
 }

@@ -118,7 +118,15 @@ impl Host for Real {
 
 /// A copy that was built here and not installed.
 fn from_source() -> bool {
-    cfg!(debug_assertions) || std::env::current_exe().is_ok_and(|own| own.components().any(|part| part.as_os_str() == "target"))
+    cfg!(debug_assertions) || std::env::current_exe().is_ok_and(|own| built_here(&own))
+}
+
+/// Cargo puts what it builds into target/debug and target/release, or into target/<system>/release. A copy that
+/// someone put beside those to work with is a program like any other, so it updates itself.
+fn built_here(own: &Path) -> bool {
+    let parts: Vec<_> = own.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+    let Some(at) = parts.iter().rposition(|part| part == "target") else { return false };
+    parts[at + 1..].iter().any(|part| matches!(part.as_ref(), "debug" | "release"))
 }
 
 struct Inner {
@@ -324,6 +332,20 @@ mod tests {
 
     fn said(heard: &Mutex<Vec<News>>) -> usize {
         heard.lock().unwrap().iter().filter(|news| matches!(news, News::Say(..))).count()
+    }
+
+    #[test]
+    fn a_copy_beside_the_builds_updates_itself() {
+        for (own, built) in [
+            ("/code/rust/target/release/agent-room-desktop.exe", true),
+            ("/code/rust/target/debug/deps/agent-room-desktop.exe", true),
+            ("/code/rust/target/aarch64-apple-darwin/release/agent-room-desktop", true),
+            ("/code/rust/target/shipping/agent-room-desktop.exe", false),
+            ("/programs/AI Agent Room Rust/AI Agent Room.exe", false),
+            ("/release/AI Agent Room.exe", false),
+        ] {
+            assert_eq!(built_here(Path::new(own)), built, "{own}");
+        }
     }
 
     #[test]

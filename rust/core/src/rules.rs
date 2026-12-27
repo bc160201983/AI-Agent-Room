@@ -42,6 +42,77 @@ pub fn missing_proof(rules: &StreamRules, check: &str, changed: bool, proof: &[P
     proof.is_empty().then_some("nothing shows what was done: no file was read, no command worked and no team answered")
 }
 
+/// After this many refusals of an agent's work on a task, somebody else does it.
+pub const MOST_REFUSALS: usize = 2;
+/// This many tasks in a row may only look, test or measure. Then something has to be built.
+pub const MOST_LOOKS: usize = 2;
+/// Refusals that are kept for one task.
+const KEPT_REFUSALS: usize = 20;
+
+fn refusals<'a>(task: &'a WorkstreamTask, agent: &'a AgentChoice) -> impl Iterator<Item = &'a Refusal> {
+    task.refused.iter().flatten().filter(|r| r.agent == agent.provider_id && r.model == agent.model)
+}
+
+/// Whether an agent's work on a task was refused so often that somebody else has to do it. Another model of it counts
+/// as somebody else. An agent that works alone gets twice as many tries, because nobody can take over.
+pub fn is_out(task: &WorkstreamTask, agent: &AgentChoice, team: &[AgentChoice]) -> bool {
+    refusals(task, agent).count() >= if team.len() > 1 { MOST_REFUSALS } else { MOST_REFUSALS * 2 }
+}
+
+/// Whether nobody on the team is left for a task.
+pub fn all_out(task: &WorkstreamTask, team: &[AgentChoice]) -> bool {
+    !team.is_empty() && team.iter().all(|agent| is_out(task, agent, team))
+}
+
+pub fn refuse(task: &mut WorkstreamTask, agent: &AgentChoice, why: &str) {
+    let list = task.refused.get_or_insert_default();
+    list.push(Refusal { agent: agent.provider_id.clone(), model: agent.model.clone(), why: js_start(why, 6000).into(), at: now_ms().into(), ..Default::default() });
+    let extra = list.len().saturating_sub(KEPT_REFUSALS);
+    list.drain(..extra);
+}
+
+/// What a task is for. Without a word about it, its title says so.
+pub fn task_kind(task: &WorkstreamTask) -> TaskKind {
+    pattern!(LOOKS, r"(?i)^\W*(re-?)?(analy[sz]e|assess|audit|benchmark|break down|capture|check|compare|confirm|determine|diagnose|discover|evaluate|examine|explain|explore|find|identify|inspect|investigate|locate|look|map|measure|observe|profile|prove|read|reproduce|research|review|run|study|survey|test|time|trace|understand|validate|verify)\b");
+    pattern!(BUILDS, r"(?i)\b(and|then|,|&|\+)\s+(then\s+)?(add|apply|build|change|correct|create|fix|implement|improve|make|reduce|remove|repair|replace|rewrite|shorten|speed up|update|write)\b");
+    match &task.kind {
+        Some(kind) if kind.known() => kind.clone(),
+        _ if LOOKS.is_match(&task.title) && !BUILDS.is_match(&task.title) => TaskKind::Look,
+        _ => TaskKind::Build,
+    }
+}
+
+/// How many finished tasks built something, how many only looked, and how many of those came last in a row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub built: usize,
+    pub looked: usize,
+    pub in_a_row: usize,
+}
+
+pub fn progress(tasks: &[WorkstreamTask]) -> Progress {
+    let mut done: Vec<&WorkstreamTask> = tasks.iter().filter(|t| t.status == TaskStatus::Done).collect();
+    done.sort_by(|a, b| a.finished_at.map_or(0.0, |t| *t).total_cmp(&b.finished_at.map_or(0.0, |t| *t)));
+    let looked = |t: &&&WorkstreamTask| task_kind(t) == TaskKind::Look;
+    let looks = done.iter().filter(looked).count();
+    Progress { built: done.len() - looks, looked: looks, in_a_row: done.iter().rev().take_while(looked).count() }
+}
+
+/// The tasks that build something and could start now, when a task that only looks has to wait for one of them. Empty
+/// when it may go ahead: nothing was only looked at too often, or somebody is building already.
+pub fn builds_first<'a>(tasks: &'a [WorkstreamTask], task: &WorkstreamTask, team: &[AgentChoice]) -> Vec<&'a WorkstreamTask> {
+    let builds = |t: &&WorkstreamTask| t.id != task.id && task_kind(t) == TaskKind::Build;
+    if progress(tasks).in_a_row < MOST_LOOKS || tasks.iter().any(|t| builds(&t) && t.status == TaskStatus::Doing) {
+        return vec![];
+    }
+    // What the building tasks wait for has to be done first, also when it only looks.
+    let open: Vec<&WorkstreamTask> = tasks.iter().filter(builds).filter(|t| t.status == TaskStatus::Todo && !all_out(t, team)).collect();
+    if open.iter().any(|t| waits_for(tasks, t).iter().any(|w| w.id == task.id)) {
+        return vec![];
+    }
+    open.into_iter().filter(|t| waits_for(tasks, t).is_empty()).collect()
+}
+
 /// Takes "after 1, 2" from the end of a task's line. Returns the rest and the numbers.
 pub fn split_after(text: &str) -> (String, Vec<Num>) {
     pattern!(AFTER, r"(?i)[\s|(\[,;.]*\b(?:after|depends on|needs)\s*:?\s*((?:task-)?[0-9]+(?:\s*(?:,|and|&)\s*(?:task-)?[0-9]+)*)\s*[)\].]*\s*$");
@@ -120,6 +191,54 @@ mod tests {
         assert_eq!(missing_proof(&strict, "npm test", false, &has(&[ProofKind::Read])), None);
         assert!(missing_proof(&strict, "", false, &[]).is_some());
         assert_eq!(missing_proof(&StreamRules::default(), "", true, &[]), None);
+    }
+
+    #[test]
+    fn counts_refusals_for_each_coder() {
+        let agent = |id: ProviderId, model: &str| AgentChoice { provider_id: id, model: model.into(), ..Default::default() };
+        let (claude, gemini) = (agent(ProviderId::Claude, "opus"), agent(ProviderId::Gemini, "pro"));
+        let mut task = WorkstreamTask::default();
+        refuse(&mut task, &claude, "No tests");
+        refuse(&mut task, &gemini, "No tests");
+        let team = [claude.clone(), gemini.clone()];
+        assert!(!is_out(&task, &claude, &team) && !all_out(&task, &team));
+        refuse(&mut task, &claude, "Still no tests");
+        assert!(is_out(&task, &claude, &team) && !is_out(&task, &gemini, &team) && !is_out(&task, &agent(ProviderId::Claude, "sonnet"), &team));
+        assert!(!all_out(&task, &team[..1]), "alone it gets more tries");
+        refuse(&mut task, &gemini, "Still no tests");
+        assert!(all_out(&task, &team) && !all_out(&task, &[]));
+        for _ in 0..40 {
+            refuse(&mut task, &claude, &"x".repeat(9000));
+        }
+        assert!(task.refused.as_ref().is_some_and(|list| list.len() == KEPT_REFUSALS && list[0].why.len() == 6000));
+    }
+
+    #[test]
+    fn building_comes_before_more_testing() {
+        let task = |number: f64, title: &str, status: TaskStatus| WorkstreamTask { id: number.to_string(), number: number.into(), title: title.into(), finished_at: (status == TaskStatus::Done).then(|| number.into()), status, ..Default::default() };
+        for title in ["Measure the GPU dependency limit", "Break down the draw thread's CPU time", "Test a clean pipeline cache", "Check whether the threads set the pace", "**Time** each stage", "Re-run the test"] {
+            assert_eq!(task_kind(&task(1.0, title, TaskStatus::Todo)), TaskKind::Look, "{title}");
+        }
+        for title in ["Implement the best GPU-side fix", "Shorten the draw worker", "Find and fix the crash", "Keep the cache from outgrowing its limit", "Add tests for the cart", "Timeline view", "Checkout page"] {
+            assert_eq!(task_kind(&task(1.0, title, TaskStatus::Todo)), TaskKind::Build, "{title}");
+        }
+        assert_eq!(task_kind(&WorkstreamTask { kind: Some(TaskKind::Look), ..task(1.0, "Build a diagnostic", TaskStatus::Todo) }), TaskKind::Look);
+        let mut tasks = vec![task(1.0, "Build it", TaskStatus::Done), task(3.0, "Measure it", TaskStatus::Done), task(2.0, "Test it", TaskStatus::Done), task(4.0, "Shorten it", TaskStatus::Todo), task(5.0, "Time it", TaskStatus::Todo), task(6.0, "Reduce it", TaskStatus::Todo)];
+        assert_eq!(progress(&tasks), Progress { built: 1, looked: 2, in_a_row: 2 });
+        let first = |tasks: &[WorkstreamTask]| builds_first(tasks, &tasks[4], &[]).iter().map(|t| *t.number).collect::<Vec<_>>();
+        assert_eq!(first(&tasks), [4.0, 6.0]);
+        // One that waits for something else can't start, and what a task that builds waits for may go ahead.
+        tasks[5].after = Some(vec![4.0.into()]);
+        assert_eq!(first(&tasks), [4.0]);
+        tasks[3].after = Some(vec![5.0.into()]);
+        assert!(first(&tasks).is_empty());
+        // Somebody is building, so others can test beside it.
+        tasks[3].after = None;
+        tasks[5].status = TaskStatus::Doing;
+        assert!(first(&tasks).is_empty());
+        tasks[5].status = TaskStatus::Todo;
+        tasks.push(task(7.0, "Remove it", TaskStatus::Done));
+        assert!(first(&tasks).is_empty());
     }
 
     #[test]

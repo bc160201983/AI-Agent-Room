@@ -7,16 +7,17 @@ use crate::format::{moment, plural, usd};
 use crate::glyphs as glyph;
 use crate::icons::{icon, mark, mark_tile, sign, spinner, state_icon};
 use crate::inspector::Panel;
-use crate::menu::small;
+use crate::menu::{Item, Menu, sheet, small, title};
 use crate::tasks::{gate_text, proof_glyph, state_hue, state_title};
 use crate::text::answer;
 use crate::theme::*;
-use crate::window::{Dialog, OVER, RoomWindow, heading, icon_button, mono};
+use crate::window::{Dialog, OVER, RoomWindow, heading, icon_button, mono, tip};
 use agent_room_core::catalog::short_label;
 use agent_room_core::model::*;
 use agent_room_core::work::duration;
 use agent_room_core::workstream::*;
 use gpui_kit::base::SelectableText;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -216,6 +217,12 @@ impl RoomWindow {
             let text = self.answer_text(&format!("review-{id}"), &words);
             parts.push(div().child(heading(title)).when(!words.is_empty(), |this| this.child(answer(SharedString::from(format!("review-{id}")), text, 14.0, cx))));
         }
+        // The last reason is often the result already.
+        for (at, refusal) in task.refused.as_deref().unwrap_or_default().iter().enumerate().rev().filter(|(_, r)| !result.as_ref().is_some_and(|told| told.contains(r.why.trim()))).take(4) {
+            let why: Vec<&str> = refusal.why.lines().filter(|line| !line.trim_start().starts_with("VERDICT")).collect();
+            let text = self.answer_text(&format!("refused-{id}-{at}"), &why.join("\n"));
+            parts.push(part(format!("Why {}’s work was refused · {}", short_label(&refusal.agent), moment(*refusal.at)).into(), answer(SharedString::from(format!("refused-{id}-{at}")), text, 14.0, cx).into_any_element()));
+        }
         let several = work.len() > 1;
         for (n, message) in work.iter().enumerate() {
             let changes: Vec<usize> = message.diff_proposal_ids.iter().flatten().filter_map(|id| room.diff_proposals.iter().position(|p| p.id == *id)).collect();
@@ -271,6 +278,7 @@ impl RoomWindow {
                         this.show_message(&message, cx);
                     }))
                 }))
+                .children(self.give_menu("task", &room, task, cx))
                 .when(own, |this| {
                     let on = room.workstream.is_some();
                     let words = if on { "Ask the orchestrator about it" } else { "Write a message about it" };
@@ -330,6 +338,38 @@ impl RoomWindow {
                 )
         }).collect();
         (!all.is_empty()).then(|| div().flex().flex_col().gap(px(8.)).children(all))
+    }
+
+    /// Lets the user give a task to another agent while one works on it. Only for tasks on this computer.
+    pub fn give_menu(&self, place: &'static str, room: &Room, task: &WorkstreamTask, cx: &Context<Self>) -> Option<Popover> {
+        if self.remote.is_some() || task.status != TaskStatus::Doing || !self.live.busy(&room.id) {
+            return None;
+        }
+        let others: Vec<ProviderId> = self.connected().into_iter().map(|a| a.id.clone()).filter(|id| task.agent.as_ref() != Some(id)).collect();
+        if others.is_empty() {
+            return None;
+        }
+        let key = SharedString::from(format!("give-{place}-{}", task.id));
+        let label = format!("Give {} to another agent", task_name(task));
+        let trigger = small(key, label.clone(), false).child(icon(glyph::ARROW_RIGHT_LEFT, 14.0, MUTED)).when(place == "task", |this| this.child("Give to…")).when(place != "task", |this| this.border_color(transparent_black()).tooltip(tip(label)));
+        let (room_id, task_id, team) = (room.id.clone(), task.id.clone(), room.workstream.as_ref().map(|s| stream_agents(s).into_iter().map(|a| a.provider_id.clone()).collect::<Vec<_>>()).unwrap_or_default());
+        let refused: Vec<ProviderId> = task.refused.iter().flatten().map(|r| r.agent.clone()).collect();
+        Some(self.menu(Menu::Give(place, task.id.clone()), if place == "task" { Anchor::BottomLeft } else { Anchor::BottomRight }, trigger, move |_, _, cx| {
+            sheet(272.)
+                .child(title("Goes on from what is there already"))
+                .children(others.iter().map(|agent| {
+                    let (agent, room, task) = (agent.clone(), room_id.clone(), task_id.clone());
+                    let times = refused.iter().filter(|id| **id == agent).count();
+                    let row = Item::new(SharedString::from(format!("give-to-{agent}")), short_label(&agent).to_owned()).icon(mark(&agent, 16.0));
+                    let row = if times > 0 { row.detail(format!("Its work on this was refused {}", if times == 1 { "once".into() } else { format!("{times} times") })) } else if !team.contains(&agent) { row.detail("Joins the team") } else { row };
+                    row.on(cx, move |this, window, cx| {
+                        let (room, task, to) = (room.clone(), task.clone(), agent.clone());
+                        let name = short_label(&agent).to_owned();
+                        this.work(window, cx, move |engine| engine.give_task(&room, &task, &to), move |this, (), _, cx| this.tell(format!("{name} takes over."), cx));
+                    })
+                }))
+                .into_any_element()
+        }, cx))
     }
 
     /// Under a task in a list: what its agent does this moment.

@@ -200,7 +200,8 @@ impl RoomWindow {
                     .when(!fields.on, |this| this.opacity(0.45))
                     .child(self.rule("rule-evidence", "Evidence before done", "A task is done only when the app saw it work: a check or test passed after the changes, someone approved it, or for research, what was read.", rules.evidence, fields.on, |f| f.rules.evidence = !f.rules.evidence, cx))
                     .child(self.rule("rule-review", "Independent review", if others { "Another agent than the one that did the work must approve every change. Objections go back by themselves." } else { "Needs a second agent. Allow one on the Team page." }, rules.review && others, fields.on && others, |f| f.rules.review = !f.rules.review, cx))
-                    .child(self.rule("rule-recover", "Take back broken work", "When work still breaks the check after its retries, its changes are reverted and the check runs again.", rules.recover, fields.on, |f| f.rules.recover = !f.rules.recover, cx)),
+                    .child(self.rule("rule-recover", "Take back broken work", "When work still breaks the check after its retries, its changes are reverted and the check runs again.", rules.recover, fields.on, |f| f.rules.recover = !f.rules.recover, cx))
+                    .child(self.rule("rule-build", "Build before more testing", "After two tasks in a row that only looked, tested or measured, something has to be built first, such as a fix.", rules.only_looking != Some(true), fields.on, |f| f.rules.only_looking = (f.rules.only_looking != Some(true)).then_some(true), cx)),
             );
         let duties = setup.agents().into_iter().enumerate().map(|(at, agent)| {
             let (id, duty) = (agent.provider_id.clone(), fields.duty(&agent.provider_id));
@@ -232,7 +233,7 @@ impl RoomWindow {
             .when(!fields.on, |this| this.opacity(0.45))
             .child(field("Who reviews").child(reviewer).child(hint("If its plan limit is used up, the next agent reviews instead.")))
             .child(field("What each agent is for").child(div().border_1().border_color(c(EDGE)).rounded(R_PART).children(duties)).child(hint("Work goes to agents that suit it first. Someone else only steps in when nobody else is there.")))
-            .child(field("Try again by itself").child(retry).child(hint("A task that isn’t accepted goes back with the reason. From the second time, another agent tries.")))
+            .child(field("Try again by itself").child(retry).child(hint("A task that isn’t accepted goes back with the reason. When an agent’s work was refused twice, another agent takes over.")))
             .child(div().flex().gap(px(12.)).child(limit("Minutes for one run", &fields.minutes, "New tasks stop. Work underway finishes.")).child(limit("Dollars for one run", &fields.spend, "Counts API costs. Plans cost nothing extra.")));
         div().flex().when(small, |this| this.flex_col()).gap(px(if small { 19. } else { 34. })).px(px(24.)).pt(px(2.)).pb(px(20.)).child(left).child(right)
     }

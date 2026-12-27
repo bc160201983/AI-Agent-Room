@@ -149,7 +149,9 @@ pub struct RoomWindow {
     /// The icon near the clock, which keeps the app running while its window is closed.
     pub tray: Option<Tray>,
     /// Asks before closing while agents work.
-    leaving: bool,
+    pub leaving: bool,
+    /// The app opens again with its new version once the agents have stopped.
+    pub updating: bool,
     pub live: Live,
     /// Workstreams that aren't started yet, by the ID of their draft.
     pub stream_drafts: BTreeMap<String, StreamDraft>,
@@ -266,6 +268,7 @@ impl RoomWindow {
             alert_saves: Arc::default(),
             tray: None,
             leaving: false,
+            updating: false,
             live: Live::default(),
             stream_drafts: BTreeMap::new(),
             dropping: BTreeSet::new(),
@@ -452,7 +455,7 @@ impl RoomWindow {
 
     /// Closes the question about closing, and gives the keys back to what is under it.
     fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leaving = false;
+        (self.leaving, self.updating) = (false, false);
         self.keys_back(window, cx);
         cx.notify();
     }
@@ -856,7 +859,8 @@ impl RoomWindow {
     /// Asks before closing the window while agents work.
     fn leaving(&self, cx: &Context<Self>) -> impl IntoElement {
         let at_work: Vec<_> = self.rooms.iter().filter(|r| self.live.busy(&r.id)).map(|r| r.name.as_str()).collect();
-        let card = question("Agents are still working", format!("Closing stops the work in {}. What they did so far is saved, and you can continue later.", at_work.join(", ")))
+        let (what, label) = if self.updating { ("Updating restarts the app and", "Stop and update") } else { ("Closing", "Stop and close") };
+        let card = question("Agents are still working", format!("{what} stops the work in {}. What they did so far is saved, and you can continue later.", at_work.join(", ")))
             .child(
                 div()
                     .flex()
@@ -864,8 +868,10 @@ impl RoomWindow {
                     .gap(px(8.))
                     .mt(px(20.))
                     .child(button("keep-working", "Keep working", false).child("Keep working").on_click(cx.listener(|this, _, window, cx| this.stay(window, cx))))
-                    .child(button("stop-and-close", "Stop and close", true).child("Stop and close").on_click(cx.listener(|this, _, window, cx| {
-                        if this.may_close(window, cx) {
+                    .child(button("stop-and-close", label, true).child(label).on_click(cx.listener(|this, _, window, cx| {
+                        if this.updating {
+                            this.restart_to_update(window, cx);
+                        } else if this.may_close(window, cx) {
                             this.leave(window);
                         }
                     }))),

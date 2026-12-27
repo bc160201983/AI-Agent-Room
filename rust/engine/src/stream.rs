@@ -7,8 +7,8 @@ use crate::costs::round6;
 use crate::engine::{Engine, command_label};
 use crate::events::Event;
 use crate::github::act::keeps_private;
-use crate::guard::{about_task, duty_words, rule_words, suited};
-use crate::history::{Talk, clean_history, context_limit, shortened_note, talk_shortened};
+use crate::guard::{ASK_THE_USER, SAYS_LEFT, STOPPED_TRYING, about_task, builds_come_first, changed_for, duty_words, handed_on, next_coder, rule_words, suited, unreviewed};
+use crate::history::{HALVES, Talk, clean_history, context_limit, shortened_note, talk_shortened, too_long};
 use crate::inspect::inspect;
 use crate::lead::{AgentTask, Asked, Effort, Job, Place};
 use crate::reviews::shared;
@@ -25,7 +25,7 @@ use agent_room_core::context::{Fullness, active_messages, context_health, js_end
 use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
-use agent_room_core::rules::{goes_in_circles, missing_proof, split_after, waits_for};
+use agent_room_core::rules::{MOST_LOOKS, all_out, builds_first, goes_in_circles, missing_proof, progress, refuse, split_after, task_kind, waits_for};
 use agent_room_core::work::{Phase, WAITS_FOR_MERGE};
 use agent_room_core::workstream::{model_name, separate_copies, stream_agents, stream_parallel, task_name, template_info, with_choice};
 use serde_json::json;
@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::thread::Scope;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -102,6 +103,8 @@ pub(crate) struct Plan {
     pub baseline: Option<bool>,
     /// Someone else approves the task at hand.
     pub review: bool,
+    /// The project can be changed, and the goal is more than finding out.
+    pub changes: bool,
 }
 
 /// What an orchestrator knows. In the side chat it answers from this, so it is the same one there.
@@ -166,6 +169,7 @@ fn plan_of(room: &Room, stream: &Workstream, agents: Vec<AgentChoice>, git: &Git
         started: now_ms(),
         baseline: None,
         review: false,
+        changes: root.is_some() && stream.template != WorkstreamTemplate::Research,
     }
 }
 
@@ -234,6 +238,9 @@ pub fn list_tasks(tasks: &[WorkstreamTask]) -> String {
         }
         if let Some(result) = task.result.as_deref().filter(|r| !r.is_empty()) {
             line += &format!("\n   Result: {}", flat(result, 300));
+        }
+        if let Some(refused) = task.refused.as_ref().filter(|r| !r.is_empty() && task.status != TaskStatus::Done) {
+            line += &format!("\n   Refused so far: {}", refused.iter().map(|r| short_label(&r.agent)).collect::<Vec<_>>().join(", "));
         }
         if stopped_partway(task) {
             line += &format!("\n   Stopped partway: the run was stopped while {} worked on it.", agent.unwrap_or("an agent"));
@@ -318,11 +325,19 @@ fn plan_tools(plan: &Plan, connected: &[ProviderId], can_read: bool, can_run: bo
     if guarded && plan.mode.is_none() && plan.agents.len() > 1 {
         run_task["mode"] = json!({ "type": "string", "enum": ["lead", "council", "pipeline"], "description": "lead: one agent does it. council: every agent answers and a judge compares, for questions where nothing is changed. pipeline: one plans, another builds, a third reviews" });
     }
+    if builds_come_first(plan) {
+        run_task["kind"] = json!({ "type": "string", "enum": ["build", "look"], "description": "build: it changes the project towards the goal, such as a fix or a new part. look: it only finds out, tests or measures, or builds something that only helps with that, such as a diagnostic" });
+    }
+    let beside = guarded && plan.parallel > 1;
+    if beside {
+        run_task["alone"] = json!({ "type": "boolean", "description": "true when nothing else may run on this computer meanwhile, such as for a benchmark, a timed test or running a game. It then waits for the others, and the others wait for it" });
+    }
     let line = if guarded { "One task per line, written as: short title | what to do and how to tell it is done | after: numbers of the tasks it needs, if any" } else { "One task per line, written as: short title | what to do and how to tell it is done" };
     let mut tools = vec![
         make("add_tasks", "Add tasks to the list the user sees. Give them in the order they should be done.",
             json!({ "tasks": { "type": "string", "description": line } }), &["tasks"]),
-        make("run_task", "Give one task to an agent and wait for its report. The agent sees only the goal, the task and your instructions, so include the files, details and limits it needs.", run_task, &["task", "instructions"]),
+        make("run_task", &format!("Give one task to an agent{} The agent sees only the goal, the task and your instructions, so include the files, details and limits it needs.",
+            if beside { ". Its report comes as soon as it is done, also while others still work." } else { " and wait for its report." }), run_task, if builds_come_first(plan) { &["task", "instructions", "kind"] } else { &["task", "instructions"] }),
         make("update_task", "Change the state of a task, for example when a check failed or it is no longer needed.", json!({
             "task": { "type": "number", "description": "The task number" },
             "status": { "type": "string", "description": "The new state", "enum": ["todo", "done", "blocked", "removed"] },
@@ -384,8 +399,10 @@ fn instructions(room: &Room, stream: &Workstream, plan: &Plan) -> String {
     } else {
         format!("The agent is {}.", names_of.join(""))
     };
-    let together = if plan.parallel > 1 {
+    let together = if plan.parallel > 1 && plan.rules.is_none() {
         format!("Up to {} agents can work at the same time, each in its own copy of the project. To start tasks together, call run_task for each of them in the same reply. Only run tasks together when they change different files. Otherwise their work clashes, and one of them has to be done again.", plan.parallel)
+    } else if plan.parallel > 1 {
+        format!("Up to {} agents can work at the same time, each in its own copy of the project. Keep them all busy. To start tasks together, call run_task for each of them in the same reply. When a report comes in, check it and give out the next task at once: the others go on meanwhile, and their reports arrive by themselves. Finding out and testing can always run beside building. Only run tasks together that change different files. Otherwise their work clashes, and one of them has to be done again. Set run_task’s alone for a task that needs the computer to itself.", plan.parallel)
     } else {
         "Agents work one at a time.".into()
     };
@@ -480,6 +497,10 @@ fn brief_for(room: &Room, stream: &Workstream, task: &WorkstreamTask, instructio
         if room.workspace_path.is_some() && !room.read_only_workspace && COULD_NOT.is_match(&format!("{}\n{result}", attempt.content)) {
             parts.push("That attempt said it could not change files or run commands. It was wrong: the project is writable through the room tools, and run_command runs commands. Do the task.".into());
         }
+    }
+    if let Some(refused) = task.refused.as_ref().filter(|r| !r.is_empty()) {
+        let list: Vec<String> = refused[refused.len().saturating_sub(4)..].iter().map(|r| format!("- Work by {}: {}", short_label(&r.agent), flat(&r.why, 1500))).collect();
+        parts.push(format!("Why work on this task was refused so far. Don’t make the same mistakes again:\n{}", list.join("\n")));
     }
     let earlier: Vec<_> = stream.tasks.iter().filter(|t| t.id != task.id && t.status == TaskStatus::Done && t.result.as_deref().is_some_and(|r| !r.is_empty())).collect();
     if !earlier.is_empty() {
@@ -585,7 +606,112 @@ pub(crate) fn stream_of(room: &Room) -> Outcome<&Workstream> {
     room.workstream.as_ref().map_or_else(|| fail("This workstream no longer exists."), Ok)
 }
 
-impl Conductor<'_> {
+/// A task whose agent is done with it, and the report for the orchestrator.
+struct Ended {
+    task: String,
+    report: Outcome<String>,
+}
+
+struct AtWork {
+    task: String,
+    agent: ProviderId,
+    /// Nothing else may run on this computer meanwhile.
+    alone: bool,
+}
+
+/// The agents that work beside the orchestrator.
+struct Floor {
+    tell: mpsc::Sender<Ended>,
+    ended: mpsc::Receiver<Ended>,
+    at_work: Vec<AtWork>,
+}
+
+impl Floor {
+    /// How often to look whether something else needs the orchestrator while agents work.
+    const LOOK: Duration = Duration::from_millis(200);
+
+    fn new() -> Self {
+        let (tell, ended) = mpsc::channel();
+        Floor { tell, ended, at_work: vec![] }
+    }
+
+    fn busy(&self) -> HashMap<ProviderId, usize> {
+        self.at_work.iter().fold(HashMap::new(), |mut busy, work| {
+            *busy.entry(work.agent.clone()).or_default() += 1;
+            busy
+        })
+    }
+
+    fn alone(&self) -> bool {
+        self.at_work.iter().any(|work| work.alone)
+    }
+
+    fn takes(&self, alone: bool, most: usize) -> bool {
+        if alone || self.alone() { self.at_work.is_empty() } else { self.at_work.len() < most }
+    }
+
+    fn left(&mut self, ended: Ended) -> Ended {
+        self.at_work.retain(|work| work.task != ended.task);
+        ended
+    }
+
+    fn by_now(&mut self) -> Option<Ended> {
+        self.ended.try_recv().ok().map(|ended| self.left(ended))
+    }
+
+    /// Waits until an agent is done. None when nobody works, or when something else came up.
+    fn wait(&mut self, came_up: impl Fn() -> bool) -> Option<Ended> {
+        while !self.at_work.is_empty() {
+            match self.ended.recv_timeout(Self::LOOK) {
+                Ok(ended) => return Some(self.left(ended)),
+                Err(_) if came_up() => return None,
+                Err(_) => {}
+            }
+        }
+        None
+    }
+}
+
+/// What the orchestrator has done in this run, and who works beside it.
+struct Shift {
+    floor: Floor,
+    seen: HashSet<String>,
+    asked: Asked,
+    /// Turns each task had, and the orchestrator's steps in a row without an agent finishing one.
+    turns: HashMap<String, usize>,
+    idle: usize,
+    /// Whether it has given out a task yet. Until it has, tasks stopped partway are still waiting.
+    gave_task: bool,
+    /// What the app did about an orchestrator that stopped too early. It starts again once an agent gets a task.
+    sent: SentBack,
+    /// How many tasks were finished when it was told to plan something that builds.
+    pressed: Option<usize>,
+}
+
+/// What came of the orchestrator's tool calls in one reply.
+#[derive(Default)]
+struct Called {
+    answers: Vec<Option<String>>,
+    /// The tasks given out, with the place of their call.
+    started: HashMap<String, usize>,
+    /// Reports on tasks from earlier replies.
+    late: Vec<String>,
+    ended: Vec<String>,
+}
+
+impl Called {
+    fn hear(&mut self, ended: Ended) -> Outcome<()> {
+        let report = ended.report?;
+        match self.started.get(&ended.task) {
+            Some(place) => self.answers[*place] = Some(report),
+            None => self.late.push(report),
+        }
+        self.ended.push(ended.task);
+        Ok(())
+    }
+}
+
+impl<'a> Conductor<'a> {
     /// The orchestrator's message, made only once there is something to show on it.
     fn current(&mut self) -> Outcome<Open> {
         if let Some(open) = &self.open {
@@ -689,6 +815,7 @@ impl Conductor<'_> {
             self.said += &format!("\n{}", note.text);
         }
         sent.wrote = true;
+        self.run.new_chances(&self.plan.agents)?;
         self.publish()?;
         self.run.emit(Event::NotesRead { message_id, note_ids: heard.into_iter().map(|n| n.id).collect() });
         Ok(())
@@ -717,23 +844,62 @@ impl Conductor<'_> {
         }
     }
 
+    /// Agents go on beside the orchestrator, so everything it gives out ends before the run does.
     fn work(&mut self, tidier: &Tidier) -> Outcome<()> {
+        std::thread::scope(|scope| self.work_beside(scope, tidier))
+    }
+
+    /// Notes that agents are done with these tasks.
+    fn count(&mut self, tasks: &[String], shift: &mut Shift) -> Outcome<()> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        shift.seen.clear();
+        let room = self.run.room()?;
+        let given: Vec<_> = room.tasks().iter().filter(|t| tasks.contains(&t.id)).collect();
+        // An agent that could not run at all leaves its task blocked.
+        if given.iter().any(|t| t.status != TaskStatus::Blocked) {
+            shift.idle = 0;
+        }
+        let had = |t: &WorkstreamTask| shift.turns.get(&t.id).copied().unwrap_or(0);
+        let slow: Vec<String> = given.iter().filter(|t| t.status != TaskStatus::Done && had(t) >= MANY_TURNS)
+            .map(|t| format!("{} has had {} turns in this run", task_name(t), had(t))).collect();
+        if !slow.is_empty() {
+            self.talk.say(&format!("{} and is not done. If it moves forward, carry on. If the same thing keeps going wrong, don’t repeat it: change the approach, split the task, give it to another agent, or mark it blocked with the reason and go on with the other tasks.", slow.join(", ")));
+        }
+        Ok(())
+    }
+
+    /// Tells the orchestrator about a task that ended while it did something else.
+    fn hear(&mut self, ended: Ended, shift: &mut Shift) -> Outcome<()> {
+        self.talk.tell(&late_words(&[ended.report?]));
+        self.count(&[ended.task], shift)
+    }
+
+    fn work_beside<'scope>(&mut self, scope: &'scope Scope<'scope, '_>, tidier: &Tidier) -> Outcome<()> where 'a: 'scope {
         let run = self.run;
         let mut patience = Patience::default();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut asked = Asked::default();
-        // What the app did about an orchestrator that stopped too early. It starts again once an agent gets a task.
-        let mut sent = SentBack::default();
+        let mut shift = Shift { floor: Floor::new(), seen: HashSet::new(), asked: Asked::default(), turns: HashMap::new(), idle: 0, gave_task: false, sent: SentBack::default(), pressed: None };
         let mut last_words = String::new();
-        // Whether this run has given out a task yet. Until it has, tasks stopped partway are still waiting.
-        let mut gave_task = false;
-        // Turns each task had in this run, and steps in a row without an agent finishing one.
-        let mut turns: HashMap<String, usize> = HashMap::new();
-        let (mut idle, mut warned) = (0, false);
+        let mut warned = false;
+        // Its model can take less than the app thinks. Then the conversation is halved instead of giving up.
+        let (mut halved, mut refused) = (0, false);
         loop {
             run.check()?;
             self.refresh(true)?;
             tidier.look();
+            while let Some(ended) = shift.floor.by_now() {
+                self.hear(ended, &mut shift)?;
+            }
+            let over = run.halted(&self.plan);
+            // Before the run ends, the agents finish what they are doing.
+            if !shift.floor.at_work.is_empty() && (run.engine.is_pausing(&run.room_id) || over.is_some() || shift.idle + 1 >= STEPS_WITHOUT_WORK) {
+                run.status("Orchestrator · waiting for the agents to finish");
+                while let Some(ended) = shift.floor.wait(|| false) {
+                    self.hear(ended, &mut shift)?;
+                }
+                continue;
+            }
             if run.engine.is_pausing(&run.room_id) {
                 // The agents have finished what they were doing. Nothing more is asked of anyone.
                 let open = self.current()?;
@@ -744,30 +910,29 @@ impl Conductor<'_> {
                 }
                 return self.publish();
             }
-            let over = run.halted(&self.plan);
-            let limit = context_limit(&self.orchestrator.provider_id);
+            let limit = if std::mem::take(&mut refused) { self.talk.size() / 2 } else { context_limit(&self.orchestrator.provider_id) };
             // A conversation that has grown too long is shortened, so the work carries on instead of stopping.
             if self.talk.size() > limit {
                 let before = self.talk.size();
-                let steps = self.talk.shorten(limit, &format!("The tasks now:\n{}", list_tasks(run.room()?.tasks())));
-                if steps > 0 {
-                    run.shortened(talk_shortened(&self.orchestrator.provider_id, None, before, &self.talk, limit, steps));
+                let made = self.talk.make_room(limit, &format!("The tasks now:\n{}", list_tasks(run.room()?.tasks())));
+                if made.any() {
+                    run.shortened(talk_shortened(&self.orchestrator.provider_id, None, before, &self.talk, limit, made));
                     // What it read is no longer in the conversation, so reading it again is not a repeat.
-                    seen.clear();
+                    shift.seen.clear();
                     let agent = self.orchestrator.provider_id.clone();
-                    self.current()?.log.did(&agent, WorkKind::Memory, "Conversation history", &shortened_note(steps));
+                    self.current()?.log.did(&agent, WorkKind::Memory, "Conversation history", &shortened_note(made));
                 }
             }
-            let circling = idle + 1 >= STEPS_WITHOUT_WORK;
-            let last = circling || over.is_some() || self.talk.size() > limit;
-            if idle < STEPS_WITHOUT_WORK / 2 {
+            let circling = shift.idle + 1 >= STEPS_WITHOUT_WORK;
+            let last = circling || over.is_some();
+            if shift.idle < STEPS_WITHOUT_WORK / 2 {
                 warned = false;
             } else if !warned {
                 warned = true;
-                self.talk.say(&format!("No agent has finished a turn in the last {idle} steps. Give the next task to an agent with run_task now. If agents keep failing, use another agent on the team or change the task."));
+                self.talk.say(&format!("No agent has finished a turn in the last {} steps. Give the next task to an agent with run_task now. If agents keep failing, use another agent on the team or change the task.", shift.idle));
             }
             let open = self.current()?;
-            self.read_notes(&mut sent)?;
+            self.read_notes(&mut shift.sent)?;
             self.remember_side()?;
             self.share();
             let room = run.room()?;
@@ -805,6 +970,11 @@ impl Conductor<'_> {
             let answer = match answer {
                 Ok(answer) => answer,
                 Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                Err(error) if too_long(&error) && halved < HALVES => {
+                    halved += 1;
+                    refused = true;
+                    continue;
+                }
                 Err(error) => {
                     // A plan limit or an outage doesn't end the run. It waits and asks again, with the settings as they are then.
                     let changed = || run.room().is_ok_and(|r| r.workstream.as_ref().is_some_and(|s| choices(s) != self.known));
@@ -815,8 +985,9 @@ impl Conductor<'_> {
                 }
             };
             patience.answered();
+            halved = 0;
             run.check()?;
-            idle += 1;
+            shift.idle += 1;
 
             let (words, why) = split_ending(&answer.reply.text);
             let calls = if last { vec![] } else { answer.reply.tool_calls.clone() };
@@ -844,8 +1015,24 @@ impl Conductor<'_> {
                 last_words.clone_from(&words);
             }
 
+            if calls.is_empty() && !last && !shift.floor.at_work.is_empty() {
+                // It has nothing to do until somebody is done. When the user asked to stop, everybody finishes first.
+                self.publish()?;
+                self.talk.turns.push(Turn { content: if words.is_empty() { "(waiting)".into() } else { words }, ..Turn::reply(&answer.reply) });
+                self.share();
+                run.status(waiting_words(&shift.floor));
+                loop {
+                    let ending = why == Some(Ending::UserAsked);
+                    let Some(ended) = shift.floor.wait(|| !ending && run.engine.has_notes(&run.room_id)) else { break };
+                    self.hear(ended, &mut shift)?;
+                    if !ending {
+                        break;
+                    }
+                }
+                continue;
+            }
             if calls.is_empty() {
-                let back = if last || why == Some(Ending::UserAsked) { None } else { unfinished(run.room()?.tasks(), &words, why, &mut sent, gave_task) };
+                let back = if last || why == Some(Ending::UserAsked) { None } else { unfinished(run.room()?.tasks(), &self.plan.agents, &words, why, &mut shift.sent, shift.gave_task) };
                 if let Some(back) = back {
                     self.publish()?;
                     let mut reply = Turn::reply(&answer.reply);
@@ -883,156 +1070,217 @@ impl Conductor<'_> {
             self.publish()?;
 
             let mut pictures = vec![None; calls.len()];
-            let (answers, started) = self.do_calls(&mut pictures, &calls, &by, &mut seen, &mut asked, &mut turns, &mut gave_task)?;
-            for ((call, answer), image) in calls.iter().zip(answers).zip(pictures) {
-                self.talk.turns.push(Turn { image, ..Turn::result(call, answer) });
+            let called = self.do_calls(scope, &mut pictures, &calls, &by, &mut shift)?;
+            for ((call, answer), image) in calls.iter().zip(called.answers).zip(pictures) {
+                self.talk.turns.push(Turn { image, ..Turn::result(call, answer.unwrap_or_default()) });
             }
-            if !started.is_empty() {
-                seen.clear();
-                sent = SentBack::default();
-                let room = run.room()?;
-                let given: Vec<_> = room.tasks().iter().filter(|t| started.contains(&t.id)).collect();
-                // An agent that could not run at all leaves its task blocked.
-                if given.iter().any(|t| t.status != TaskStatus::Blocked) {
-                    idle = 0;
-                }
-                let slow: Vec<String> = given.iter().filter(|t| t.status != TaskStatus::Done && turns[&t.id] >= MANY_TURNS)
-                    .map(|t| format!("{} has had {} turns in this run", task_name(t), turns[&t.id])).collect();
-                if !slow.is_empty() {
-                    self.talk.say(&format!("{} and is not done. If it moves forward, carry on. If the same thing keeps going wrong, don’t repeat it: change the approach, split the task, give it to another agent, or mark it blocked with the reason and go on with the other tasks.", slow.join(", ")));
-                }
+            if !called.late.is_empty() {
+                self.talk.tell(&late_words(&called.late));
             }
+            if !called.started.is_empty() {
+                shift.sent = SentBack::default();
+            }
+            self.count(&called.ended, &mut shift)?;
             self.publish()?;
         }
     }
 
-    /// Does what the orchestrator asked for in one reply. Tasks given together work at the same time, up to the limit.
-    /// Returns the answers in the order of the calls, and the tasks that were given out.
-    fn do_calls(&mut self, pictures: &mut [Option<agent_room_agents::Image>], calls: &[agent_room_agents::ToolCall], by: &ProviderId, seen: &mut HashSet<String>, asked: &mut Asked, turns: &mut HashMap<String, usize>, gave_task: &mut bool) -> Outcome<(Vec<String>, HashSet<String>)> {
+    /// Does what the orchestrator asked for in one reply. Agents work on tasks beside it, up to the limit. When it gave
+    /// out tasks and hears nothing yet, it waits until the first of them is done.
+    fn do_calls<'scope>(&mut self, scope: &'scope Scope<'scope, '_>, pictures: &mut [Option<agent_room_agents::Image>], calls: &[agent_room_agents::ToolCall], by: &ProviderId, shift: &mut Shift) -> Outcome<Called> where 'a: 'scope {
         let run = self.run;
         let settings = self.settings;
-        let mut answers: Vec<Option<Outcome<String>>> = calls.iter().map(|_| None).collect();
-        let mut started: HashSet<String> = HashSet::new();
-        let (done, finished) = mpsc::channel::<(usize, ProviderId, Outcome<String>)>();
-        std::thread::scope(|scope| -> Outcome<()> {
-            let mut busy: HashMap<ProviderId, usize> = HashMap::new();
-            for (place, call) in calls.iter().enumerate() {
+        let mut called = Called { answers: vec![None; calls.len()], ..Default::default() };
+        for (place, call) in calls.iter().enumerate() {
+            run.check()?;
+            if let Some(error) = &call.error {
+                called.answers[place] = Some(error.clone());
+                continue;
+            }
+            let log = self.current()?.log;
+            // What is measured or tested must not change under it, so agents at work finish first.
+            if matches!(call.name.as_str(), "verify_task" | "run_benchmark") {
+                while let Some(ended) = shift.floor.wait(|| false) {
+                    called.hear(ended)?;
+                }
                 run.check()?;
-                if let Some(error) = &call.error {
-                    answers[place] = Some(Ok(error.clone()));
-                    continue;
-                }
-                let log = self.current()?.log;
-                let room = run.room()?;
-                let stream = stream_of(&room)?;
-                let args = &call.arguments;
-                // What is measured or tested must not change under it, so agents at work finish first.
-                if matches!(call.name.as_str(), "verify_task" | "run_benchmark") {
-                    while busy.values().sum::<usize>() > 0 {
-                        let Ok((at, agent, answer)) = finished.recv() else { break };
-                        answers[at] = Some(answer);
-                        *busy.entry(agent).or_insert(1) -= 1;
-                    }
-                    run.check()?;
-                }
-                let answer = match call.name.as_str() {
-                    "run_task" => {
-                        let Some(task) = find_task(stream, args) else {
-                            answers[place] = Some(Ok(format!("There is no such task. Current tasks:\n{}", list_tasks(&stream.tasks))));
-                            continue;
-                        };
-                        if started.contains(&task.id) || task.status == TaskStatus::Doing {
-                            answers[place] = Some(Ok(format!("{} is already being worked on.", task_name(task))));
-                            continue;
-                        }
-                        loop {
-                            let full = busy.values().sum::<usize>() >= self.plan.parallel;
-                            let next = if full { finished.recv().ok() } else { finished.try_recv().ok() };
-                            let Some((at, agent, answer)) = next else { break };
-                            answers[at] = Some(answer);
-                            *busy.entry(agent).or_insert(1) -= 1;
-                        }
-                        run.check()?;
-                        let guarded = self.plan.rules.is_some();
-                        if let Some(why) = run.halted(&self.plan).filter(|_| guarded || run.engine.is_pausing(&run.room_id)) {
-                            answers[place] = Some(Ok(format!("{} was not started. {why}", task_name(task))));
-                            continue;
-                        }
-                        let room = run.room()?;
-                        let waits = waits_for(room.tasks(), task);
-                        if !waits.is_empty() {
-                            answers[place] = Some(Ok(format!("{} was not started. It waits for {}. Finish that first, or change the task with add_tasks and update_task.", task_name(task), waits.iter().map(|t| format!("{} ({})", task_name(t), t.status)).collect::<Vec<_>>().join(", "))));
-                            continue;
-                        }
-                        let mode = self.plan.mode.clone().or_else(|| args.get("mode").and_then(|v| v.as_str()).map(TaskMode::from).filter(TaskMode::known)).unwrap_or_default();
-                        let choice = pick_agent(&self.plan, &busy, args.get("agent").and_then(|v| v.as_str())).clone();
-                        started.insert(task.id.clone());
-                        *gave_task = true;
-                        *turns.entry(task.id.clone()).or_default() += 1;
-                        log.did(by, WorkKind::Handoff, &format!("{} · {}", task_name(task), task.title), &if mode == TaskMode::Council && self.plan.agents.len() > 1 { "Given to the Council".to_owned() } else { format!("Given to {}{}", short_label(&choice.provider_id), if mode == TaskMode::Pipeline { ", as a pipeline" } else { "" }) });
-                        self.publish()?;
-                        *busy.entry(choice.provider_id.clone()).or_default() += 1;
-                        let (done, plan, task) = (done.clone(), self.plan.clone(), task.clone());
-                        let words = args.get("instructions").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-                        scope.spawn(move || {
-                            let agent = choice.provider_id.clone();
-                            let job = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.run_guarded(&task, &words, &choice, mode, &plan, settings)));
-                            let _ = done.send((place, agent, job.unwrap_or_else(|_| fail("Something went wrong inside the app during a task."))));
-                        });
-                        continue;
-                    }
-                    name if is_file_tool(name) => {
-                        let key = name.to_owned() + &serde_json::to_string(args).unwrap_or_default();
-                        let repeated = seen.contains(&key).then_some(None);
-                        seen.insert(key);
-                        inspect(run, room.workspace_path.as_deref(), by, call, Some(&log), repeated, &[], &mut pictures[place])?
-                    }
-                    "run_command" => {
-                        let command = args.get("command").and_then(|v| v.as_str()).unwrap_or_default();
-                        let report = run.perform_command(&Place::of(&room), by, command, asked, &log)?.1;
-                        // The command may have changed what a file or search shows.
-                        seen.clear();
-                        report
-                    }
-                    "verify_task" => match find_task(stream, args) {
-                        Some(task) if self.plan.rules.is_some() => run.verify_task(task, args.get("command").and_then(|v| v.as_str()).unwrap_or_default(), by, asked, &log)?,
-                        _ => format!("There is no such task. Current tasks:\n{}", list_tasks(&stream.tasks)),
-                    },
-                    "run_benchmark" => match (self.plan.rules.as_ref().and_then(|r| r.benchmark.as_ref()), room.workspace_path.as_deref()) {
-                        (Some(benchmark), Some(folder)) => match run.measure(folder, None, by, benchmark, &log) {
-                            Ok(measured) => format!("{}{}", measured.words, if measured.regression { ". This is a regression: find the cause and add a task for it." } else { "." }),
-                            Err(Trouble::Stopped) => return Err(Trouble::Stopped),
-                            Err(error) => error.to_string(),
-                        },
-                        _ => "The user has not set a benchmark.".into(),
-                    },
-                    "add_tasks" => run.add_tasks(args.get("tasks").and_then(|v| v.as_str()).unwrap_or_default(), by, &log)?,
-                    "update_task" => run.update_task(args, by, &log)?,
-                    "use_agent" => {
-                        let answer = run.use_agent(args, &self.said, settings, by, &log)?;
-                        // The tool's answer already tells the orchestrator.
-                        self.refresh(false)?;
-                        answer
-                    }
-                    name => format!("Unknown tool: {name}"),
-                };
-                answers[place] = Some(Ok(answer));
             }
+            let room = run.room()?;
+            let stream = stream_of(&room)?;
+            let args = &call.arguments;
+            let answer = match call.name.as_str() {
+                "run_task" => match self.give_out(scope, args, by, &log, place, shift, &mut called)? {
+                    Some(answer) => answer,
+                    None => continue,
+                },
+                name if is_file_tool(name) => {
+                    let key = name.to_owned() + &serde_json::to_string(args).unwrap_or_default();
+                    let repeated = shift.seen.contains(&key).then_some(None);
+                    shift.seen.insert(key);
+                    inspect(run, room.workspace_path.as_deref(), by, call, Some(&log), repeated, &[], &mut pictures[place])?
+                }
+                "run_command" => {
+                    let command = args.get("command").and_then(|v| v.as_str()).unwrap_or_default();
+                    let report = run.perform_command(&Place::of(&room), by, command, &mut shift.asked, &log)?.1;
+                    // The command may have changed what a file or search shows.
+                    shift.seen.clear();
+                    report
+                }
+                "verify_task" => match find_task(stream, args) {
+                    Some(task) if self.plan.rules.is_some() => run.verify_task(task, args.get("command").and_then(|v| v.as_str()).unwrap_or_default(), by, &mut shift.asked, &log)?,
+                    _ => format!("There is no such task. Current tasks:\n{}", list_tasks(&stream.tasks)),
+                },
+                "run_benchmark" => match (self.plan.rules.as_ref().and_then(|r| r.benchmark.as_ref()), room.workspace_path.as_deref()) {
+                    (Some(benchmark), Some(folder)) => match run.measure(folder, None, by, benchmark, &log) {
+                        Ok(measured) => format!("{}{}", measured.words, if measured.regression { ". This is a regression: find the cause and add a task for it." } else { "." }),
+                        Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                        Err(error) => error.to_string(),
+                    },
+                    _ => "The user has not set a benchmark.".into(),
+                },
+                "add_tasks" => run.add_tasks(args.get("tasks").and_then(|v| v.as_str()).unwrap_or_default(), by, &log)?,
+                "update_task" => run.update_task(args, &self.plan.agents, by, &log)?,
+                "use_agent" => {
+                    let answer = run.use_agent(args, &self.said, settings, by, &log)?;
+                    // The tool's answer already tells the orchestrator.
+                    self.refresh(false)?;
+                    answer
+                }
+                name => format!("Unknown tool: {name}"),
+            };
+            called.answers[place] = Some(answer);
+        }
+        if !called.started.is_empty() {
             // The orchestrator's next words follow the agents' reports.
-            if !started.is_empty() {
-                self.publish()?;
-                self.open = None;
+            self.publish()?;
+            self.open = None;
+            // A workstream from before the rules goes on as it always did.
+            let one_by_one = self.plan.rules.is_none() || self.plan.parallel == 1 || shift.floor.alone();
+            if !one_by_one {
+                run.status(waiting_words(&shift.floor));
             }
-            Ok(())
-        })?;
-        drop(done);
-        for (place, _, answer) in finished {
-            answers[place] = Some(answer);
+            while one_by_one || called.ended.is_empty() {
+                // With several agents, the user can reach the orchestrator while all of them work.
+                let Some(ended) = shift.floor.wait(|| !one_by_one && run.engine.has_notes(&run.room_id)) else { break };
+                called.hear(ended)?;
+            }
+        }
+        while let Some(ended) = shift.floor.by_now() {
+            called.hear(ended)?;
         }
         run.check()?;
-        let answers = answers.into_iter().map(|a| a.unwrap_or_else(|| fail("A task ended without a report."))).collect::<Outcome<Vec<String>>>()?;
-        Ok((answers, started))
+        let room = run.room()?;
+        for (id, place) in &called.started {
+            if called.answers[*place].is_none() && let Some(task) = room.tasks().iter().find(|t| t.id == *id) {
+                let agent = shift.floor.at_work.iter().find(|work| work.task == *id).map_or("an agent", |work| short_label(&work.agent));
+                called.answers[*place] = Some(format!("{} is being worked on by {agent}. Its report comes as soon as it is done. Meanwhile, check what is finished and give out other tasks that can go beside it.", task_name(task)));
+            }
+        }
+        Ok(called)
     }
+
+    /// Has an agent work on a task beside the orchestrator. Returns why it can't start, or nothing when it did.
+    #[allow(clippy::too_many_arguments, reason = "everything that decides whether a task starts")]
+    fn give_out<'scope>(&mut self, scope: &'scope Scope<'scope, '_>, args: &Fields, by: &ProviderId, log: &WorkLog, place: usize, shift: &mut Shift, called: &mut Called) -> Outcome<Option<String>> where 'a: 'scope {
+        let run = self.run;
+        let settings = self.settings;
+        let room = run.room()?;
+        let stream = stream_of(&room)?;
+        let Some(id) = find_task(stream, args).map(|t| t.id.clone()) else {
+            return Ok(Some(format!("There is no such task. Current tasks:\n{}", list_tasks(&stream.tasks))));
+        };
+        let alone = args.get("alone").and_then(|v| v.as_bool()) == Some(true);
+        let on_it = |floor: &Floor| floor.at_work.iter().any(|work| work.task == id);
+        if called.started.contains_key(&id) || on_it(&shift.floor) {
+            let name = find_task(stream, args).map(task_name).unwrap_or_default();
+            return Ok(Some(format!("{name} is already being worked on. Its report comes as soon as it is done.")));
+        }
+        while let Some(ended) = shift.floor.by_now() {
+            called.hear(ended)?;
+        }
+        while !shift.floor.takes(alone, self.plan.parallel) {
+            let Some(ended) = shift.floor.wait(|| false) else { break };
+            called.hear(ended)?;
+        }
+        run.check()?;
+        let mut room = run.room()?;
+        let Some(task) = room.tasks().iter().find(|t| t.id == id).cloned() else { return Ok(Some("There is no such task.".into())) };
+        let name = task_name(&task);
+        let guarded = self.plan.rules.is_some();
+        if let Some(why) = run.halted(&self.plan).filter(|_| guarded || run.engine.is_pausing(&run.room_id)) {
+            return Ok(Some(format!("{name} was not started. {why}")));
+        }
+        let waits = waits_for(room.tasks(), &task);
+        if !waits.is_empty() {
+            return Ok(Some(format!("{name} was not started. It waits for {}. Finish that first, or change the task with add_tasks and update_task.", waits.iter().map(|t| format!("{} ({})", task_name(t), t.status)).collect::<Vec<_>>().join(", "))));
+        }
+        let kind = args.get("kind").and_then(|v| v.as_str()).map(TaskKind::from).filter(TaskKind::known).or_else(|| task.kind.clone());
+        let task = WorkstreamTask { kind: kind.clone(), ..task };
+        if builds_come_first(&self.plan) && task_kind(&task) == TaskKind::Look && let Some(why) = self.build_first(room.tasks(), &task, shift) {
+            log.did(by, WorkKind::Plan, &format!("{name} · {}", task.title), "Not started: something has to be built first");
+            return Ok(Some(why));
+        }
+        let mode = self.plan.mode.clone().or_else(|| args.get("mode").and_then(|v| v.as_str()).map(TaskMode::from).filter(TaskMode::known)).unwrap_or_default();
+        let council = mode == TaskMode::Council && guarded && self.plan.agents.len() > 1;
+        // Asking for a finished change again means that it wasn't right.
+        let instructions = args.get("instructions").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        if task.status == TaskStatus::Done && !council && task_kind(&task) == TaskKind::Build {
+            room = run.not_right(&task, &instructions, &self.plan.agents)?;
+        }
+        let task = room.tasks().iter().find(|t| t.id == id).map_or(task, |now| WorkstreamTask { kind: kind.clone(), ..now.clone() });
+        let wanted = pick_agent(&self.plan, &shift.floor.busy(), args.get("agent").and_then(|v| v.as_str())).clone();
+        let next = if council { Some(wanted.clone()) } else { next_coder(&self.plan, &task, &wanted) };
+        let Some(choice) = next else {
+            if task.status != TaskStatus::Blocked {
+                run.change_task(&id, |t| (t.status, t.result) = (TaskStatus::Blocked, Some(format!("{STOPPED_TRYING} Say how to go on, or put another agent on the team.\n{}", t.result.clone().unwrap_or_default()))))?;
+            }
+            log.did(by, WorkKind::Handoff, &format!("{name} · {}", task.title), "Not started: everyone was refused twice");
+            return Ok(Some(format!("{name} was not started. {STOPPED_TRYING} {ASK_THE_USER}")));
+        };
+        called.started.insert(id.clone(), place);
+        shift.gave_task = true;
+        *shift.turns.entry(id.clone()).or_default() += 1;
+        let changed = (choice.provider_id != wanted.provider_id).then(|| handed_on(&wanted.provider_id, &choice.provider_id));
+        log.did(by, WorkKind::Handoff, &format!("{name} · {}", task.title), &if council { "Given to the Council".to_owned() } else {
+            changed.clone().unwrap_or_else(|| format!("Given to {}{}", short_label(&choice.provider_id), if mode == TaskMode::Pipeline { ", as a pipeline" } else { "" }))
+        });
+        self.publish()?;
+        shift.floor.at_work.push(AtWork { task: id.clone(), agent: choice.provider_id.clone(), alone });
+        let (tell, plan) = (shift.floor.tell.clone(), self.plan.clone());
+        scope.spawn(move || {
+            let job = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.run_guarded(&task, &instructions, &choice, mode, &plan, settings)));
+            let report = job.unwrap_or_else(|_| fail("Something went wrong inside the app during a task."));
+            let report = report.map(|report| changed.map_or(report.clone(), |changed| format!("{changed}.\n\n{report}")));
+            let _ = tell.send(Ended { task: id, report });
+        });
+        Ok(None)
+    }
+
+    /// Why a task that only looks has to wait: too many did in a row, and nothing was built.
+    fn build_first(&self, tasks: &[WorkstreamTask], task: &WorkstreamTask, shift: &mut Shift) -> Option<String> {
+        let so_far = progress(tasks);
+        let words = format!("{} was not started. The last {} finished tasks only looked, tested or measured, and nothing was built since.", task_name(task), so_far.in_a_row);
+        let first = builds_first(tasks, task, &self.plan.agents);
+        if !first.is_empty() {
+            return Some(format!("{words} Build one of these first: {}. The agent that builds it also measures it. If none of them makes sense any more, set them to blocked or removed with the reason.", first.iter().map(|t| format!("{} ({})", task_name(t), t.title)).collect::<Vec<_>>().join(", ")));
+        }
+        let builds = |t: &WorkstreamTask| t.id != task.id && task_kind(t) == TaskKind::Build && matches!(t.status, TaskStatus::Todo | TaskStatus::Doing);
+        let count = so_far.built + so_far.looked;
+        if so_far.in_a_row < MOST_LOOKS || tasks.iter().any(builds) || shift.pressed.replace(count) == Some(count) {
+            return None;
+        }
+        Some(format!("{words} There is no task that builds anything either. If the goal needs a change, add it with add_tasks and run it now, with what is known so far. If the goal really needs no change, give this task out again."))
+    }
+}
+
+/// Reports that came in while the orchestrator did something else.
+fn late_words(reports: &[String]) -> String {
+    format!("[{} while the others went on.]\n\n{}", if reports.len() == 1 { "This report came in" } else { "These reports came in" }, reports.join("\n\n---\n\n"))
+}
+
+fn waiting_words(floor: &Floor) -> String {
+    let agents: Vec<&str> = floor.at_work.iter().map(|work| short_label(&work.agent)).collect();
+    format!("Orchestrator · {} at work", if agents.len() == 1 { agents[0].to_owned() } else { format!("{} agents", agents.len()) })
 }
 
 fn find_task<'a>(stream: &'a Workstream, args: &Fields) -> Option<&'a WorkstreamTask> {
@@ -1072,7 +1320,7 @@ fn check_of(room: &Room, stream: &Workstream) -> String {
 }
 
 /// What to tell an orchestrator that stops before the goal is met, or nothing when the run may end.
-fn unfinished(tasks: &[WorkstreamTask], words: &str, why: Option<Ending>, sent: &mut SentBack, gave_task: bool) -> Option<String> {
+fn unfinished(tasks: &[WorkstreamTask], team: &[AgentChoice], words: &str, why: Option<Ending>, sent: &mut SentBack, gave_task: bool) -> Option<String> {
     if sent.wrote {
         // It may be stopping because the user told it to, so it isn't told to carry on.
         if why.is_some() || sent.pushes > 0 {
@@ -1101,6 +1349,9 @@ fn unfinished(tasks: &[WorkstreamTask], words: &str, why: Option<Ending>, sent: 
     let blocked: Vec<_> = tasks.iter().filter(|t| t.status == TaskStatus::Blocked).collect();
     if !blocked.is_empty() && !asks {
         sent.goal = true;
+        if blocked.iter().all(|t| all_out(t, team)) {
+            return Some(format!("The app stopped trying {}, because every agent’s work on it was refused at least twice. Only the user can decide how to go on. Say in plain words what keeps going wrong, ask one clear question about it, and end with {NEEDS_USER}.", names(&blocked)));
+        }
         return Some(format!("These tasks are blocked: {}. The run goes on until the goal is met, so try another way: other instructions, another agent on the team, or smaller tasks. If they are not needed, set them to removed.{}", names(&blocked), must_end()));
     }
     if why.is_some() {
@@ -1155,6 +1406,17 @@ fn in_use(dir: &Path) -> bool {
 /// Whether a change waits on its task's branch.
 fn is_kept(change: &DiffProposal) -> bool {
     change.status == ProposalStatus::Withdrawn && change.review_note.as_deref() == Some(KEPT)
+}
+
+/// What an agent's turn on a task came to.
+#[derive(Default)]
+struct Worked {
+    message: Option<Live>,
+    error: Option<String>,
+    gate: Option<TaskGate>,
+    proof: Vec<Proof>,
+    /// What its agent says is left of it.
+    left: Option<String>,
 }
 
 /// Said when the project refused finished work.
@@ -1241,7 +1503,7 @@ impl Run {
             settings,
             lead: available(settings, &orchestrator, "orchestrator")?,
             orchestrator,
-            plan: Plan { folder: None, agents: vec![], parallel: 1, target: None, check: String::new(), push: false, rules: None, mode: None, started: now_ms(), baseline: None, review: false },
+            plan: Plan { folder: None, agents: vec![], parallel: 1, target: None, check: String::new(), push: false, rules: None, mode: None, started: now_ms(), baseline: None, review: false, changes: false },
             system: String::new(),
             tools: vec![],
             talk,
@@ -1261,6 +1523,8 @@ impl Run {
                 return Err(error);
             }
         }
+        // The user wrote, so what the app had stopped trying gets another chance.
+        self.new_chances(&conductor.plan.agents)?;
         // Instructions stay the same unless the user changes the workstream's settings. Changes to the tasks arrive as
         // tool results.
         conductor.prepare_words(&*self.room()?)?;
@@ -1487,7 +1751,22 @@ impl Run {
         Ok(format!("{short}Current tasks:\n{}", list_tasks(room.tasks())))
     }
 
-    fn update_task(&self, args: &Fields, by: &ProviderId, log: &WorkLog) -> Outcome<String> {
+    /// The user wrote, so tasks the app had stopped trying may be given out again.
+    fn new_chances(&self, team: &[AgentChoice]) -> Outcome<()> {
+        if self.room()?.tasks().iter().any(|t| all_out(t, team)) {
+            self.change_stream(|s| s.tasks.iter_mut().filter(|t| all_out(t, team)).for_each(|t| t.refused = None))?;
+        }
+        Ok(())
+    }
+
+    /// Notes that the orchestrator found something wrong with a finished change, which counts like a refused review.
+    fn not_right(&self, task: &WorkstreamTask, why: &str, team: &[AgentChoice]) -> Outcome<Arc<Room>> {
+        let guarded = stream_of(&*self.room()?)?.rules.is_some();
+        let by = team.iter().find(|a| guarded && task.agent.as_ref() == Some(&a.provider_id));
+        self.change_task(&task.id, |t| if let Some(by) = by { refuse(t, by, &format!("The orchestrator asked for corrections:\n{why}")) })
+    }
+
+    fn update_task(&self, args: &Fields, team: &[AgentChoice], by: &ProviderId, log: &WorkLog) -> Outcome<String> {
         let room = self.room()?;
         let task = find_task(stream_of(&room)?, args);
         let status = args.get("status").and_then(|v| v.as_str()).unwrap_or_default();
@@ -1520,6 +1799,9 @@ impl Run {
             }
         }
         let note = js_start(args.get("note").and_then(|v| v.as_str()).unwrap_or_default().trim(), 1000).to_owned();
+        if status == "todo" && task.status == TaskStatus::Done && task_kind(task) == TaskKind::Build {
+            self.not_right(task, &note, team)?;
+        }
         let (room, ()) = self.change_stream(|stream| {
             if status == "removed" {
                 stream.tasks.retain(|t| t.id != task.id);
@@ -1545,7 +1827,8 @@ impl Run {
         let attempt = before.messages.iter().rev().find(|m| on_task(m, &task.id));
         let mut brief = brief_for(&before, stream, task, instructions, attempt);
         let part = duty_words(plan.rules.as_ref(), &choice.provider_id);
-        if !part.is_empty() {
+        // Somebody with another part steps in when the others were refused, and then builds as well.
+        if !part.is_empty() && (task.refused.is_none() || part == "changing the project") {
             brief += &format!("\n\nYour part in this team is {part}.");
         }
         let known = crate::history::project_words(self.engine.store.project_notes(before.workspace_path.as_deref().unwrap_or_default()));
@@ -1568,22 +1851,23 @@ impl Run {
             match (&result, kept) {
                 // The next try goes on in the same copy.
                 _ if refused => self.keep_work(task, plan, &copy),
-                (Ok((_, _, gate, _)), Some(slot)) if gate.as_ref().is_none_or(|g| g.check == GateCheck::Failed || g.held == Some(true)) => *slot = Some(copy),
-                (Ok((_, _, Some(_), _)), _) => self.drop_copy(plan, &copy),
+                (Ok(Worked { gate, .. }), Some(slot)) if gate.as_ref().is_none_or(|g| g.check == GateCheck::Failed || g.held == Some(true)) => *slot = Some(copy),
+                (Ok(Worked { gate, .. }), _) if unreviewed(gate.as_ref()) => self.keep_work(task, plan, &copy),
+                (Ok(Worked { gate: Some(_), .. }), _) => self.drop_copy(plan, &copy),
                 _ => self.keep_work(task, plan, &copy),
             }
         }
-        let (message, error, gate, more) = result?;
+        let Worked { message, error, gate, proof: more, left } = result?;
         let after = self.room()?;
         let snapshot = message.map(|m| locked(&m).clone());
         let message = snapshot.as_ref();
         let limited = message.is_some_and(|m| m.step_limit.is_some_and(|n| *n > 0.0));
-        let finished = error.is_none() && !limited;
+        let finished = error.is_none() && !limited && left.is_none();
         let mut passed = finished && gate.as_ref().is_none_or(|g| g.check != GateCheck::Failed && g.outcome != GateOutcome::Out && g.held != Some(true));
         // The app decides whether there is enough to show, not the agent.
         let mut missing = None;
+        let changed = changed_for(&after, &task.id);
         let evidence = plan.rules.as_ref().map(|rules| {
-            let changed = after.messages.iter().filter(|m| about_task(m, &task.id)).flat_map(|m| m.diff_proposal_ids.iter().flatten()).any(|id| after.diff_proposals.iter().any(|p| p.id == *id && p.status == ProposalStatus::Applied));
             let proof = self.collect_proof(message, gate.as_ref(), changed, more, plan);
             missing = missing_proof(&StreamRules { review: plan.review, ..rules.clone() }, &plan.check, changed, &proof).filter(|_| passed);
             proof
@@ -1592,11 +1876,26 @@ impl Run {
         let words = message.map(|m| m.content.as_str()).unwrap_or_default();
         let result = match (&error, &gate) {
             (Some(error), _) => Some(error.clone()),
+            (None, _) if left.is_some() => Some(format!("Not finished. What is left: {}", left.as_deref().unwrap_or_default())),
             (None, _) if missing.is_some() => Some(format!("It is not accepted yet, because {}.", missing.unwrap_or_default())),
             (None, Some(gate)) if !passed => Some(gate.detail.clone()),
             _ => message.map(|m| js_start(&m.content, 4000).to_owned()),
         };
+        // Whose work it was, when it was the work that was refused. A clash, a missing reviewer or a check that failed before
+        // anybody began isn't the agent's fault.
+        let blamed = plan.rules.is_some() && finished && !passed && !refused && (missing.is_some() || gate.as_ref().is_some_and(|g| match g.check {
+            GateCheck::Failed => plan.baseline != Some(false),
+            _ => g.held == Some(true) && !unreviewed(gate.as_ref()),
+        }));
+        let whose = message.and_then(|m| m.provider_id.as_ref()).and_then(|id| std::iter::once(choice).chain(&plan.agents).find(|a| a.provider_id == *id)).unwrap_or(choice);
         self.change_task(&task.id, |t| {
+            if blamed {
+                refuse(t, whose, result.as_deref().unwrap_or_default());
+            }
+            if passed && plan.changes {
+                // What it was for is one thing. Work that changed nothing has built nothing.
+                t.kind = Some(if changed { task_kind(&WorkstreamTask { kind: task.kind.clone().or_else(|| t.kind.clone()), ..t.clone() }) } else { TaskKind::Look });
+            }
             t.status = if passed { TaskStatus::Done } else if error.is_some() || refused { TaskStatus::Blocked } else { TaskStatus::Todo };
             t.cost_usd = round6(*t.cost_usd + message.and_then(|m| m.cost_usd).map_or(0.0, |n| *n)).into();
             t.gate.clone_from(&gate);
@@ -1617,6 +1916,8 @@ impl Run {
         let detail = gate.as_ref().map(|g| g.detail.as_str()).unwrap_or_default();
         let head = if !finished && message.is_some_and(|m| m.rereading == Some(true)) {
             format!("{name} is not finished. The agent kept asking for what it had already read, so it was stopped. Run it again with clearer instructions, give it to another agent on the team, or split it into smaller tasks.")
+        } else if let Some(left) = &left {
+            format!("{name} {SAYS_LEFT} {left}\nIf it can go on, run it again with what it needs. If it has to be done another way, change or split it. If only the user can help, do the other tasks first and then ask.")
         } else if !finished {
             format!("{name} is not finished. The agent used all its steps. Run it again to continue from here, or split it into smaller tasks.")
         } else if !passed {
@@ -1635,8 +1936,8 @@ impl Run {
         Ok(parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"))
     }
 
-    #[allow(clippy::type_complexity, reason = "the three things a task ends with")]
-    fn do_task(&self, task: &WorkstreamTask, brief: String, choice: &AgentChoice, plan: &Plan, settings: &AppSettings, copy: Option<&TaskCopy>, again: bool) -> Outcome<(Option<Live>, Option<String>, Option<TaskGate>, Vec<Proof>)> {
+    #[allow(clippy::too_many_arguments, reason = "everything an agent needs for a task")]
+    fn do_task(&self, task: &WorkstreamTask, brief: String, choice: &AgentChoice, plan: &Plan, settings: &AppSettings, copy: Option<&TaskCopy>, again: bool) -> Outcome<Worked> {
         let folder = plan.folder.as_deref().unwrap_or_default();
         let mut effort = Effort::default();
         let worked = (|| -> Outcome<()> {
@@ -1669,7 +1970,7 @@ impl Run {
             }), copy.map(TaskCopy::dir));
             self.lead(Job { agent: choice.provider_id.clone(), problem: &label, attached: "", settings: &chosen, because: None }, &mut effort)
         })();
-        let message = effort.message;
+        let (message, left) = (effort.message, effort.left);
         if let Err(error) = worked {
             if error.stopped() {
                 return Err(error);
@@ -1684,20 +1985,20 @@ impl Run {
                 }
                 self.update(message)?;
             }
-            return Ok((message, Some(error), None, vec![]));
+            return Ok(Worked { message, error: Some(error), ..Default::default() });
         }
         self.check()?;
         let limited = message.as_ref().is_some_and(|m| locked(m).step_limit.is_some_and(|n| *n > 0.0));
         let mut proof = vec![];
         let gate = match &message {
-            Some(message) if !limited && (copy.is_some() || !plan.check.is_empty() || plan.rules.is_some()) => {
+            Some(message) if !limited && left.is_none() && (copy.is_some() || !plan.check.is_empty() || plan.rules.is_some()) => {
                 // Another agent may have stood in, and it can't review itself either.
                 let by = if plan.rules.is_some() { locked(message).provider_id.clone() } else { None }.unwrap_or_else(|| choice.provider_id.clone());
                 Some(self.land(task, message, &by, plan, settings, copy, &mut proof)?)
             }
             _ => None,
         };
-        Ok((message, None, gate, proof))
+        Ok(Worked { message, error: None, gate, proof, left })
     }
 
     /// Runs the check the user chose for the workstream. It was written by the user, so it runs without asking.

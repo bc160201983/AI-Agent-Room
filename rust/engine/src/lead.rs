@@ -8,7 +8,7 @@ use crate::edits::{self, About, Versions, create_change, is_change_tool, prepare
 use crate::engine::command_label;
 use crate::events::Event;
 use crate::files::{names_private, starts_programs};
-use crate::history::{HelpNeeded, Talk, add_words, bullets, clean_history, context_limit, escalation_packet, news, room_history, shortened_note, talk_shortened};
+use crate::history::{HALVES, HelpNeeded, Talk, add_words, bullets, clean_history, context_limit, escalation_packet, news, room_history, shortened_note, talk_shortened, too_long};
 use crate::inspect::{ReadRanges, inspect};
 use crate::reviews::{put_change, shared};
 use crate::router::{Prompt, Route, Seen, enabled, ordered_team};
@@ -106,6 +106,8 @@ pub struct Effort {
     changes: HashSet<String>,
     /// Set when a workstream gave this agent one task.
     pub task: Option<AgentTask>,
+    /// What the agent says is left of its task, when it is not finished.
+    pub left: Option<String>,
     /// The user's messages this agent has read. In a workstream each agent at work reads every one.
     heard: HashSet<String>,
     /// A task's own copy of the project. The agent reads, edits and runs commands there.
@@ -184,6 +186,18 @@ fn where_it_stands(room: &Room, effort: &Effort, message: &RoomMessage) -> Strin
     let open: Vec<String> = message.plans().last().into_iter().flat_map(|p| &p.steps).filter(|s| !matches!(s.status, PlanStatus::Completed | PlanStatus::Cancelled)).map(|s| s.text.clone()).collect();
     let part = |title: &str, items: Vec<String>| (!items.is_empty()).then(|| format!("{title}\n{}", bullets(&items)));
     [part("Files you changed so far:", changed), part("Still open in your plan:", open)].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+}
+
+const TASK_DONE: &str = "<<<TASK: done>>>";
+const TASK_OPEN: &str = "<<<TASK: not done: what is left and why>>>";
+
+/// Takes the line that says whether a task is finished out of a report. The second part is what is left, when it isn't.
+pub(crate) fn split_finished(text: &str) -> (String, Option<String>) {
+    pattern!(LINE, r"(?is)[ \t]*`*<<<\s*TASK\s*:(.{0,3000}?)>>>`*");
+    pattern!(OPEN, r"(?is)^\s*(?:not (?:yet )?(?:done|finished)|unfinished|incomplete|partly done)\b[\s:.,-]*(.*)$");
+    let left = LINE.captures_iter(text).last().and_then(|found| OPEN.captures(&found[1]).map(|open| open[1].trim().to_owned()));
+    let words = LINE.replace_all(text, "").trim().to_owned();
+    (words, left.map(|why| if why.is_empty() { "it did not say what is left".into() } else { why }))
 }
 
 /// The words agents use when they don't get further.
@@ -286,7 +300,9 @@ impl Run {
                 "3. Respect every PINNED INVARIANT and NEVER repeat any DEAD-END already tried.".into(),
                 editing,
                 "5. Check your work, for example by running the tests, when you can. Never say something works if you did not check it.".into(),
-                "6. Finish with a short report: what you changed, how you checked it, and anything that is not done or still uncertain.".into(),
+                "6. Finish with a short report: what you changed, how you checked it, and anything that is not done or still uncertain.".to_owned() + &if room.workstream.as_ref().is_some_and(|s| s.rules.is_some()) {
+                    format!(" End it with a line of its own that says whether the task is finished, so {TASK_DONE} or {TASK_OPEN}. The user does not see that line.")
+                } else { String::new() },
             ]);
         } else {
             parts.extend([
@@ -372,6 +388,8 @@ impl Run {
         let has_teammates = task.is_none() && effort.handoffs < handoffs && ordered_team(settings).iter().any(|p| p.id != active);
         let help = |lead: &ProviderId, reason: &str, tried: &[String], evidence: &str| self.call_the_team(&message, lead, problem, reason, tried, evidence, settings, true);
 
+        // An agent can take less than the app thinks. Then the conversation is halved instead of giving up.
+        let (mut halved, mut refused) = (0, false);
         while effort.steps < most {
             effort.steps += 1;
             let step = effort.steps;
@@ -397,19 +415,19 @@ impl Run {
                 .filter(|t| task.is_none() || !["consult_model", "request_handoff", "update_memory"].contains(&t.name.as_str()))
                 .cloned().chain(place.folder.is_some().then(remember_tool)).collect();
             // A conversation that has grown too long is shortened, so the work carries on instead of stopping.
-            let limit = context_limit(&active);
+            let limit = if std::mem::take(&mut refused) { talk.size() / 2 } else { context_limit(&active) };
             if talk.size() > limit {
                 let before = talk.size();
-                let steps = talk.shorten(limit, &where_it_stands(&room, effort, &locked(&message)));
-                if steps > 0 {
-                    self.shortened(talk_shortened(&active, task.as_ref().map(|t| t.id.clone()), before, &talk, limit, steps));
+                let made = talk.make_room(limit, &where_it_stands(&room, effort, &locked(&message)));
+                if made.any() {
+                    self.shortened(talk_shortened(&active, task.as_ref().map(|t| t.id.clone()), before, &talk, limit, made));
                     // What it read is no longer in the conversation, so reading it again is not a repeat.
                     effort.changed_disk();
-                    log.did(&active, WorkKind::Memory, "Conversation history", &shortened_note(steps));
+                    log.did(&active, WorkKind::Memory, "Conversation history", &shortened_note(made));
                 }
             }
             // Finish with an answer while there is still room for one, instead of stopping without a word.
-            let last = step >= most || talk.size() > limit || effort.rereading;
+            let last = step >= most || effort.rereading;
             let time = (has_teammates && !collaborated && lead_ms > 0.0).then(|| Duration::from_millis((lead_ms - elapsed).max(1000.0) as u64));
             let images = images_for(&self.engine.store, room.messages.iter())?;
             let rules = if task.is_some() { Rules::Task } else { Rules::Lead };
@@ -443,14 +461,23 @@ impl Run {
             });
             let answered = loop {
                 match (ask(), &mut patience, &task) {
+                    (Err(error), ..) if too_long(&error) && halved < HALVES => break Err(error),
                     (Err(error), Some(patience), Some(task)) if !error.stopped() => {
                         if patience.after(self, &error, &active, || Ok(log.clone()), || (task.reassigned)())? != Again::Yes {
                             return Err(error);
                         }
                     }
-                    (result, ..) => break result?,
+                    (result, ..) => break Ok(result?),
                 }
             };
+            let Ok(answered) = answered else {
+                // Nothing was answered, so it isn't a step.
+                halved += 1;
+                refused = true;
+                effort.steps -= 1;
+                continue;
+            };
+            halved = 0;
             if let Some(patience) = &mut patience {
                 patience.answered();
             }
@@ -486,6 +513,10 @@ impl Run {
                 return help(&active, "Lead model signaled it is stuck", &tried, &evidence);
             }
             if calls.is_empty() {
+                let mut reply = reply;
+                if task.is_some() {
+                    (reply.text, effort.left) = split_finished(&reply.text);
+                }
                 {
                     let mut m = locked(&message);
                     m.content = if reply.text.is_empty() && last { "I used all the steps for this message. Check the changes above, then ask me to continue.".into() } else { reply.text };

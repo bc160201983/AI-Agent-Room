@@ -122,12 +122,17 @@ impl Run {
             folder: folder.into(),
             requested_at: now_ms(),
         };
+        let request_id = request.id.clone();
         let answered = self.open(|| {
             let answered = self.engine.approvals.hold(request.clone());
             self.engine.emit(&self.room_id, Event::CommandRequested(request));
             answered
         });
-        // Stopping the room takes the question back, which closes the channel.
+        // Stopping the room takes the question back, which closes the channel. So does ending only this task.
+        let (engine, room_id, id) = (self.engine.clone(), self.room_id.clone(), request_id);
+        let _taking_back = self.cancel.on_cancel(move || if engine.approvals.take(&id).is_some() {
+            engine.emit(&room_id, Event::CommandResolved { request_id: id });
+        });
         answered.and_then(|answered| answered.recv().ok()).ok_or(Trouble::Stopped)
     }
 }

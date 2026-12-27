@@ -113,6 +113,10 @@ names!(
     ProofKind { Check = "check", Command = "command", Review = "review", Benchmark = "benchmark", Answer = "answer", Read = "read" }
 );
 names!(
+    /// What a task is for: it changes the project, or it only finds out, tests or measures.
+    TaskKind { Build = "build", Look = "look" }
+);
+names!(
     /// What an agent is there for.
     Duty { Any = "any", Research = "research", Build = "build", Review = "review" }
 );
@@ -476,6 +480,9 @@ record!(
         pub retries: Num,
         /// Takes back work that breaks the check when the retries are used up.
         pub recover: bool,
+        /// Lets any number of tasks in a row only test or measure. Usually something has to be built after two of them.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub only_looking: Option<bool>,
         /// Limits for one run. Zero is no limit.
         pub minutes: Num,
         pub spend_usd: Num,
@@ -506,6 +513,16 @@ record!(TaskGate {
     pub at: Time,
 });
 
+record!(
+    /// Work on a task that was not accepted, with whose it was and why.
+    Refusal {
+        pub agent: ProviderId,
+        pub model: String,
+        pub why: String,
+        pub at: Time,
+    }
+);
+
 record!(WorkstreamTask {
     pub id: String,
     pub number: Num,
@@ -530,6 +547,12 @@ record!(WorkstreamTask {
     /// Automatic retries used so far.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tries: Option<Num>,
+    /// Every time somebody's work on it was not accepted, also in earlier runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Vec<Refusal>>,
+    /// What it was for. Once it is done, whether it changed the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TaskKind>,
     /// When a run was stopped while an agent worked on the task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<Time>,

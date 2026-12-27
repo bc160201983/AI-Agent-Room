@@ -426,8 +426,7 @@ impl RoomWindow {
     fn update_card(&self, prefs: &Prefs, cli: &CliUpdate, cx: &Context<Self>) -> Div {
         let id = cli.id.clone();
         let (state, color) = update_state(cli);
-        let busy = matches!(cli.state, State::Checking | State::Waiting | State::Updating);
-        let offer = cli.command.is_some() && !busy && (!cli.found || cli.ready() || cli.latest.is_none());
+        let offer = cli.offers();
         let label = if cli.found { "Update" } else { "Install" };
         let (ask, cancel, run) = (id.clone(), id.clone(), id.clone());
         let head = div()

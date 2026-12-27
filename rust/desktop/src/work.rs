@@ -206,11 +206,12 @@ impl RoomWindow {
                         .py(px(8.))
                         .rounded(R_PART)
                         .bg(c(WELL))
-                        .font_family(mono(cx)).font_weight(CODE)
+                        // What a reviewer wrote is no output of a command.
+                        .when(step.kind == WorkKind::Command, |this| this.font_family(mono(cx)).font_weight(CODE))
                         .text_size(SMALL)
                         .line_height(px(19.))
                         .text_color(c(SOFT))
-                        .child(SelectableText::new(SharedString::from(id), format!("$ {title}\n{output}"))),
+                        .child(SelectableText::new(SharedString::from(id), if step.kind == WorkKind::Command { format!("$ {title}\n{output}") } else { output.to_owned() })),
                 )
             })
             .when(open && !locations.is_empty(), |this| {

@@ -86,6 +86,13 @@ impl CliUpdate {
     fn busy(&self) -> bool {
         matches!(self.state, State::Updating | State::Waiting)
     }
+
+    /// Whether Update or Install has something to do. A program whose newest version is unknown looks for it itself,
+    /// so once it has, there is nothing more to offer until the next check.
+    pub fn offers(&self) -> bool {
+        let looked = self.found && self.latest.is_none() && self.state == State::Updated;
+        self.command.is_some() && !self.busy() && self.state != State::Checking && !looked && (!self.found || self.ready() || self.latest.is_none())
+    }
 }
 
 /// The version in a text such as "codex-cli 0.177.1".
@@ -463,6 +470,7 @@ impl Updater {
             Some(true) if !cli.found && after.found => format!("Installed {name}{}.", after.installed.as_ref().map(|v| format!(" {v}")).unwrap_or_default()),
             Some(true) if !cli.found => format!("The install finished, but the app still can’t find {name}. Restart the app so it sees the new PATH."),
             Some(true) if newer => format!("Updated from {} to {}.", cli.installed.as_deref().unwrap_or_default(), after.installed.as_deref().unwrap_or_default()),
+            Some(true) if after.latest.is_none() => format!("{name} looked for a newer version and found none. You have {}.", after.installed.as_deref().unwrap_or("the newest one")),
             Some(true) => format!("The update finished, but {name} still reports {}. It may already be the newest version for its release channel.", after.installed.as_deref().unwrap_or("the same version")),
         });
         after.state = if worked == Some(true) { State::Updated } else { State::Failed };
@@ -621,6 +629,17 @@ mod tests {
         assert_eq!((done.state, done.result.as_deref(), done.ready()), (State::Updated, Some("Updated from 0.177.1 to 0.179.0."), false));
         assert!(done.log.starts_with("$ npm install -g @openai/codex@0.179.0") && done.log.ends_with("added 1 package\n") && !gate.updating(&ProviderId::ChatGpt));
         assert!(matches!(events.try_iter().last(), Some(Told::Finished(_))));
+    }
+
+    #[test]
+    fn a_program_that_looks_itself_is_offered_once() {
+        let cli = CliUpdate { found: true, installed: Some("1.6.4".into()), command: Some("agy update".into()), ..Default::default() };
+        assert!(cli.offers());
+        assert!(!CliUpdate { state: State::Updated, ..cli.clone() }.offers(), "it just looked");
+        assert!(CliUpdate { state: State::Failed, ..cli.clone() }.offers());
+        assert!(!CliUpdate { state: State::Checking, ..cli.clone() }.offers() && !CliUpdate { state: State::Waiting, ..cli.clone() }.offers());
+        assert!(!CliUpdate { latest: Some("1.6.4".into()), ..cli.clone() }.offers());
+        assert!(CliUpdate { latest: Some("1.6.5".into()), state: State::Updated, ..cli }.offers());
     }
 
     #[test]

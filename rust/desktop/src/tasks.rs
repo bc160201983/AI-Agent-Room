@@ -15,6 +15,7 @@ use agent_room_core::catalog::short_label;
 use agent_room_core::json::total;
 use agent_room_core::ledger::Totals;
 use agent_room_core::model::*;
+use agent_room_core::rules::progress;
 use agent_room_core::work::duration;
 use agent_room_core::workstream::*;
 use gpui_kit::component::ActiveTheme;
@@ -155,6 +156,7 @@ impl RoomWindow {
     fn task_goal(&self, room: &Room, goal: &str, done: usize, total: usize, cx: &Context<Self>) -> Div {
         let key = format!("task-goal:{}", room.id);
         let full = self.flipped(&key);
+        let so_far = progress(room.tasks());
         div()
             .flex()
             .items_center()
@@ -168,7 +170,16 @@ impl RoomWindow {
                     .min_w_0()
                     .line_height(px(19.))
                     .on_click(self.flip(key, cx))
-                    .child(div().text_size(SMALL).text_color(c(MUTED)).child("Goal"))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(px(12.))
+                            .text_size(SMALL)
+                            .text_color(c(MUTED))
+                            .child("Goal")
+                            .when(so_far.built + so_far.looked > 0, |this| this.child(div().id("built-looked").min_w_0().truncate().tooltip(tip("Finished tasks that changed the project, and those that only looked, tested or measured")).child(format!("Built {}, tested or looked {}", so_far.built, so_far.looked)))),
+                    )
                     .child(if full { div().id("task-goal-text").max_h(px(360.)).overflow_y_scroll().child(goal.to_owned()).into_any_element() } else { div().line_clamp(2).text_ellipsis().child(goal.split_whitespace().collect::<Vec<_>>().join(" ")).into_any_element() }),
             )
     }

@@ -1,10 +1,11 @@
 //! What an agent gets to read of a room, and how a long conversation is kept short.
 //! Mirrors the second half of `electron/orchestrator/contextManager.ts`.
 
+use crate::trouble::{Trouble, pattern};
 use agent_room_agents::{Fields, Role, ToolCall, Turn};
 use agent_room_core::catalog::short_label;
 use agent_room_core::changes::{change_label, current_path};
-use agent_room_core::context::{active_messages, js_len, js_start};
+use agent_room_core::context::{active_messages, js_end, js_len, js_start};
 use agent_room_core::ledger::{Compaction, Way};
 use agent_room_core::model::*;
 use agent_room_core::usage::Count;
@@ -166,20 +167,52 @@ pub fn news(told: &MemoryState, room: &Room, mine: &HashSet<String>, waiting: &H
     if parts.is_empty() { String::new() } else { format!("[Since your last step, this changed in the room:]\n{}", parts.join("\n")) }
 }
 
+/// What made room in a conversation: older steps that became one line each, and long results that were cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Made {
+    pub steps: usize,
+    pub cut: usize,
+}
+
+impl Made {
+    pub fn any(self) -> bool {
+        self.steps + self.cut > 0
+    }
+}
+
 /// What the room shows when a run's conversation was shortened.
-pub fn shortened_note(steps: usize) -> String {
-    format!("Shortened {steps} earlier {} to make room", if steps > 1 { "steps" } else { "step" })
+pub fn shortened_note(made: Made) -> String {
+    let count = |n: usize, one: &str, more: &str| format!("{n} {}", if n > 1 { more } else { one });
+    let steps = count(made.steps, "earlier step", "earlier steps");
+    let cut = count(made.cut, "long result", "long results");
+    match (made.steps, made.cut) {
+        (_, 0) => format!("Shortened {steps} to make room"),
+        (0, _) => format!("Cut {cut} to make room"),
+        _ => format!("Shortened {steps} and cut {cut} to make room"),
+    }
+}
+
+/// Stands where the middle of a long result was.
+const CUT: &str = "...[The middle was cut to make room. Ask for that part again if you need it, in smaller pieces.]...";
+
+/// How often in a row a conversation is halved for an agent that finds it too long.
+pub const HALVES: usize = 3;
+
+/// Whether an agent refused a request because the conversation was too long for it.
+pub fn too_long(error: &Trouble) -> bool {
+    pattern!(TOO_LONG, r"(?i)\b(prompt|input|conversation|request|messages?|context)\b[^.\n]{0,60}\b((is|are|was) too (long|large|big)|exceeds?)\b|\b(prompt|input|request) too (long|large|big)|context[ _](length|window)|maximum context|too many (input )?tokens");
+    matches!(error, Trouble::Agent(problem) if !problem.rate_limit && !problem.outage && TOO_LONG.is_match(&problem.message))
 }
 
 /// The record of a run's conversation that was just shortened. `before` is its size until then.
-pub fn talk_shortened(agent: &ProviderId, task: Option<String>, before: usize, talk: &Talk, limit: usize, steps: usize) -> Compaction {
+pub fn talk_shortened(agent: &ProviderId, task: Option<String>, before: usize, talk: &Talk, limit: usize, made: Made) -> Compaction {
     let tokens = |size: usize| Count::About(size.div_ceil(4) as u64);
     let notes = talk.past.as_ref().map_or(0, |p| p.lines.iter().filter(|l| l.note).count());
-    let mut kept = vec!["the instructions".to_owned(), "the latest steps".into(), "one line for each older step".into()];
+    let mut kept = vec!["the instructions".to_owned(), if made.cut > 0 { "the latest steps, without the middle of long results".into() } else { "the latest steps".into() }, "one line for each older step".into()];
     if notes > 0 {
         kept.push(format!("{notes} of your messages word for word"));
     }
-    Compaction { task, agent: Some(agent.clone()), way: Way::Steps, automatic: true, before: tokens(before), after: tokens(talk.size()), limit: Some(limit as f64 / 4.0), parts: steps, kept, ..Default::default() }
+    Compaction { task, agent: Some(agent.clone()), way: Way::Steps, automatic: true, before: tokens(before), after: tokens(talk.size()), limit: Some(limit as f64 / 4.0), parts: made.steps + made.cut, kept, ..Default::default() }
 }
 
 impl Talk {
@@ -214,6 +247,40 @@ impl Talk {
     /// Adds words from the user or the app between the agent's steps. They always stay whole.
     pub fn say(&mut self, text: &str) {
         add_words(&mut self.turns, text, true);
+    }
+
+    /// Adds something the app reports between the steps, such as the work of an agent. It can be shortened later.
+    pub fn tell(&mut self, text: &str) {
+        add_words(&mut self.turns, text, false);
+    }
+
+    /// Brings a conversation that has grown too long back under the limit, so the work always carries on. When shorter
+    /// older steps aren't enough, because the latest ones read a lot at once, the longest results lose their middle.
+    pub fn make_room(&mut self, limit: usize, extra: &str) -> Made {
+        if self.size() <= limit {
+            return Made::default();
+        }
+        let steps = self.shorten(limit, extra);
+        Made { steps, cut: self.cut_results(limit) }
+    }
+
+    /// Cuts the longest results until the conversation fits. The instructions and what the user wrote stay whole.
+    fn cut_results(&mut self, limit: usize) -> usize {
+        // Some room stays free, or the next step would need this again.
+        let goal = if self.size() > limit { limit / 4 * 3 } else { return 0 };
+        let head = self.head.min(self.turns.len());
+        let mut cut = HashSet::new();
+        let mut most = limit / 4;
+        while size_of(&self.turns) > goal && most >= 1000 {
+            for (at, turn) in self.turns.iter_mut().enumerate().skip(head).filter(|(_, turn)| turn.role != Role::Assistant && !turn.note) {
+                if js_len(&turn.content) > most {
+                    turn.content = format!("{}\n{CUT}\n{}", js_start(&turn.content, most / 2), js_end(&turn.content, most / 4));
+                    cut.insert(at);
+                }
+            }
+            most /= 2;
+        }
+        cut.len()
     }
 
     /// When a conversation outgrows what a model takes, its older steps become one line each and the work carries on.
@@ -332,7 +399,7 @@ pub fn escalation_packet(help: &HelpNeeded) -> String {
         list("Pinned Invariants (MUST HOLD):", &help.memory.invariants),
         list("Dead-Ends Already Tried (DO NOT REPEAT):", &help.memory.dead_ends),
         list(&format!("What {} Already Checked This Turn:", help.lead), help.tried),
-        if help.evidence.is_empty() { String::new() } else { format!("Exact Error / Code Evidence:\n{}", agent_room_core::context::js_end(help.evidence, 3000)) },
+        if help.evidence.is_empty() { String::new() } else { format!("Exact Error / Code Evidence:\n{}", js_end(help.evidence, 3000)) },
         if help.read_only {
             "NOTE: Workspace is READ-ONLY. Output exact file/line diagnosis and recommended patch snippet without modifying files.".into()
         } else {
@@ -353,6 +420,55 @@ pub fn project_words(notes: Vec<agent_room_core::project::ProjectNote>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_always_fits_again() {
+        let call = |id: &str| ToolCall { id: id.into(), name: "read_file".into(), ..Default::default() };
+        let step = |at: usize, calls: usize, size: usize| {
+            let calls: Vec<ToolCall> = (0..calls).map(|n| call(&format!("{at}/{n}"))).collect();
+            let results: Vec<Turn> = calls.iter().map(|call| Turn::result(call, format!("first{}last", "x".repeat(size)))).collect();
+            std::iter::once(Turn { role: Role::Assistant, content: format!("Step {at}"), tool_calls: calls, ..Default::default() }).chain(results).collect::<Vec<_>>()
+        };
+        // The latest step alone is larger than the limit: eight files read at once.
+        let mut talk = Talk::new(vec![Turn::user("Instructions")]);
+        talk.turns.extend(step(1, 1, 5000).into_iter().chain(step(2, 8, 9000)));
+        talk.say("Keep the save files");
+        let made = talk.make_room(40_000, "");
+        assert_eq!((made, talk.size() <= 40_000), (Made { steps: 1, cut: 8 }, true));
+        let result = talk.turns.iter().find(|t| t.role == Role::Tool).unwrap();
+        assert!(result.content.starts_with("firstx") && result.content.contains(CUT) && result.content.ends_with("xlast"));
+        assert!(talk.turns.last().unwrap().content == "Keep the save files" && talk.turns[0].content.starts_with("Instructions"));
+        assert_eq!(talk.make_room(40_000, ""), Made::default(), "it fits now");
+        // Only one step so far, so nothing older can be shortened.
+        let mut talk = Talk::new(vec![Turn::user("Instructions")]);
+        talk.turns.extend(step(1, 1, 90_000));
+        assert_eq!((talk.make_room(40_000, ""), talk.size() <= 30_000), (Made { steps: 0, cut: 1 }, true));
+        // Shorter older steps are enough.
+        let mut talk = Talk::new(vec![Turn::user("Instructions")]);
+        for at in 0..6 {
+            talk.turns.extend(step(at, 1, 9000));
+        }
+        assert_eq!(talk.make_room(40_000, ""), Made { steps: 4, cut: 0 });
+    }
+
+    #[test]
+    fn says_what_made_room() {
+        let note = |steps, cut| shortened_note(Made { steps, cut });
+        assert_eq!([note(3, 0), note(1, 0), note(0, 1), note(2, 4)], ["Shortened 3 earlier steps to make room", "Shortened 1 earlier step to make room", "Cut 1 long result to make room", "Shortened 2 earlier steps and cut 4 long results to make room"]);
+    }
+
+    #[test]
+    fn knows_when_a_request_was_too_long() {
+        use agent_room_agents::AgentError;
+        let problem = |text: &str| too_long(&Trouble::Agent(AgentError::new(text)));
+        for text in ["Prompt is too long", "prompt is too long: 213462 tokens > 200000 maximum", "Your input exceeds the context window of this model", "context_length_exceeded", "This model's maximum context length is 128000 tokens", "The input token count (1100000) exceeds the maximum number of tokens allowed", "request too large"] {
+            assert!(problem(text), "{text}");
+        }
+        for text in ["The request took too long", "You have reached your limit", "Invalid request", "Try again later. The service is too busy."] {
+            assert!(!problem(text), "{text}");
+        }
+        assert!(!too_long(&Trouble::Agent(AgentError { rate_limit: true, ..AgentError::new("too many tokens per minute") })) && !too_long(&Trouble::Stopped));
+    }
 
     #[test]
     fn the_same_steps_go_on_after_another_beginning() {

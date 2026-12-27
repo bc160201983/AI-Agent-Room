@@ -30,6 +30,8 @@ pub enum Menu {
     Room,
     /// A choice about a project on GitHub, by its name.
     GitHub(&'static str),
+    /// Give a running task to another agent, by the place of the button and the task's ID.
+    Give(&'static str, String),
 }
 
 /// What opens a menu. It stays marked while the menu is open.

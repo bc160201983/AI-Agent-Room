@@ -146,7 +146,7 @@ impl RoomWindow {
     }
 
     /// One agent at work: its task, what it does this moment and since when, and what it wrote or did last.
-    fn now_row(&self, room: &Room, task: Option<&WorkstreamTask>, one: &AtWork, at: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn now_row(&self, room: &Room, task: Option<&WorkstreamTask>, one: &AtWork, at: usize, cx: &Context<Self>) -> Div {
         let name = short_label(&one.agent);
         let part = task.map(|t| (task_name(t), t.title.clone())).or_else(|| one.orchestrator.then(|| ("Orchestrator".to_owned(), String::new())));
         let alone = self.at_work.len() == 1 && part.is_none();
@@ -160,15 +160,16 @@ impl RoomWindow {
         let small = |text: String| div().flex_none().text_size(SMALL).text_color(c(MUTED)).child(text);
         let below = one.words.as_ref().map(|words| (glyph::MESSAGE_SQUARE_TEXT, words)).or(one.last.as_ref().map(|last| (glyph::CHECK, last)));
         let (task_id, message_id) = (one.task.clone(), one.message.clone());
-        pressable(SharedString::from(format!("at-work-{at}")), label.clone())
+        // Not beside somebody who reviews the task.
+        let give = task.filter(|t| t.agent.as_ref() == Some(&one.agent)).and_then(|t| self.give_menu("card", room, t, cx));
+        let row = pressable(SharedString::from(format!("at-work-{at}")), label.clone())
             .group("at-work")
             .flex()
+            .flex_1()
+            .min_w_0()
             .gap(px(8.))
             .px(px(12.))
             .py(px(6.))
-            .border_t_1()
-            .border_color(c(EDGE))
-            .hover(|s| s.bg(c(TINT)))
             .tooltip(tip(label))
             .on_click(cx.listener(move |this, _, window, cx| match (&task_id, &message_id) {
                 (Some(task), _) => this.show_task(task, window, cx),
@@ -209,7 +210,8 @@ impl RoomWindow {
                             }),
                     )
                     .children(below.map(|(glyph, text)| div().flex().items_center().gap(px(8.)).text_size(SMALL).text_color(c(MUTED)).child(icon(glyph, 12.0, FAINT)).child(div().flex_1().min_w_0().truncate().child(one_line(text))))),
-            )
+            );
+        div().flex().items_center().border_t_1().border_color(c(EDGE)).hover(|s| s.bg(c(TINT))).child(row).children(give.map(|menu| div().flex_none().mr(px(8.)).child(menu)))
     }
 
     /// Brings a message of the conversation into view.

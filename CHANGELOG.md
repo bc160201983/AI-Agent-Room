@@ -11,10 +11,19 @@ Each section below is also the notes for that version's GitHub release.
 - **A task opens large.** A click on a card of the **Board** opens the whole task over the window: what happens now, what to do, the result, evidence and review, every step and changed file, time and tokens. It opens from the list, the card above the message box and the chat too.
 - **Drafts.** Closing a new workstream or a new room with something in it asks whether to save it as a draft or discard it. Drafts are in the sidebar and survive a restart. A new room in which you did nothing goes away by itself when you leave it.
 - **Your own messages** can be copied, and edited and sent again.
+- **An agent whose work is refused twice is replaced.** The app then gives the task to another agent on the team, with the work so far and the whole reason, and the room says who takes over. The new agent never reviews its own work. When everyone's work was refused, the app stops trying and asks you.
+- **Fixing comes before more testing.** After two tasks in a row that only looked, tested or measured, something has to be built first. The task panel counts both. Switch it off under **Workstream settings → Rules → Build before more testing**.
+- **Tasks really run side by side.** With more than one agent at once, the next task starts as soon as an agent is free, instead of when all are done. A task that needs the computer to itself, such as a measurement, waits for the others.
+- **Change who does a task while it runs.** **Give to…** on the card above the message box and in the task's window hands it to another agent, which goes on from what is there.
+- **Reasoning for each agent.** Every agent under **Agents that can take tasks** has its own effort menu.
+- **The whole review.** The agent gets all of it, and you can read it in the room and in the task. Small remarks no longer refuse a task, and a second review first checks whether the earlier points were fixed.
 
 ### Fixes
 
 - The side panel and the pages in Settings no longer scroll a little further than what is in them.
+- **A long conversation no longer ends a run.** When it gets too long for the model, the app shortens it and goes on by itself.
+- A task whose agent says that it isn't finished is no longer marked as done.
+- **The update button works for a copy of the app that lies beside its source code**, and updating while agents work asks first and then really installs.
 
 ## 2.1.0 — 2026-12-26
 

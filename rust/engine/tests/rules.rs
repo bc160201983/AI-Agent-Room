@@ -1035,3 +1035,230 @@ fn goes_on_with_a_task_the_app_was_closed_in_the_middle_of() {
     s.go("Continue with the remaining tasks.");
     assert_eq!(s.task(1).status, TaskStatus::Done);
 }
+
+/// Whoever is refused twice on a task doesn't get it a third time, whatever the orchestrator says.
+#[test]
+fn a_coder_that_was_refused_twice_is_replaced() {
+    let long = format!("VERDICT: CHANGES_REQUESTED\nFirst: handle an empty cart.\n{}\nLast: add a test.", "More about it. ".repeat(400));
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Fix it")]),
+        ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude" }))]),
+        // It would like Claude to go on.
+        ("orchestrator", 3) => asks(vec![run(1, json!({ "agent": "claude" }))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        ("claude", n) if n > 4 => panic!("Claude got it a third time"),
+        ("review gemini", n) => says(if n < 3 { &long } else { OK }),
+        ("chatgpt", 1) => {
+            let told = last(request);
+            assert!(told.contains("First: handle an empty cart.") && told.contains("Last: add a test."), "the whole review: {told}");
+            asks(vec![write("b.txt", "three\n")])
+        }
+        (_, n) if n % 2 == 1 => asks(vec![write("b.txt", &format!("{n}\n"))]),
+        _ => says("Changed b.txt.\n<<<TASK: done>>>"),
+    })
+    .rules(|r| r.reviewer = Some(choice(GEMINI)));
+    s.go("Go");
+    let task = s.task(1);
+    assert_eq!((task.status, task.agent, task.kind), (TaskStatus::Done, Some(CHATGPT), Some(TaskKind::Build)));
+    // Claude twice, and what the orchestrator still wanted changed.
+    assert_eq!(task.refused.unwrap().iter().map(|r| r.agent.clone()).collect::<Vec<_>>(), [CLAUDE, CLAUDE, CHATGPT]);
+    let room = s.room();
+    let steps: Vec<_> = room.messages.iter().flat_map(|m| m.steps()).collect();
+    let shown = |words: &str| steps.iter().filter(|step| step.detail.as_deref().is_some_and(|d| d.contains(words))).count();
+    assert_eq!(shown("Claude was refused twice, ChatGPT takes over"), 2, "once by itself and once against the orchestrator");
+    assert!(steps.iter().any(|step| step.output.as_deref().is_some_and(|o| o.contains("First: handle an empty cart."))), "the room shows why");
+    assert!(room.messages.iter().all(|m| !m.content.contains("<<<")));
+    // The second review knows what the first one asked for.
+    let reviews = s.told("review gemini");
+    assert!(!reviews[0].contains("Earlier work on this task was refused") && reviews[1].contains("Earlier work on this task was refused"));
+}
+
+#[test]
+fn asks_the_user_when_everyone_was_refused() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Fix it"), run(1, json!({}))]),
+        // Claude was refused twice and Gemini once, so Gemini has one more try.
+        ("orchestrator", 2) => asks(vec![run(1, json!({ "agent": "claude" }))]),
+        ("orchestrator", 3) => {
+            assert!(last(request).contains("stopped trying") && last(request).contains("ask one clear question"), "{}", last(request));
+            asks(vec![run(1, json!({ "agent": "claude" }))])
+        }
+        ("orchestrator", 4) => {
+            assert!(last(request).contains("TASK-1 was not started"), "{}", last(request));
+            says("I give up.")
+        }
+        ("orchestrator", 5) => {
+            assert!(last(request).contains("Only the user can decide"), "{}", last(request));
+            says("It needs your decision. Which way?\n<<<RUN_ENDS: needs user>>>")
+        }
+        ("orchestrator", 6) => asks(vec![run(1, json!({}))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        (who, _) if who.starts_with("review") => says(if request.messages[0].content.contains("+right") { OK } else { NO }),
+        (_, n) if n % 2 == 1 => asks(vec![write("b.txt", &format!("{}{part}{n}\n", if n > 4 { "right" } else { "wrong" }))]),
+        _ => says("Changed b.txt."),
+    })
+    .team(&[CLAUDE, GEMINI]);
+    s.go("Go");
+    let task = s.task(1);
+    assert_eq!((task.status, task.refused.as_ref().unwrap().len()), (TaskStatus::Blocked, 4));
+    assert!(task.result.unwrap().starts_with("The app stopped trying"));
+    // The user's answer gives everyone another chance.
+    s.go("Do it the short way.");
+    let task = s.task(1);
+    assert_eq!((task.status, task.refused), (TaskStatus::Done, None));
+}
+
+#[test]
+fn a_task_its_agent_calls_unfinished_is_not_done() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Fix it"), run(1, json!({}))]),
+        ("orchestrator", 2) => {
+            assert!(last(request).contains("is not finished. The agent says what is left: the second file"), "{}", last(request));
+            asks(vec![run(1, json!({}))])
+        }
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        (_, 1) => asks(vec![write("first.txt", "1\n")]),
+        (_, 2) => says("Half of it is there.\n\n<<<TASK: not done: the second file>>>"),
+        (_, 3) => {
+            assert_eq!(std::fs::read_to_string(Path::new(request.cwd.as_ref().unwrap()).join("first.txt")).unwrap(), "1\n", "its work is kept");
+            asks(vec![write("second.txt", "2\n")])
+        }
+        _ => says("Both are there.\n<<<TASK: done>>>"),
+    })
+    .repo()
+    .rules(|r| (r.review, r.evidence) = (false, false));
+    s.go("Go");
+    let task = s.task(1);
+    assert_eq!((task.status, task.refused, s.read("first.txt").as_str(), s.read("second.txt").as_str()), (TaskStatus::Done, None, "1\n", "2\n"));
+    assert!(s.room().messages.iter().any(|m| m.content == "Half of it is there."));
+}
+
+#[test]
+fn something_is_built_after_two_tasks_that_only_look() {
+    for only_looking in [false, true] {
+        let s = stage(move |request, part, round| match (part, round) {
+            ("orchestrator", 1) => asks(vec![add("Measure the start\nMeasure the menu\nMeasure the end\nSpeed up the menu")]),
+            ("orchestrator", n @ 2..=4) => asks(vec![run(n - 1, json!({ "kind": "look" }))]),
+            ("orchestrator", 5) if !only_looking => {
+                assert!(last(request).contains("TASK-3 was not started") && last(request).contains("Build one of these first: TASK-4"), "{}", last(request));
+                asks(vec![run(4, json!({ "kind": "build" }))])
+            }
+            ("orchestrator", 6) if !only_looking => asks(vec![run(3, json!({ "kind": "look" }))]),
+            ("orchestrator", _) => says(&format!("Done.{MET}")),
+            _ if last(request).contains("TASK-4") => asks(vec![write("b.txt", "fast\n")]),
+            _ => says("Looked."),
+        })
+        .rules(|r| (r.review, r.evidence, r.only_looking) = (false, false, only_looking.then_some(true)));
+        s.go("Go");
+        let kinds: Vec<_> = s.stream().tasks.iter().map(|t| (t.status.clone(), t.kind.clone())).collect();
+        let look = (TaskStatus::Done, Some(TaskKind::Look));
+        assert_eq!(kinds[..3], [look.clone(), look.clone(), look]);
+        assert_eq!(kinds[3], if only_looking { (TaskStatus::Todo, None) } else { (TaskStatus::Done, Some(TaskKind::Build)) });
+    }
+}
+
+/// The second task goes on until the third one has begun, which is only given out after the first report.
+#[test]
+fn agents_go_on_while_the_orchestrator_gives_out_more() {
+    let (third, begun) = mpsc::channel();
+    let (third, begun) = (Mutex::new(third), Mutex::new(begun));
+    let s = stage(move |request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo\nThree"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
+        ("orchestrator", 2) => {
+            let words = request.messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+            assert!(words.contains("TASK-1 is marked done") && words.contains("TASK-2 is being worked on by Gemini"), "{words}");
+            asks(vec![run(3, json!({ "agent": "claude" }))])
+        }
+        ("orchestrator", _) if request.system_prompt.matches("[done]").count() < 3 && !request.messages.iter().any(|m| m.content.contains("TASK-2 is marked done") && m.content.contains("while the others went on")) => says("I wait."),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        ("gemini", 1) => {
+            begun.lock().unwrap().recv_timeout(Duration::from_secs(20)).expect("the third task has to start beside this one");
+            asks(vec![write("two.txt", "2\n")])
+        }
+        ("claude", 3) => {
+            third.lock().unwrap().send(()).unwrap();
+            asks(vec![write("three.txt", "3\n")])
+        }
+        ("claude", 1) => asks(vec![write("one.txt", "1\n")]),
+        _ => says("Made it."),
+    })
+    .repo()
+    .rules(|r| r.review = false)
+    .rules(|r| r.evidence = false)
+    .patch(StreamPatch { parallel: Some(2), ..Default::default() });
+    s.go("Go");
+    assert_eq!([1, 2, 3].map(|n| s.task(n).status), [TaskStatus::Done, TaskStatus::Done, TaskStatus::Done]);
+    assert_eq!([s.read("one.txt"), s.read("two.txt"), s.read("three.txt")], ["1\n", "2\n", "3\n"]);
+    assert_eq!(git(&s.project(""), &["branch", "--list"]).trim(), "* main");
+}
+
+#[test]
+fn a_task_that_needs_the_computer_alone_waits_for_the_others() {
+    let working = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (at_work, peak) = (working.clone(), most.clone());
+    let s = stage(move |_, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo\nThree"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini", "alone": true })), run(3, json!({ "agent": "chatgpt" }))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        _ => {
+            peak.fetch_max(at_work.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(150));
+            at_work.fetch_sub(1, Ordering::SeqCst);
+            says("Looked.")
+        }
+    })
+    .repo()
+    .rules(|r| (r.review, r.evidence) = (false, false))
+    .patch(StreamPatch { parallel: Some(3), ..Default::default() });
+    s.go("Go");
+    assert_eq!([1, 2, 3].map(|n| s.task(n).status), [TaskStatus::Done, TaskStatus::Done, TaskStatus::Done]);
+    assert_eq!((most.load(Ordering::SeqCst), working.load(Ordering::SeqCst)), (1, 0));
+}
+
+/// The user gives a task away while its agent works on it. The next agent goes on from the files that are there.
+#[test]
+fn the_user_gives_a_running_task_to_another_agent() {
+    for rules in [true, false] {
+        let (tell, working) = mpsc::channel();
+        let tell = Mutex::new(tell);
+        let s = stage(move |request, part, round| match (part, round) {
+            ("orchestrator", 1) => asks(vec![add("Fix it"), run(1, json!({ "agent": "claude" }))]),
+            ("orchestrator", _) => says(&format!("Done.{MET}")),
+            ("claude", 1) => asks(vec![write("first.txt", "1\n")]),
+            ("claude", 2) => {
+                tell.lock().unwrap().send(()).unwrap();
+                while !request.cancel.is_set() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(AgentError::stopped())
+            }
+            ("chatgpt", 1) => {
+                assert!(last(request).contains("The user gave you this task while Claude was working on it"), "{}", last(request));
+                assert_eq!(std::fs::read_to_string(Path::new(request.cwd.as_ref().unwrap()).join("first.txt")).unwrap(), "1\n");
+                asks(vec![write("second.txt", "2\n")])
+            }
+            ("chatgpt", _) => says("Changed."),
+            other => panic!("{other:?}"),
+        })
+        .repo()
+        .team(&[CLAUDE, GEMINI])
+        .rules(|r| (r.review, r.evidence) = (false, false));
+        if !rules {
+            s.engine.change_room(&s.id, |room| { room.workstream.as_mut().unwrap().rules = None; Ok(()) }).unwrap();
+        }
+        let running = s.engine.send(&s.id, "Go", SendOptions::default()).unwrap();
+        working.recv_timeout(Duration::from_secs(20)).unwrap();
+        let id = s.task(1).id;
+        assert!(s.engine.give_task(&s.id, &id, &CLAUDE).unwrap_err().to_string().contains("already working on it"));
+        s.engine.give_task(&s.id, &id, &CHATGPT).unwrap();
+        running.join().unwrap();
+        let task = s.task(1);
+        assert_eq!((task.status, task.agent, s.read("first.txt").as_str(), s.read("second.txt").as_str()), (TaskStatus::Done, Some(CHATGPT), "1\n", "2\n"));
+        let room = s.room();
+        let given = room.messages.iter().find(|m| m.provider_id == Some(CLAUDE) && m.steps().iter().any(|step| step.detail.as_deref() == Some("You gave it to ChatGPT"))).expect("shown under Claude's work");
+        assert!(given.steps().iter().all(|step| step.state != StepState::Running));
+        // It joined the team.
+        assert!(s.stream().agents.unwrap().iter().any(|a| a.provider_id == CHATGPT));
+        assert!(s.engine.give_task(&s.id, &id, &GEMINI).is_err(), "nobody works on it any more");
+    }
+}

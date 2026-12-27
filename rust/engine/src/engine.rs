@@ -86,6 +86,35 @@ struct State {
     tracked: HashMap<(String, String), Tracked>,
     failures: HashMap<String, usize>,
     sides: HashMap<String, Run>,
+    /// The turns of agents on tasks, by room and task. Each can be ended alone.
+    held: HashMap<(String, String), Held>,
+}
+
+struct Held {
+    cancel: Cancel,
+    /// Who goes on with the task.
+    next: Option<AgentChoice>,
+    turn: String,
+}
+
+/// An agent's turn on a task, for as long as it lasts.
+pub(crate) struct TaskHold<'a>(&'a Engine, (String, String), String);
+
+impl TaskHold<'_> {
+    /// Who the user gave the task to meanwhile.
+    pub fn next(&self) -> Option<AgentChoice> {
+        locked(&self.0.state).held.get(&self.1).filter(|held| held.turn == self.2).and_then(|held| held.next.clone())
+    }
+}
+
+impl Drop for TaskHold<'_> {
+    fn drop(&mut self) {
+        let mut state = locked(&self.0.state);
+        // A new run may have the task by now.
+        if state.held.get(&self.1).is_some_and(|held| held.turn == self.2) {
+            state.held.remove(&self.1);
+        }
+    }
 }
 
 pub struct Engine {
@@ -443,6 +472,76 @@ impl Engine {
             return state.notes.remove(room_id).unwrap_or_default();
         }
         state.notes.get(room_id).into_iter().flatten().filter(|n| heard.insert(n.id.clone())).cloned().collect()
+    }
+
+    /// Whether the user wrote something the orchestrator hasn't read.
+    pub(crate) fn has_notes(&self, room_id: &str) -> bool {
+        locked(&self.state).for_orchestrator.get(room_id).is_some_and(|notes| !notes.is_empty())
+    }
+
+    // --- Tasks at work
+
+    pub(crate) fn hold_task(&self, room_id: &str, task_id: &str, cancel: Cancel) -> TaskHold<'_> {
+        let (key, turn) = ((room_id.to_owned(), task_id.to_owned()), Uuid::new_v4().to_string());
+        locked(&self.state).held.insert(key.clone(), Held { cancel, next: None, turn: turn.clone() });
+        TaskHold(self, key, turn)
+    }
+
+    /// Ends an agent's turn on a task and gives the task to another one, which goes on from there. An agent that isn't on
+    /// the team yet joins it.
+    pub fn give_task(&self, room_id: &str, task_id: &str, agent: &ProviderId) -> Outcome<()> {
+        let settings = self.settings();
+        let name = short_label(agent);
+        let Some(config) = settings.providers.get(agent).filter(|_| enabled(&settings, agent)) else { return fail(format!("{name} is not connected.")) };
+        let room = self.room(room_id)?;
+        let stream = crate::stream::stream_of(&room)?;
+        let Some(task) = stream.tasks.iter().find(|t| t.id == task_id).filter(|t| t.status == TaskStatus::Doing && self.is_running(room_id)) else {
+            return fail("No agent is working on this task any more.");
+        };
+        if task.agent.as_ref() == Some(agent) {
+            return fail(format!("{name} is already working on it."));
+        }
+        let team = stream_agents(stream);
+        let member = team.iter().find(|a| a.provider_id == *agent).map(|a| (*a).clone());
+        let choice = member.clone().or_else(|| Some(&stream.orchestrator).filter(|a| a.provider_id == *agent).cloned())
+            .unwrap_or_else(|| AgentChoice { provider_id: agent.clone(), model: config.model.clone(), reasoning_effort: config.reasoning_effort.clone(), ..Default::default() });
+        let cancel = {
+            let mut state = locked(&self.state);
+            let Some(held) = state.held.get_mut(&(room_id.to_owned(), task_id.to_owned())) else { return fail("This task can’t change hands at this moment. Try again shortly.") };
+            held.next = Some(choice.clone());
+            held.cancel.clone()
+        };
+        let joins: Option<Vec<AgentChoice>> = member.is_none().then(|| team.into_iter().cloned().chain([choice.clone()]).collect());
+        let (room, ()) = self.store.change(room_id, |room| -> Outcome<()> {
+            let Some(stream) = &mut room.workstream else { return Ok(()) };
+            if joins.is_some() {
+                stream.agents = joins;
+            }
+            // The user's word counts more than how often it was refused before.
+            if let Some(task) = stream.tasks.iter_mut().find(|t| t.id == task_id) && let Some(refused) = &mut task.refused {
+                refused.retain(|r| r.agent != choice.provider_id);
+            }
+            Ok(())
+        })?;
+        if let Some(stream) = &room.workstream {
+            self.emit(room_id, Event::StreamUpdated(Arc::new(stream.clone())));
+        }
+        cancel.cancel();
+        Ok(())
+    }
+
+    /// Puts an agent's message in order after its turn on a task was ended alone.
+    pub(crate) fn end_turn(&self, run: &Run, task_id: &str, next: &ProviderId) -> Outcome<()> {
+        let Some(Tracked { message, .. }) = locked(&self.state).tracked.remove(&(run.room_id.clone(), task_id.to_owned())) else { return Ok(()) };
+        let by = {
+            let mut m = locked(&message);
+            for step in m.steps.iter_mut().flatten().filter(|s| s.state == StepState::Running) {
+                (step.state, step.finished_at) = (StepState::Stopped, Some(now_ms().into()));
+            }
+            m.provider_id.clone().unwrap_or_default()
+        };
+        WorkLog { run: run.clone(), message: message.clone() }.did(&by, WorkKind::Handoff, short_label(next), &format!("You gave it to {}", short_label(next)));
+        run.update(&message).map(drop)
     }
 
     pub(crate) fn orchestrating(&self, room_id: &str, on: bool) {

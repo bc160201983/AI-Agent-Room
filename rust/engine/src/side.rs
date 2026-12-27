@@ -122,7 +122,7 @@ impl Run {
         // This is sent anew for every question, so it is kept shorter than in the work.
         let limit = context_limit(&agent) / 4;
         if talk.size() > limit {
-            talk.shorten(limit, "");
+            talk.make_room(limit, "");
         }
         let fresh: Vec<Exchange> = exchanges(&stream.side).into_iter().filter(|(_, answer)| !mind.aside.contains(&answer.id)).collect();
         if !fresh.is_empty() {

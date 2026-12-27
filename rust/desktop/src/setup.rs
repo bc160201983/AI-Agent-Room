@@ -165,6 +165,12 @@ impl Setup {
         if self.same { &self.orchestrator } else { &self.agent }
     }
 
+    /// An agent of the team. The main one is chosen above the list.
+    fn member(&mut self, id: &ProviderId) -> Option<&mut AgentChoice> {
+        let main = if self.same { &mut self.orchestrator } else { &mut self.agent };
+        if main.provider_id == *id { Some(main) } else { self.helpers.iter_mut().find(|h| h.provider_id == *id) }
+    }
+
     pub fn orchestrator(&self) -> &AgentChoice {
         &self.orchestrator
     }
@@ -206,6 +212,16 @@ impl Setup {
             }
         }
     }
+}
+
+/// The menus for how hard each agent on the team thinks, in the order of the list.
+const TEAM_EFFORT: [&str; 5] = ["team-effort-0", "team-effort-1", "team-effort-2", "team-effort-3", "team-effort-4"];
+
+/// How wide those menus are.
+const TEAM_LEVEL: f32 = 124.0;
+
+fn effort_words(level: &ReasoningEffort) -> String {
+    if *level == ReasoningEffort::Default { "Auto effort".into() } else { format!("{} effort", effort_label(level).0.split(" (").next().unwrap_or_default()) }
 }
 
 fn template_hue(id: &WorkstreamTemplate) -> Hue {
@@ -798,25 +814,35 @@ impl RoomWindow {
             let fallback = AgentChoice { provider_id: agent.id.clone(), model: agent.model.clone(), reasoning_effort: agent.reasoning_effort.clone(), ..Default::default() };
             let model = model_name(own.unwrap_or(&fallback));
             let name = short_label(&agent.id).to_owned();
+            // Levels are only for an agent that is on the team, and not every model has them.
+            let effort = own.filter(|_| at < TEAM_EFFORT.len()).and_then(|own| {
+                let id = own.provider_id.clone();
+                self.effort_menu(TEAM_EFFORT[at], &name, own, move |setup| setup.member(&id), cx)
+            });
+            let whole = || div().flex().items_center().gap(px(8.)).pr(px(8.)).when(at > 0, |this| this.border_t_1().border_color(c(EDGE)));
             let row = pressable(SharedString::from(format!("allow-{}", agent.id)), format!("Allow {name}"))
                 .role(Role::Switch)
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(px(8.))
                 .min_h(px(36.))
-                .px(px(8.))
-                .when(at > 0, |this| this.border_t_1().border_color(c(EDGE)))
+                .pl(px(8.))
                 .child(mark(&agent.id, 17.0).when(!on, |this| this.opacity(0.45)))
                 .child(div().flex_none().child(name))
-                .child(div().flex_1().min_w_0().flex().justify_end().text_size(SMALL).text_color(c(MUTED)).child(div().truncate().child(if first { format!("Main agent, {model}") } else { model })))
-                .child(switch(on, first));
+                .child(div().flex_1().min_w_0().flex().justify_end().text_size(SMALL).text_color(c(MUTED)).child(div().truncate().child(if first { format!("Main agent, {model}") } else { model })));
+            let level = effort.map(|menu| div().flex_none().w(px(TEAM_LEVEL)).child(menu));
             if first {
-                return row.cursor_default();
+                return whole().child(row.cursor_default()).children(level).child(switch(on, first));
             }
-            row.on_click(cx.listener(move |this, _, _, cx| {
+            // The menu stands between the name and the switch, and both of those do the same.
+            let flip = move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 let choice = fallback.clone();
                 this.pick(cx, |setup| if on { setup.helpers.retain(|h| h.provider_id != choice.provider_id) } else { setup.helpers.push(choice) });
-            }))
+            };
+            let knob = div().id(SharedString::from(format!("knob-{}", agent.id))).flex_none().cursor_pointer().on_click(cx.listener(flip.clone())).child(switch(on, first));
+            whole().child(row.on_click(cx.listener(flip))).children(level).child(knob)
         });
         field("Agents that can take tasks").child(div().border_1().border_color(c(EDGE)).rounded(R_PART).children(rows)).child(hint("The orchestrator picks an agent for each task. The others use the model set for them in Settings."))
     }
@@ -840,13 +866,37 @@ impl RoomWindow {
         } else if together { "Each one works in its own copy of the project, on its own Git branch. One agent can also take several tasks at once.".into() } else { "Agents work one at a time here. Working at once needs a Git repository with a commit, on a branch.".into() }))
     }
 
+    /// How hard an agent thinks, or nothing when its model has no levels.
+    fn effort_menu(&self, id: &'static str, label: &str, value: &AgentChoice, place: impl Fn(&mut Setup) -> Option<&mut AgentChoice> + Clone + 'static, cx: &Context<Self>) -> Option<AnyElement> {
+        let team = self.team.clone().unwrap_or_default();
+        let agy = has_agy(&team);
+        let mode = team.providers.get(&value.provider_id).map(|agent| agent.mode.clone()).unwrap_or_default();
+        let levels = effort_levels(&value.provider_id, &mode, &value.model, agy);
+        let effort = effective_effort(&value.provider_id, &mode, &value.model, &value.reasoning_effort, agy);
+        let small = TEAM_EFFORT.contains(&id);
+        let trigger = select(id, format!("{label}, {}", effort_words(&effort))).when(small, |this| this.h(px(26.)).min_h(px(26.)).text_size(SMALL)).child(div().flex_1().min_w_0().truncate().child(effort_words(&effort))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
+        (levels.len() > 1).then(|| {
+            self.menu(Menu::Setup(id), Anchor::TopRight, trigger, move |_, _, cx| {
+                sheet(200.)
+                    .children(levels.iter().enumerate().map(|(at, level)| {
+                        let (chosen, place) = (level.clone(), place.clone());
+                        Item::new((id, at), effort_words(level)).chosen(*level == effort).on(cx, move |this, _, cx| {
+                            let level = chosen.clone();
+                            this.pick(cx, |setup| if let Some(choice) = place(setup) { choice.reasoning_effort = level });
+                        })
+                    }))
+                    .into_any_element()
+            }, cx)
+            .trigger_style(StyleRefinement::default().w_full())
+            .into_any_element()
+        })
+    }
+
     fn model_field(&self, label: &'static str, about: &'static str, value: &AgentChoice, place: fn(&mut Setup) -> &mut AgentChoice, cx: &Context<Self>) -> Div {
         let team = self.team.clone().unwrap_or_default();
         let agy = has_agy(&team);
         let agent = team.providers.get(&value.provider_id).cloned().unwrap_or_default();
-        let levels = effort_levels(&value.provider_id, &agent.mode, &value.model, agy);
         let effort = effective_effort(&value.provider_id, &agent.mode, &value.model, &value.reasoning_effort, agy);
-        let words = |level: &ReasoningEffort| if *level == ReasoningEffort::Default { "Auto effort".to_owned() } else { format!("{} effort", effort_label(level).0.split(" (").next().unwrap_or_default()) };
         let connected = self.connected().iter().any(|a| a.id == value.provider_id);
         let name = if connected { model_name(value) } else { format!("{} (not connected)", short_label(&value.provider_id)) };
         let (menu, effort_menu) = if label == "Agent" { ("agent", "agent-effort") } else { ("orchestrator", "orchestrator-effort") };
@@ -873,24 +923,15 @@ impl RoomWindow {
             list.into_any_element()
         }, cx)
         .trigger_style(StyleRefinement::default().w_full());
-        let trigger = select(effort_menu, format!("{label}, {}", words(&effort))).child(div().flex_1().min_w_0().truncate().child(words(&effort))).child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT));
-        let effort = if levels.len() < 2 {
-            trigger.opacity(0.45).cursor_default().tooltip(tip(format!("{} has no effort setting here.", short_label(&value.provider_id)))).into_any_element()
-        } else {
-            self.menu(Menu::Setup(effort_menu), Anchor::TopRight, trigger, move |_, _, cx| {
-                sheet(200.)
-                    .children(levels.iter().enumerate().map(|(at, level)| {
-                        let chosen = level.clone();
-                        Item::new((effort_menu, at), words(level)).chosen(*level == effort).on(cx, move |this, _, cx| {
-                            let level = chosen.clone();
-                            this.pick(cx, |setup| place(setup).reasoning_effort = level);
-                        })
-                    }))
-                    .into_any_element()
-            }, cx)
-            .trigger_style(StyleRefinement::default().w_full())
-            .into_any_element()
-        };
+        let effort = self.effort_menu(effort_menu, label, value, move |setup| Some(place(setup)), cx).unwrap_or_else(|| {
+            select(effort_menu, format!("{label}, {}", effort_words(&effort)))
+                .child(div().flex_1().min_w_0().truncate().child(effort_words(&effort)))
+                .child(icon(glyph::CHEVRON_DOWN, 14.0, FAINT))
+                .opacity(0.45)
+                .cursor_default()
+                .tooltip(tip(format!("{} has no effort setting here.", short_label(&value.provider_id))))
+                .into_any_element()
+        });
         field(label).child(div().flex().gap(px(8.)).child(div().flex_1().min_w_0().child(model)).child(div().w(px(140.)).flex_none().child(effort))).child(hint(about))
     }
 }
