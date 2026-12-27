@@ -2,7 +2,13 @@
 
 Each section below is also the notes for that version's GitHub release.
 
-## 2.2.0
+## 2.2.0 — 2026-12-27
+
+Agents that work for hours no longer go round in circles, and you can see what each of them is doing.
+
+**Updating:** on Windows, the native app offers this version by itself. **Stop your agents first**: in 2.1.0, updating while they work closes the app without installing the new version. Then choose **Update** and **Restart to update**. Your rooms, tasks and settings stay.
+
+**This version is for Windows.** The apps for macOS, Linux and Android are still in [2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0). The phone app from there works with this version.
 
 ### New
 
@@ -26,6 +32,17 @@ Each section below is also the notes for that version's GitHub release.
 - A task whose agent says that it isn't finished is no longer marked as done.
 - A command that reaches the limit of 15 minutes says so to the agent, which then tries a smaller part, and an agent that works on one task for long is told to finish and report.
 - **The update button works for a copy of the app that lies beside its source code**, and updating while agents work asks first and then really installs.
+
+### Downloads
+
+| System | File |
+| --- | --- |
+| Windows 10 or 11, 64-bit | `AI-Agent-Room-Rust-2.2.0-windows-x64-setup.exe` |
+| macOS, Linux and Android | [version 2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0) |
+
+The files without **Rust** in their names are the older app built with Electron. It has none of what is new here.
+
+The files aren't signed with a Microsoft developer certificate, so Windows warns you the first time. See [Opening it the first time](https://github.com/bc160201983/AI-Agent-Room#download) for what to do. Checksums are in `SHA256SUMS-rust.txt` and `SHA256SUMS.txt`.
 
 ## 2.1.0 — 2026-12-26
 

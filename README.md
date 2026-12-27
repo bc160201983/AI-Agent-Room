@@ -33,7 +33,7 @@ The desktop app is a native program written in Rust. It draws its own window, wi
 
 ## Download
 
-Everything is in the **[latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest)**.
+The app for Windows is in the **[latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest)**. The apps for macOS, Linux and Android are in **[version 2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0)** for now.
 
 | System | File |
 | --- | --- |
@@ -45,7 +45,7 @@ Everything is in the **[latest release](https://github.com/bc160201983/AI-Agent-
 
 The checksums are in `SHA256SUMS.txt` and `SHA256SUMS-rust.txt`.
 
-The app is used every day on Windows. The macOS and Linux versions are built and started once on GitHub for each release, but have had little real use so far. Please [report](https://github.com/bc160201983/AI-Agent-Room/issues) what doesn't work.
+The app is used every day on Windows. The macOS and Linux versions are built and started once on GitHub, but have had little real use so far. Please [report](https://github.com/bc160201983/AI-Agent-Room/issues) what doesn't work.
 
 <details>
 <summary><b>Opening it the first time</b></summary>
@@ -174,7 +174,7 @@ Run AI Agent Room on more than one PC and see them all from any of them. Each PC
 
 ## Getting started
 
-1. **Install** the app from the [latest release](https://github.com/bc160201983/AI-Agent-Room/releases/latest), or [build it from source](#build-from-source).
+1. **Install** the [app](#download), or [build it from source](#build-from-source).
 2. **Connect your agents** in **Settings**. Each agent connects in one of these ways:
 
    | Agent | With an API key | With a local CLI |
