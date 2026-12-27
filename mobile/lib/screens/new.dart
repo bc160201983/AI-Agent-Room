@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:math' show min;
+import 'dart:math' show max, min;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -69,7 +69,8 @@ class _Form {
   final Set<String> on = {};
   // Until the agents are touched, the orchestrator's own agent does the tasks, with the same model.
   bool agentsChosen = false;
-  int atOnce = 1;
+  // None means that the orchestrator decides.
+  int atOnce = 0;
   String branch = 'current';
   // The name follows the goal until another is written.
   String? branchName;
@@ -207,7 +208,7 @@ class _NewPageState extends State<NewPage> {
         ..git = null
         ..folderProblem = null
         ..branch = 'current'
-        ..atOnce = 1;
+        ..atOnce = 0;
     });
     if (path == null) return;
     try {
@@ -247,7 +248,9 @@ class _NewPageState extends State<NewPage> {
       ],
       // What the page hides for a read only project isn't asked for either.
       if (!_readOnly) ...{
-        'parallel': form.atOnce,
+        // A PC with an older version reads this as one at a time.
+        'parallel': max(form.atOnce, 1),
+        if (form.atOnce > 0) 'fixed': true,
         'check': form.check,
         'autonomy': form.level,
         'branch': {'mode': form.branch, if (form.branch != 'current') 'name': form.branchName ?? suggestedBranch(text)},
@@ -470,7 +473,7 @@ class _NewPageState extends State<NewPage> {
           onPick: (mode, written) => _set(() {
             form.branch = mode;
             if (written != name) form.branchName = written;
-            if (!form.together) form.atOnce = 1;
+            if (!form.together) form.atOnce = 0;
           }),
         ),
       ),
@@ -536,6 +539,8 @@ class _NewPageState extends State<NewPage> {
             title: 'At once',
             about: !form.together
                 ? 'One at a time. More needs a Git project with a commit.'
+                : form.atOnce == 0
+                ? 'The orchestrator decides, up to ${choices.most}'
                 : form.atOnce == 1
                 ? 'One task after another'
                 : 'Each in its own copy',

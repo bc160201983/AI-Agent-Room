@@ -103,6 +103,9 @@ void main() {
     await tester.tap(on(ModelSheet, find.text('Done')));
     await settle(tester);
     expect(text('Gemini 4 Neon, low effort'), findsOneWidget);
+    expect(text('The orchestrator decides, up to 4'), findsOneWidget);
+    await tap(tester, find.byTooltip('More'));
+    expect(text('One task after another'), findsOneWidget);
     await tap(tester, find.byTooltip('More'));
     expect(text('Each in its own copy'), findsOneWidget);
 
@@ -129,6 +132,7 @@ void main() {
         {'agent': 'gemini', 'model': 'gemini-4-neon-high', 'effort': 'low'},
       ],
       'parallel': 2,
+      'fixed': true,
       'check': 'npm test',
       'autonomy': 'medium',
       'branch': {'mode': 'local', 'name': 'fix-cart-total'},

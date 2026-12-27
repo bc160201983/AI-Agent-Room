@@ -169,7 +169,7 @@ class SwitchRow extends StatelessWidget {
   );
 }
 
-// A number with a button at each side.
+// A number with a button at each side. Below one stands for leaving it to the orchestrator.
 class Steps extends StatelessWidget {
   const Steps(this.n, {super.key, required this.most, required this.onChanged});
   final int n;
@@ -191,7 +191,7 @@ class Steps extends StatelessWidget {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       icon: Icon(icon, size: 20),
-      onPressed: next < 1 || next > most ? null : () => onChanged(next),
+      onPressed: next < 0 || next > most ? null : () => onChanged(next),
     );
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -200,7 +200,10 @@ class Steps extends StatelessWidget {
         SizedBox(
           width: 36,
           child: Text(
-            '$n',
+            n == 0 ? 'Auto' : '$n',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.visible,
             textAlign: TextAlign.center,
             textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.4),
             style: rowName.copyWith(fontWeight: FontWeight.w600, fontFeatures: tabular),
