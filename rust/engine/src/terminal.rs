@@ -1450,7 +1450,8 @@ mod tests {
         assert_eq!(git_info(&app).needs(&BranchMode::Current, false, false), Some(Needs::Git));
         let part = git_info(&web);
         assert!(part.part && part.committed() && !git_info(&root).part);
-        assert_eq!((around(&web), top(&web).unwrap().to_lowercase()), (around(&root), around(&root)));
+        // Git answers with a folder's long name, also when it was asked with a short one such as RUNNER~1.
+        assert_eq!((around(&web), top(&web)), (around(&root), top(&root)));
         // Its own project is what the button makes for it.
         start_git(&app).unwrap();
         assert!(git_info(&app).repo && !git_info(&app).part);
@@ -1527,7 +1528,11 @@ mod tests {
             assert_eq!(git(&place.display().to_string(), &["log", "--format=%s"]).output.trim(), "Mine");
         }
         let known = git(&copy.display().to_string(), &["ls-tree", "-r", "HEAD"]).output;
-        assert!(known.contains("packages/new.txt") && !known.contains("shared") && known.contains(&head(&inner.display().to_string()).unwrap()), "{known}");
+        assert!(known.contains("packages/new.txt"), "{known}");
+        // Elsewhere, a link is a small file of its own for Git, so it goes in like one.
+        if cfg!(windows) {
+            assert!(!known.contains("shared") && known.contains(&head(&inner.display().to_string()).unwrap()), "{known}");
+        }
         remove_copy(&root, &copy, branch, false);
         assert!(!copy.exists() && other.join(".git/HEAD").exists() && inner.join(".git/HEAD").exists() && other.join("x.txt").exists());
     }

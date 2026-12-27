@@ -2013,7 +2013,7 @@ fn what_a_command_made_is_left_to_look_at() {
             assert!(last(request).contains("TASK-2 is marked done. Go on with the next one."), "{}", last(request));
             says(&format!("Done.{MET}"))
         }
-        (_, round) if round % 2 == 1 => asks(vec![call("run_command", json!({ "command": if cfg!(windows) { "Set-Content made.js 1" } else { "echo 1 > made.js" } }))]),
+        (_, round) if round % 2 == 1 => asks(vec![call("run_command", json!({ "command": if cfg!(windows) { "Set-Content made.js 1" } else { "touch made.js" } }))]),
         _ => says("It is there."),
     });
     s.go("Go");
