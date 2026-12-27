@@ -2,9 +2,13 @@
 
 Each section below is also the notes for that version's GitHub release.
 
-## Not released yet
+## 2.3.0 — 2026-12-27
 
-Agents show what they built, and tasks that run at the same time no longer hold each other up.
+Agents spend their time on building: they think and test less, work side by side by themselves, and show what they built.
+
+**Updating:** on Windows, the native app offers this version by itself. Choose **Update** and then **Restart to update**. If agents are working, the app asks first. Coming from 2.1.0, stop your agents before you update, because that version closes without installing while they work. Your rooms, tasks and settings stay.
+
+**This version is for Windows.** The apps for macOS, Linux and Android are still in [2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0). The phone app from there works with this version.
 
 ### New
 
@@ -30,6 +34,17 @@ Agents show what they built, and tasks that run at the same time no longer hold 
 - When a task runs again, **Changes** no longer says that what went in the first time was taken out, or that refused work went in.
 
 **Good to know:** when agents work side by side, finished work is committed to your branch. To have it written into the folder without commits, choose **One at a time** under **Workstream settings → Team → Agents at once**.
+
+### Downloads
+
+| System | File |
+| --- | --- |
+| Windows 10 or 11, 64-bit | `AI-Agent-Room-Rust-2.3.0-windows-x64-setup.exe` |
+| macOS, Linux and Android | [version 2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0) |
+
+The files without **Rust** in their names are the older app built with Electron. It has none of what is new here.
+
+The files aren't signed with a Microsoft developer certificate, so Windows warns you the first time. See [Opening it the first time](https://github.com/bc160201983/AI-Agent-Room#download) for what to do. Checksums are in `SHA256SUMS-rust.txt` and `SHA256SUMS.txt`.
 
 ## 2.2.0 — 2026-12-27
 
