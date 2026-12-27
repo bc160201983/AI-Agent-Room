@@ -177,6 +177,12 @@ pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
     parts
 }
 
+/// The changes of a task that count now, the latest first.
+pub(crate) fn changes_of(room: &Room, task_id: &str) -> Vec<DiffProposal> {
+    let ids: Vec<&String> = room.messages.iter().filter(|m| about_task(m, task_id)).flat_map(|m| m.diff_proposal_ids.iter().flatten()).collect();
+    room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Applied && ids.contains(&&p.id)).cloned().collect()
+}
+
 impl Run {
     /// Why no new task may start: the user paused the run, or one of its limits is used up.
     pub(crate) fn halted(&self, plan: &Plan) -> Option<String> {
@@ -194,9 +200,7 @@ impl Run {
 
     /// The changes of a task that are in the project, or in the copy it works in.
     pub(crate) fn task_changes(&self, task_id: &str) -> Outcome<Vec<DiffProposal>> {
-        let room = self.room()?;
-        let ids: Vec<&String> = room.messages.iter().filter(|m| about_task(m, task_id)).flat_map(|m| m.diff_proposal_ids.iter().flatten()).collect();
-        Ok(room.diff_proposals.iter().filter(|p| p.status == ProposalStatus::Applied && ids.contains(&&p.id)).cloned().collect())
+        Ok(changes_of(&*self.room()?, task_id))
     }
 
     /// Looks at finished work whose check passed: measures it and has another agent review it. `alone` keeps other tasks
@@ -555,7 +559,7 @@ impl Run {
                 // Handing it to somebody else is what helps against a loop, so it doesn't count as one more of the same.
                 let takes_over = *rules.retries > 0.0 && next.as_ref().is_some_and(|next| next.provider_id != choice.provider_id);
                 if tries >= *rules.retries as usize && !takes_over || next.is_none() || refused || self.halted(&plan).is_some() {
-                    return self.give_up(after, report, tries, &plan, &rules, kept.is_some());
+                    return self.give_up(after, report, tries, &plan, &rules, kept.as_ref());
                 }
                 tries += 1;
                 self.change_task(&task.id, |t| t.tries = Some((tries as f64).into()))?;
@@ -579,7 +583,7 @@ impl Run {
         if let Some(copy) = kept {
             // Stopped, paused, out of time or failed before it was finished: what it has made stays for the next run.
             let open = result.is_err() || self.engine.room(&self.room_id).is_ok_and(|room| room.tasks().iter().any(|t| t.id == task.id && (t.status == TaskStatus::Todo || t.gate.is_none() || unreviewed(t.gate.as_ref()))));
-            if open { self.keep_work(task, &plan, &copy) } else { self.drop_copy(&plan, &copy) }
+            if open || copy.clashes() { self.keep_work(task, &plan, &copy) } else { self.drop_copy(&plan, &copy) }
         }
         result
     }
@@ -627,13 +631,13 @@ impl Run {
     }
 
     /// The tries are used up. Work that broke the check goes back out, and the task waits for another idea.
-    fn give_up(&self, task: &WorkstreamTask, report: String, tries: usize, plan: &Plan, rules: &StreamRules, in_copy: bool) -> Outcome<String> {
+    fn give_up(&self, task: &WorkstreamTask, report: String, tries: usize, plan: &Plan, rules: &StreamRules, copy: Option<&TaskCopy>) -> Outcome<String> {
         let halted = self.halted(plan);
         let tried = if tries > 0 { format!(" It was tried again {tries} {} by itself.", if tries == 1 { "time" } else { "times" }) } else { String::new() };
         let mut taken_back = String::new();
-        if in_copy {
+        if let Some(copy) = copy {
             // Its changes were never in the project. Work that never got as far as its check is kept.
-            if halted.is_none() && task.gate.is_some() && !unreviewed(task.gate.as_ref()) {
+            if halted.is_none() && task.gate.is_some() && !unreviewed(task.gate.as_ref()) && !copy.clashes() {
                 let changes = self.task_changes(&task.id)?;
                 self.withdraw(&changes, "It was not accepted, so it did not go in.")?;
             }

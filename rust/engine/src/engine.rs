@@ -205,6 +205,11 @@ pub fn command_label(command: &str) -> String {
     js_start(&name, 64).into()
 }
 
+/// Whether the room still shows somebody at work on a task, or a task that is about to start.
+fn seems_busy(room: &Room) -> bool {
+    room.tasks().iter().any(|t| t.status == TaskStatus::Doing || t.lined_up.is_some())
+}
+
 /// Tasks nobody is working on any more go back on the list.
 fn put_back(room: &mut Room) {
     let now = now_ms();
@@ -297,6 +302,12 @@ impl Engine {
         self.costs.task_usd(room_id)
     }
 
+    /// Whoever works with Git in a project waits for this first, so that it happens one step at a time. `what` names other
+    /// turns in the same project, such as for its checks.
+    pub(crate) fn git_turn(&self, what: &str, folder: &str) -> Arc<Mutex<()>> {
+        locked(&self.git).entry(format!("{what}{}", crate::terminal::around(folder))).or_default().clone()
+    }
+
     // --- Runs
 
     /// Starts work in a room, on its own thread. Work already running there is stopped first.
@@ -304,7 +315,7 @@ impl Engine {
         let turn = locked(&self.turns);
         self.stop_in_turn(room_id);
         // When the app itself was ended in the middle of a task, nobody put that task back on the list.
-        if self.store.room(room_id).ok().flatten().is_some_and(|r| r.tasks().iter().any(|t| t.status == TaskStatus::Doing)) {
+        if self.store.room(room_id).ok().flatten().is_some_and(|room| seems_busy(&room)) {
             let _ = self.store.change(room_id, |room| -> Outcome<()> {
                 put_back(room);
                 Ok(())
@@ -405,7 +416,7 @@ impl Engine {
         let mut finished: Vec<(RoomMessage, Option<OnStop>)> = tracked.into_iter()
             .map(|t| (locked(&t.message).clone(), t.on_stop.filter(|_| stopped)))
             .filter(|(m, on_stop)| on_stop.is_some() || !m.steps().is_empty() || !m.plans().is_empty()).collect();
-        let doing = self.store.room(room_id).ok().flatten().is_some_and(|r| r.tasks().iter().any(|t| t.status == TaskStatus::Doing));
+        let doing = self.store.room(room_id).ok().flatten().is_some_and(|room| seems_busy(&room));
         if finished.is_empty() && !doing {
             return;
         }

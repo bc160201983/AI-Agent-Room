@@ -4,10 +4,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Marks a folder whose entries are links, so only those are ever removed.
+/// Marks a folder whose entries are links.
 const LINKED: &str = ".agent-room-links";
 
-fn is_link(path: &Path) -> bool {
+pub(crate) fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|about| about.file_type().is_symlink())
 }
 
@@ -62,22 +62,6 @@ pub(crate) fn link_packages(real: &Path, at: &Path, real_top: &Path, copy_top: &
         }
     }
     Ok(())
-}
-
-/// Removes what `link_packages` made. False when a link could not be removed.
-pub(crate) fn unlink_packages(at: &Path) -> bool {
-    let remove = |link: &Path| {
-        let _ = if cfg!(windows) { fs::remove_dir(link) } else { fs::remove_file(link) };
-        !is_there(link)
-    };
-    if is_link(at) {
-        return remove(at);
-    }
-    if !is_there(&at.join(LINKED)) {
-        return true;
-    }
-    let Ok(names) = entries(at) else { return false };
-    names.iter().map(|name| at.join(name)).filter(|entry| is_link(entry)).fold(true, |gone, entry| remove(&entry) && gone)
 }
 
 #[cfg(unix)]
@@ -155,7 +139,6 @@ mod tests {
         let read = |path: &str| fs::read_to_string(linked.join(path)).unwrap();
         assert_eq!([read("lib/index.js"), read("@my/tools/index.js"), read("dep/index.js")], ["changed", "changed", "dep"]);
         assert!(linked.join("@other/thing").is_dir() && is_linked(&linked));
-        assert!(unlink_packages(&linked));
         fs::remove_dir_all(&linked).unwrap();
         assert_eq!(fs::read_to_string(installed.join("lib/index.js")).unwrap(), "original");
         assert!(installed.join("dep/index.js").exists() && copy.join("packages/lib/index.js").exists());
@@ -164,7 +147,8 @@ mod tests {
         fs::create_dir_all(root.join("app/node_modules/x")).unwrap();
         let whole = copy.join("whole");
         link_packages(&root.join("app/node_modules"), &whole, &root, &copy).unwrap();
-        assert!(is_link(&whole) && whole.join("x").is_dir() && unlink_packages(&whole) && !is_there(&whole));
-        assert!(root.join("app/node_modules/x").is_dir() && unlink_packages(&whole));
+        assert!(is_link(&whole) && whole.join("x").is_dir());
+        fs::remove_dir_all(&copy).unwrap();
+        assert!(root.join("app/node_modules/x").is_dir() && !is_there(&whole));
     }
 }

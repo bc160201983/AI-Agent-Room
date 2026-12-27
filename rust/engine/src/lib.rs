@@ -13,6 +13,7 @@ pub mod editors;
 pub mod edits;
 mod engine;
 mod events;
+mod extras;
 pub mod files;
 pub mod github;
 mod guard;

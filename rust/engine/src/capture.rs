@@ -12,6 +12,7 @@ use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, ImageEncoder as _, Rgb, RgbImage};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 /// How long a program may take until its window shows, or its server answers.
@@ -236,6 +237,16 @@ fn answers((host, port): &(String, u16)) -> bool {
 pub fn of_server(page: &str, command: Option<&str>, folder: &str, wanted: &Wanted, cancel: &Cancel) -> Outcome<Seen> {
     let Some(at) = local(page) else {
         return fail("Only pages on this computer can be pictured, such as http://localhost:3000 or an HTML file of the project.");
+    };
+    // Copies of one project use the same port. Two servers at once would be in each other's way, or one task would get a
+    // picture of the other's page.
+    static ONE_SERVER: Mutex<()> = Mutex::new(());
+    let _turn = loop {
+        match ONE_SERVER.try_lock() {
+            Err(TryLockError::WouldBlock) => pause(cancel, LOOK * 2)?,
+            Err(TryLockError::Poisoned(turn)) => break turn.into_inner(),
+            Ok(turn) => break turn,
+        }
     };
     let mut running = match command {
         Some(_) if answers(&at) => return fail(format!("Something else already answers at port {}. Leave command out if that is the right server. Otherwise end it or use another port.", at.1)),

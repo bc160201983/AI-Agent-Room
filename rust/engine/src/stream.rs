@@ -8,7 +8,7 @@ use crate::engine::{Engine, command_label};
 use crate::events::Event;
 use crate::github::act::keeps_private;
 use crate::edits::{About, Versions, create_change};
-use crate::guard::{ASK_THE_USER, Accepted, SAYS_LEFT, STOPPED_TRYING, about_task, builds_come_first, changed_for, duty_words, handed_on, next_coder, rule_words, suited, unreviewed};
+use crate::guard::{ASK_THE_USER, Accepted, SAYS_LEFT, STOPPED_TRYING, about_task, builds_come_first, changed_for, changes_of, duty_words, handed_on, next_coder, rule_words, suited, unreviewed};
 use crate::history::{HALVES, Talk, clean_history, context_limit, shortened_note, talk_shortened, too_long};
 use crate::inspect::inspect;
 use crate::lead::{AgentTask, Asked, Effort, Job, Place};
@@ -17,7 +17,7 @@ use crate::reviews::shared;
 use crate::router::{Prompt, Route, Seen, enabled};
 use crate::run::{Again, Evidence, Live, Patience, Run, Step, WorkLog, locked};
 use crate::side::{Exchange, exchanges, said_aside};
-use crate::terminal::{GitInfo, Needs, Ran, add_copy, back_to_commit, begin_merge, branches_under, brought_in, call_off, commit_all, commit_of, delete_branch, git_info, head, keep_copy, left_behind, merge, push, remove_copy, run_command, start_branch, switch_to, text_in, with_marks};
+use crate::terminal::{GitInfo, Needs, Ran, add_copy, back_to_commit, begin_merge, branches_under, brought_in, call_off, commit_all, commit_of, delete_branch, git_info, head, joining_message, keep_copy, left_behind, merge, push, remove_copy, run_command, start_branch, stay_on_branch, switch_to, take_in_projects, text_in, with_marks};
 use crate::tools::{READING, tool};
 use crate::trouble::{Outcome, Trouble, fail, pattern};
 use agent_room_agents::{Fields, Tool, Turn, is_file_tool};
@@ -164,12 +164,17 @@ fn writable(room: &Room) -> Option<&str> {
 /// anyway.
 fn needs_of(stream: &Workstream, git: &GitInfo) -> Option<Needs> {
     let checked = stream.check.as_deref().is_some_and(|check| !check.trim().is_empty());
-    git.needs(&BranchMode::Current, checked || stream.apart == Some(true))
+    git.needs(&BranchMode::Current, checked, stream.apart == Some(true))
 }
 
 /// Whether each task works in its own copy of the project.
 fn in_copies(stream: &Workstream, git: &GitInfo) -> bool {
     if stream_at_once(stream) == DECIDES { needs_of(stream, git).is_none() } else { separate_copies(stream, git.committed() && git.branch.is_some()) }
+}
+
+/// Whether what a task makes in places Git ignores goes into the project as well.
+fn brings_extras(plan: &Plan) -> bool {
+    plan.target.is_some() && (plan.decides || plan.rules.is_some())
 }
 
 /// How a run would work with these agents and this state of the project.
@@ -444,7 +449,10 @@ fn instructions(room: &Room, stream: &Workstream, plan: &Plan) -> String {
     } else {
         "Agents work one at a time.".into()
     };
-    let ignored = if plan.ignored.is_empty() { String::new() } else { format!(" The copies don’t have what Git ignores: {}. That stays in the project’s folder. Keep it in mind when a task needs it.", some_of(&plan.ignored)) };
+    let mut ignored = if plan.ignored.is_empty() { String::new() } else { format!(" The copies don’t have what Git ignores: {}. That stays in the project’s folder. Keep it in mind when a task needs it.", some_of(&plan.ignored)) };
+    if brings_extras(plan) {
+        ignored += " What a task makes in places Git ignores, such as a finished build, is copied into the project’s folder when the task is done, unless the project has its own there. The task report names what stayed out. Install packages in the project’s folder with run_command, so that every copy has them.";
+    }
     let landing = if room.read_only_workspace {
         format!("The project is read only: agents can read and search it, but nobody can change files or run commands. Plan only tasks that can be done that way, such as finding out, comparing and checking by reading. Where something should change, have the agent write the exact change in its report. If the goal itself needs changes, prepare them like that, then end the run with {NEEDS_USER} and say that the user has to allow changes first.")
     } else if let Some(target) = &plan.target {
@@ -687,6 +695,8 @@ struct Hall {
     line: Vec<Errand>,
     /// Nobody else may begin until the orchestrator has measured or tested something.
     held: bool,
+    /// The orchestrator's run is over, so nobody begins any more. Nobody would hear about it.
+    closed: bool,
     /// Reports that the orchestrator hasn't heard yet.
     unheard: usize,
     /// How the run works now.
@@ -832,7 +842,7 @@ impl<'a> Crew<'a> {
     fn start_next<'scope>(&self, scope: &'scope Scope<'scope, '_>, hall: &mut Hall, publish: &dyn Fn(&Live) -> Outcome<()>) -> Outcome<()> where 'a: 'scope {
         let run = self.run;
         let (mut at, mut full) = (0, false);
-        while at < hall.line.len() && !hall.held {
+        while at < hall.line.len() && !hall.held && !hall.closed {
             if run.check().is_err() || run.halted(&hall.plan).is_some() {
                 return Ok(());
             }
@@ -902,7 +912,7 @@ impl<'a> Floor<'a> {
 
     fn new(run: &'a Run, settings: &'a AppSettings, plan: &Plan) -> Self {
         let (tell, ended) = mpsc::channel();
-        Floor { crew: Crew { run, settings, tell, hall: Arc::new(Mutex::new(Hall { at_work: vec![], line: vec![], held: false, unheard: 0, plan: plan.clone() })) }, ended }
+        Floor { crew: Crew { run, settings, tell, hall: Arc::new(Mutex::new(Hall { at_work: vec![], line: vec![], held: false, closed: false, unheard: 0, plan: plan.clone() })) }, ended }
     }
 
     fn hall(&self) -> MutexGuard<'_, Hall> {
@@ -937,10 +947,18 @@ impl<'a> Floor<'a> {
 
     /// Nothing more starts by itself.
     fn send_home(&self) -> Outcome<()> {
-        for errand in std::mem::take(&mut self.hall().line) {
+        let line = std::mem::take(&mut self.hall().line);
+        for errand in line {
             self.crew.run.change_task(&errand.task, |t| t.lined_up = None)?;
         }
         Ok(())
+    }
+
+    /// The run is over. Whoever is at work finishes, and nothing else begins.
+    fn close(&self) {
+        self.hall().closed = true;
+        // After a stop, tidying up behind the run does this.
+        let _ = self.send_home();
     }
 }
 
@@ -1132,6 +1150,8 @@ impl<'a> Conductor<'a> {
             return Ok(());
         }
         shift.seen.clear();
+        // There is something new to look at.
+        shift.asked.pictures = 0;
         let room = self.run.room()?;
         let given: Vec<_> = room.tasks().iter().filter(|t| tasks.contains(&t.id)).collect();
         // An agent that could not run at all leaves its task blocked.
@@ -1154,9 +1174,15 @@ impl<'a> Conductor<'a> {
     }
 
     fn work_beside<'scope>(&mut self, scope: &'scope Scope<'scope, '_>, tidier: &Tidier) -> Outcome<()> where 'a: 'scope {
+        let mut shift = Shift { floor: Floor::new(self.run, self.settings, &self.plan), seen: HashSet::new(), asked: Asked::default(), turns: HashMap::new(), idle: 0, gave_task: false, sent: SentBack::default(), pressed: None, turned: None };
+        let result = self.work_through(scope, tidier, &mut shift);
+        shift.floor.close();
+        result
+    }
+
+    fn work_through<'scope>(&mut self, scope: &'scope Scope<'scope, '_>, tidier: &Tidier, shift: &mut Shift<'a>) -> Outcome<()> where 'a: 'scope {
         let run = self.run;
         let mut patience = Patience::default();
-        let mut shift = Shift { floor: Floor::new(run, self.settings, &self.plan), seen: HashSet::new(), asked: Asked::default(), turns: HashMap::new(), idle: 0, gave_task: false, sent: SentBack::default(), pressed: None, turned: None };
         let mut last_words = String::new();
         let mut warned = false;
         // Its model can take less than the app thinks. Then the conversation is halved instead of giving up.
@@ -1172,14 +1198,14 @@ impl<'a> Conductor<'a> {
                 shift.floor.crew.start_next(scope, &mut hall, &|message| run.update(message).map(drop))?;
             }
             while let Some(ended) = shift.floor.by_now() {
-                self.hear(ended, &mut shift)?;
+                self.hear(ended, shift)?;
             }
             let over = run.halted(&self.plan);
             // Before the run ends, the agents finish what they are doing.
             if !shift.floor.is_empty() && (run.engine.is_pausing(&run.room_id) || over.is_some() || shift.idle + 1 >= STEPS_WITHOUT_WORK) {
                 run.status("Orchestrator · waiting for the agents to finish");
                 while let Some(ended) = shift.floor.wait(|| false) {
-                    self.hear(ended, &mut shift)?;
+                    self.hear(ended, shift)?;
                 }
                 continue;
             }
@@ -1310,7 +1336,7 @@ impl<'a> Conductor<'a> {
                 loop {
                     let ending = why == Some(Ending::UserAsked);
                     let Some(ended) = shift.floor.wait(|| !ending && run.engine.has_notes(&run.room_id)) else { break };
-                    self.hear(ended, &mut shift)?;
+                    self.hear(ended, shift)?;
                     if !ending {
                         break;
                     }
@@ -1356,7 +1382,7 @@ impl<'a> Conductor<'a> {
             self.publish()?;
 
             let mut pictures = vec![None; calls.len()];
-            let called = self.do_calls(scope, &mut pictures, &calls, &by, &mut shift)?;
+            let called = self.do_calls(scope, &mut pictures, &calls, &by, shift)?;
             for ((call, answer), image) in calls.iter().zip(called.answers).zip(pictures) {
                 self.talk.turns.push(Turn { image, ..Turn::result(call, answer.unwrap_or_default()) });
             }
@@ -1366,7 +1392,7 @@ impl<'a> Conductor<'a> {
             if !called.started.is_empty() || called.lined_up {
                 shift.sent = SentBack::default();
             }
-            self.count(&called.ended, &mut shift)?;
+            self.count(&called.ended, shift)?;
             self.publish()?;
         }
     }
@@ -1506,7 +1532,11 @@ impl<'a> Conductor<'a> {
             (hall.at_work.iter().any(|work| work.task == id), hall.line.iter().any(|errand| errand.task == id))
         };
         if called.started.contains_key(&id) || on_it || in_line {
-            let name = find_task(stream, args).map(task_name).unwrap_or_default();
+            let task = find_task(stream, args);
+            let name = task.map(task_name).unwrap_or_default();
+            if let Some(stuck) = task.filter(|_| in_line).and_then(|task| stuck_behind(&stream.tasks, task)) {
+                return Ok(Some(format!("{name} is lined up, but it waits for {stuck}, which is blocked. So it doesn’t start before that is done. Go on with that one in another way, or set it to removed.")));
+            }
             return Ok(Some(format!("{name} is already {}. Its report comes as soon as it is done.", if in_line { "lined up and starts by itself" } else { "being worked on" })));
         }
         while let Some(ended) = shift.floor.by_now() {
@@ -1675,6 +1705,18 @@ fn check_of(room: &Room, stream: &Workstream) -> String {
     stream.check.as_deref().filter(|_| writable).unwrap_or_default().trim().to_owned()
 }
 
+/// The blocked tasks that a task waits for, also through others that wait themselves.
+fn stuck_behind(tasks: &[WorkstreamTask], task: &WorkstreamTask) -> Option<String> {
+    let (mut open, mut seen) = (vec![task], HashSet::new());
+    let mut blocked: Vec<&WorkstreamTask> = vec![];
+    while let Some(one) = open.pop() {
+        for other in waits_for(tasks, one).into_iter().filter(|other| seen.insert(other.id.as_str())) {
+            if other.status == TaskStatus::Blocked { blocked.push(other) } else { open.push(other) }
+        }
+    }
+    (!blocked.is_empty()).then(|| names(&blocked))
+}
+
 /// What to tell an orchestrator that stops before the goal is met, or nothing when the run may end.
 fn unfinished(tasks: &[WorkstreamTask], team: &[AgentChoice], words: &str, why: Option<Ending>, sent: &mut SentBack, gave_task: bool) -> Option<String> {
     if sent.wrote {
@@ -1697,7 +1739,9 @@ fn unfinished(tasks: &[WorkstreamTask], team: &[AgentChoice], words: &str, why: 
         let first = if stopped.is_empty() { String::new() } else {
             format!("{} stopped partway when the last run was stopped. The room tools work in this reply, so give {} again with run_task: the agent continues from its earlier report. ", names(&stopped), if stopped.len() > 1 { "them" } else { "it" })
         };
-        return Some(format!("{first}These tasks are still to do: {}. The run goes on until the goal is met, so continue with run_task now. You don’t need permission to continue. If they are not needed, set them to removed. If one has to wait for the user, do the others first.{}", names(&left), must_end()));
+        let stuck: Vec<String> = left.iter().filter_map(|t| Some(format!("{} waits for {}, which is blocked. ", task_name(t), stuck_behind(tasks, t)?))).collect();
+        let stuck = if stuck.is_empty() { String::new() } else { format!("{}Nothing behind a blocked task starts, so go on with the blocked one in another way, or set it to removed. ", stuck.concat()) };
+        return Some(format!("{first}{stuck}These tasks are still to do: {}. The run goes on until the goal is met, so continue with run_task now. You don’t need permission to continue. If they are not needed, set them to removed. If one has to wait for the user, do the others first.{}", names(&left), must_end()));
     }
     if sent.goal || !gave_task {
         return None;
@@ -1725,6 +1769,8 @@ pub(crate) struct TaskCopy {
     branch: String,
     /// The project refused work that had passed, such as over a change the user has there. It stays on its branch.
     refused: AtomicBool,
+    /// It clashed with work that went in first and nobody could put both together yet. Nothing of it is thrown away.
+    clashed: AtomicBool,
     /// Work that went in first changed the same places, and the agent puts both together here.
     pub joining: Mutex<Option<Joining>>,
     _used: Used,
@@ -1751,6 +1797,11 @@ pub(crate) fn some_of(files: &[String]) -> String {
 }
 
 impl TaskCopy {
+    /// Whether its work clashed and is still its own.
+    pub(crate) fn clashes(&self) -> bool {
+        self.clashed.load(Ordering::Relaxed)
+    }
+
     fn dir(&self) -> String {
         self.work.get().unwrap_or(&self.dir).display().to_string()
     }
@@ -1805,6 +1856,14 @@ const TOGETHER: &str = "passed for this work alone, but fails together with othe
 
 const KEPT: &str = "The task is not finished. This is kept, and goes in when the task is done.";
 
+/// Why some changes never went into the project, also when the rest of their task did. What was in the files before them
+/// had both versions in it.
+const NOT_JOINED: &str = "Putting it together with other work was not finished.";
+const ON_THE_WAY: &str = "A step on the way to putting both versions together.";
+const FIRST_STAYS: &str = "The version that went in first stays.";
+const STAYED_OUT: &str = "Git ignores this file, and the project has its own there.";
+const GONE: &str = "It is not in the project. The task was stopped, and Git keeps nothing of it.";
+
 struct Orchestrating<'a>(&'a Run);
 
 impl Drop for Orchestrating<'_> {
@@ -1832,13 +1891,9 @@ impl Run {
         Ok(self.change_stream(|stream| if let Some(task) = stream.tasks.iter_mut().find(|t| t.id == id) { change(task) })?.0)
     }
 
-    fn git_of(&self, folder: &str) -> Arc<Mutex<()>> {
-        locked(&self.engine.git).entry(folder.to_lowercase()).or_default().clone()
-    }
-
     /// Git work on one repository happens one step at a time.
     fn with_git<T>(&self, folder: &str, work: impl FnOnce() -> T) -> T {
-        let lock = self.git_of(folder);
+        let lock = self.engine.git_turn("", folder);
         let _turn = locked(&lock);
         work()
     }
@@ -1854,7 +1909,11 @@ impl Run {
                     if let Some(step) = step.filter(|_| waited) {
                         step.begin();
                     }
-                    return Ok(turn.unwrap_or_else(|_| locked(lock)));
+                    // Someone who had it before failed. That says nothing about the repository.
+                    return Ok(turn.unwrap_or_else(|error| match error {
+                        TryLockError::Poisoned(turn) => turn.into_inner(),
+                        TryLockError::WouldBlock => unreachable!("it was handled above"),
+                    }));
                 }
             }
             if let Some(step) = step.as_ref().filter(|_| !waited) {
@@ -1930,7 +1989,15 @@ impl Run {
         let agents = team_of(settings, stream)?;
         let by = conductor.orchestrator.provider_id.clone();
         let root = writable(room);
-        let mut git = root.map(git_info).unwrap_or_default();
+        // The user may just have pressed the button that commits everything in the folder.
+        let mut git = match root {
+            Some(root) => {
+                let lock = self.engine.git_turn("", root);
+                let _turn = self.in_turn(&lock, None, "")?;
+                git_info(root)
+            }
+            None => GitInfo::default(),
+        };
         self.check()?;
         if let (Some(branch), Some(root)) = (stream.branch.as_ref().filter(|b| b.mode != BranchMode::Current), root) {
             git = self.prepare_branch(root, branch, git, &by, conductor)?;
@@ -1944,7 +2011,9 @@ impl Run {
                 conductor.current()?.log.did(&by, WorkKind::Plan, "Agents at once", &format!("One at a time, because {}.{}", needs.why(), if needs.button().is_some() { " Workstream settings, under Team, has a button for it" } else { "" }));
             }
         }
-        if root.is_some() && (decides || stream.rules.is_some() || stream.apart.is_some()) && stream.apart != Some(copies) {
+        // What was changed in the folder before agents had copies may be their work too, so it doesn't count as the user's own.
+        let known = !copies || !git.dirty || stream.apart == Some(true);
+        if root.is_some() && known && (decides || stream.rules.is_some() || stream.apart.is_some()) && stream.apart != Some(copies) {
             self.change_stream(|s| s.apart = Some(copies))?;
         }
         if let Some(root) = root.filter(|_| copies) {
@@ -2056,7 +2125,7 @@ impl Run {
             .unwrap_or_else(|| format!("{}-{}", own[0], &Uuid::new_v4().simple().to_string()[..6]));
         let dir = copies.join(&name);
         locked(&self.engine.copies).insert(dir.clone());
-        TaskCopy { dir: dir.clone(), work: OnceLock::new(), branch: self.copy_branch(&name), refused: AtomicBool::new(false), joining: Mutex::default(), _used: Used(self.engine.clone(), dir) }
+        TaskCopy { dir: dir.clone(), work: OnceLock::new(), branch: self.copy_branch(&name), refused: AtomicBool::new(false), clashed: AtomicBool::new(false), joining: Mutex::default(), _used: Used(self.engine.clone(), dir) }
     }
 
     /// Keeps the work of a task that was stopped, failed or ran out of steps. Its next run goes on from there.
@@ -2069,16 +2138,17 @@ impl Run {
             self.copy_changes(task, root, |p| {
                 let gone = p.status == ProposalStatus::Applied && *p.created_at >= joining.since && p.original_content.is_some();
                 if gone {
-                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some("Putting it together with other work was not finished.".into()));
+                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(NOT_JOINED.into()));
                 }
                 gone
             }).ok();
         }
-        if self.with_git(folder, || keep_copy(folder, &copy.dir, &copy.branch, &message)) && let Ok(root) = root {
+        let kept = self.with_git(folder, || keep_copy(folder, &copy.dir, &copy.branch, &message));
+        if let Ok(root) = root && (kept || plan.rules.is_some()) {
             self.copy_changes(task, &root, |p| {
                 let was_in = p.status == ProposalStatus::Applied;
                 if was_in {
-                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(KEPT.into()));
+                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(if kept { KEPT } else { GONE }.into()));
                 }
                 was_in
             }).ok();
@@ -2259,6 +2329,9 @@ impl Run {
         if !plan.ignored.is_empty() {
             brief += &format!("\n\nYou work in your own copy of the project, made from its latest commit. It doesn’t have what Git ignores: {}. If the task needs any of that, it is in {}. Read it or copy it from there, and change nothing in that folder.", some_of(&plan.ignored), plan.folder.as_deref().unwrap_or_default());
         }
+        if brings_extras(plan) {
+            brief += "\n\nWhat you make in places Git ignores, such as a finished build, is copied into the project’s folder when the task is done, unless the project has its own there. Say in your report where it is.";
+        }
         if lines_up(plan) && !beside.is_empty() {
             brief += &format!("\n\nOther agents work at the same time, each in its own copy of the project:\n{}\nStay with your own task and leave their parts alone, so that all the work fits together.", beside.join("\n"));
         }
@@ -2282,8 +2355,8 @@ impl Run {
             match (&result, kept) {
                 // The next try goes on in the same copy.
                 _ if refused => self.keep_work(task, plan, &copy),
-                (Ok(Worked { gate, .. }), Some(slot)) if locked(&copy.joining).is_some() || gate.as_ref().is_none_or(|g| g.check == GateCheck::Failed || g.held == Some(true)) => *slot = Some(copy),
-                (Ok(Worked { gate, .. }), _) if unreviewed(gate.as_ref()) => self.keep_work(task, plan, &copy),
+                (Ok(Worked { gate, .. }), Some(slot)) if locked(&copy.joining).is_some() || copy.clashes() || gate.as_ref().is_none_or(|g| g.check == GateCheck::Failed || g.held == Some(true)) => *slot = Some(copy),
+                (Ok(Worked { gate, .. }), _) if unreviewed(gate.as_ref()) || copy.clashes() => self.keep_work(task, plan, &copy),
                 (Ok(Worked { gate: Some(_), .. }), _) => self.drop_copy(plan, &copy),
                 _ => self.keep_work(task, plan, &copy),
             }
@@ -2373,7 +2446,8 @@ impl Run {
         let mut effort = Effort::default();
         let worked = (|| -> Outcome<()> {
             if let Some(copy) = copy.filter(|_| !again) {
-                let (work, resumed) = self.with_git(folder, || add_copy(folder, &copy.dir, &copy.branch))?;
+                let target = plan.target.as_deref().unwrap_or_default();
+                let (work, resumed) = self.with_git(folder, || add_copy(folder, &copy.dir, &copy.branch, target, &self.cancel))?;
                 let root = crate::edits::real_folder(&copy.work.get_or_init(|| work).display().to_string())?;
                 if resumed {
                     self.copy_changes(task, &root, |p| {
@@ -2485,12 +2559,23 @@ impl Run {
                 return done(GateCheck::None, GateOutcome::Out, format!("Its work was not merged yet. There are still two versions in {}.", some_of(&open)));
             }
         }
+        let guarded = plan.rules.is_some();
+        copy.clashed.store(false, Ordering::Relaxed);
         let saving = log.start(by, WorkKind::Command, "git commit");
-        if !commit_all(folder, &copy.dir, &title, Some(&format!("refs/heads/{target}")))? {
+        stay_on_branch(&copy.dir, &copy.branch);
+        let inner = take_in_projects(&copy.dir);
+        let nothing = !commit_all(folder, &copy.dir, &title, Some(&format!("refs/heads/{target}")))?;
+        // What it wrote into files that Git ignores is looked at like all other work.
+        if nothing && !(guarded && !self.task_changes(&task.id)?.is_empty()) {
             saving.done("No files changed");
-            return done(GateCheck::None, GateOutcome::Empty, "The agent changed no files, so there was nothing to merge.".into());
+            let extras = self.bring_extras(task, folder, copy, plan)?;
+            if brings_extras(plan) {
+                self.bring_in(task, folder, &copy.dir(), guarded)?;
+            }
+            return done(GateCheck::None, GateOutcome::Empty, format!("The agent changed no files, so there was nothing to merge.{extras}"));
         }
-        saving.done("Saved the task’s work on its branch");
+        saving.done(if nothing { "Only files that Git ignores changed" } else { "Saved the task’s work on its branch" });
+        let inner = if inner.is_empty() { String::new() } else { format!(" {} had a Git history of its own. The files went in without it.", some_of(&inner)) };
         if let Some(joining) = &joining {
             self.joined(task, copy, joining)?;
             *locked(&copy.joining) = None;
@@ -2500,8 +2585,7 @@ impl Run {
         // did, the latest work is brought in and checked again: what goes in is what was checked. After a few rounds it
         // keeps its turn to the end. A workstream from before the rules has one round, and always keeps it.
         const ROUNDS: usize = 2;
-        let guarded = plan.rules.is_some();
-        let [git, checks, sends] = ["", "check ", "push "].map(|what| self.git_of(&format!("{what}{folder}")));
+        let [git, checks, sends] = ["", "check ", "push "].map(|what| self.engine.git_turn(what, folder));
         let measures = plan.rules.as_ref().and_then(|r| r.benchmark.as_ref()).is_some_and(|b| b.every_task);
         let mut check = GateCheck::None;
         let mut accepted: Option<Accepted> = None;
@@ -2516,7 +2600,7 @@ impl Run {
                 back_to_commit(&copy.dir());
             }
             let latest = commit_of(folder, target);
-            if let Err(clash) = begin_merge(&copy.dir(), target, None, &format!("Bring in {target}")) {
+            if let Err(clash) = begin_merge(&copy.dir(), target, None, &joining_message(target)) {
                 if guarded && !clash.files.is_empty() {
                     catching_up.done(&format!("Both changed {}. Its agent puts them together", some_of(&clash.files)));
                     let marked = with_marks(&copy.dir(), &clash.files);
@@ -2531,6 +2615,10 @@ impl Run {
                     // It is finished work, and its agent can't do anything about this.
                     copy.refused.store(true, Ordering::Relaxed);
                     return done(GateCheck::None, GateOutcome::Out, format!("Its work was not merged. {}\n{WAITS}", clash.reason));
+                }
+                if guarded || plan.decides {
+                    copy.clashed.store(true, Ordering::Relaxed);
+                    return done(GateCheck::None, GateOutcome::Out, format!("Its work was not merged. {} It is kept on the task’s own branch. Run the task again and have its agent run `git merge {target}` in its copy, put both versions together and commit that.", clash.reason));
                 }
                 self.hold_changes(task, &copy.dir(), "It clashed with work that went in first, so it was not merged.")?;
                 return done(GateCheck::None, GateOutcome::Out, format!("Its work was not merged. {} Run it again from the latest work.", clash.reason));
@@ -2582,6 +2670,7 @@ impl Run {
             break (turn, accepted.and_then(|a| a.review));
         };
         // From here on the work is in, also when the user stops the run now.
+        let extras = self.bring_extras(task, folder, copy, plan)?;
         self.bring_in(task, folder, &copy.dir(), guarded)?;
         if check == GateCheck::Passed {
             self.note_check(crate::terminal::head(folder), true, plan).ok();
@@ -2607,13 +2696,37 @@ impl Run {
         drop(turn);
         let passed = if check == GateCheck::Passed { format!("The check `{}` passed. ", plan.check) } else { String::new() };
         let approved = review.as_ref().filter(|r| r.verdict == Verdict::Approved).map(|r| format!("{} approved it. ", short_label(&r.reviewer_provider))).unwrap_or_default();
-        let gate = TaskGate { check, outcome: GateOutcome::In, detail: format!("{passed}{approved}Merged into {target}.{trouble}"), at: now_ms().into(), review, ..Default::default() };
+        let merged = if nothing { "Git ignores the files it changed.".into() } else { format!("Merged into {target}.") };
+        let gate = TaskGate { check, outcome: GateOutcome::In, detail: format!("{passed}{approved}{merged}{trouble}{inner}{extras}"), at: now_ms().into(), review, ..Default::default() };
         if let Err(stopped) = self.update(message) {
             // Otherwise the task would be done a second time.
             self.finish_stopped(task, gate, proof)?;
             return Err(stopped);
         }
         Ok(gate)
+    }
+
+    /// Copies what the task made in places that Git ignores into the project. Returns what to say about it.
+    fn bring_extras(&self, task: &WorkstreamTask, folder: &str, copy: &TaskCopy, plan: &Plan) -> Outcome<String> {
+        if !brings_extras(plan) {
+            return Ok(String::new());
+        }
+        let Some(top) = crate::terminal::top(folder) else { return Ok(String::new()) };
+        // What was in a file before the task changed it. The latest change comes first. The work is in by now, also when the
+        // user stops the run.
+        let inside = crate::terminal::inside(folder);
+        let known: HashMap<String, String> = changes_of(&*self.engine.room(&self.room_id)?, &task.id).into_iter()
+            .filter_map(|p| Some((inside.join(&p.file_path).to_string_lossy().replace('\\', "/"), p.original_content?))).collect();
+        let extras = crate::extras::bring(&copy.dir, Path::new(&top), &known);
+        self.copy_changes(task, &crate::edits::real_folder(&copy.dir())?, |p| {
+            let name = inside.join(&p.file_path).to_string_lossy().replace('\\', "/");
+            let out = p.status == ProposalStatus::Applied && extras.left.iter().any(|left| *left == name || left.ends_with('/') && name.starts_with(left.as_str()));
+            if out {
+                (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(STAYED_OUT.into()));
+            }
+            out
+        })?;
+        Ok(extras.words())
     }
 
     /// The agent has put its work together with the work that went in first. What shows as changed in those files is the
@@ -2633,9 +2746,9 @@ impl Run {
             let now = create_change(&root, versions, About { by: &last.proposed_by, room: &self.room_id, explanation: &last.explanation })?;
             self.change_some(|p| p.id == last.id || earlier.contains(&p.id.as_str()), |p| {
                 if p.id != last.id {
-                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some("A step on the way to putting both versions together.".into()));
+                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(ON_THE_WAY.into()));
                 } else if same {
-                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some("The version that went in first stays.".into()));
+                    (p.status, p.review_note) = (ProposalStatus::Withdrawn, Some(FIRST_STAYS.into()));
                 } else {
                     (p.original_content, p.unified_diff) = (now.original_content.clone(), now.unified_diff.clone());
                 }
@@ -2680,11 +2793,13 @@ impl Run {
     }
 
     /// Changes made in a copy are in the project once merged, so they can be reverted there. The copy is about to go. Under
-    /// the room's rules one copy lasts for several tries, so what an earlier one took back is in as well.
+    /// the room's rules one copy lasts for several tries, so what an earlier one took back is in as well. Steps on the way to
+    /// putting two versions together never were.
     fn bring_in(&self, task: &WorkstreamTask, folder: &str, copy: &str, all_tries: bool) -> Outcome<()> {
         let (root, copy) = (crate::edits::real_folder(folder)?, crate::edits::real_folder(copy)?);
         self.copy_changes(task, &copy, |p| {
-            if all_tries && p.status == ProposalStatus::Withdrawn {
+            let never_in = p.review_note.as_deref().is_some_and(|note| [NOT_JOINED, ON_THE_WAY, FIRST_STAYS, STAYED_OUT, GONE].contains(&note));
+            if all_tries && p.status == ProposalStatus::Withdrawn && !never_in {
                 (p.status, p.review_note) = (ProposalStatus::Applied, None);
             }
             let moves = !all_tries || p.status == ProposalStatus::Applied;

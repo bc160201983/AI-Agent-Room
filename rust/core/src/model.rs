@@ -859,6 +859,14 @@ impl RoomMessage {
 }
 
 impl Room {
+    /// Goes on in another project folder. What is known about how agents worked was about the old one.
+    pub fn move_to(&mut self, folder: String) {
+        if self.workspace_path.as_ref() != Some(&folder) {
+            self.workstream.iter_mut().chain(&mut self.put_away).for_each(|stream| stream.apart = None);
+        }
+        self.workspace_path = Some(folder);
+    }
+
     pub fn tasks(&self) -> &[WorkstreamTask] {
         self.workstream.as_ref().map(|s| s.tasks.as_slice()).unwrap_or_default()
     }

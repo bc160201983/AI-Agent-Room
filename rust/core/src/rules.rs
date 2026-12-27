@@ -40,7 +40,8 @@ pub fn missing_proof(rules: &StreamRules, check: &str, changed: bool, proof: &[P
     if !rules.evidence {
         return None;
     }
-    if changed && ![ProofKind::Check, ProofKind::Command, ProofKind::Review, ProofKind::Benchmark, ProofKind::Picture].into_iter().any(has) {
+    // The app can't tell what a picture shows, so somebody has to look at it.
+    if changed && ![ProofKind::Check, ProofKind::Command, ProofKind::Review, ProofKind::Benchmark].into_iter().any(has) {
         return Some("nothing shows that its changes work: no check, test or review passed after them");
     }
     proof.is_empty().then_some("nothing shows what was done: no file was read, no command worked and no team answered")
@@ -283,6 +284,7 @@ mod tests {
         assert_eq!(missing_proof(&strict, "npm test", true, &has(&[ProofKind::Review, ProofKind::Check])), None);
         assert!(missing_proof(&loose, "", true, &has(&[ProofKind::Read])).unwrap().contains("no check, test or review"));
         assert_eq!(missing_proof(&loose, "", true, &has(&[ProofKind::Command])), None);
+        assert!(missing_proof(&loose, "", true, &has(&[ProofKind::Picture])).unwrap().contains("no check, test or review"));
         assert_eq!(missing_proof(&strict, "npm test", false, &has(&[ProofKind::Read])), None);
         assert!(missing_proof(&strict, "", false, &[]).is_some());
         assert_eq!(missing_proof(&StreamRules::default(), "", true, &[]), None);

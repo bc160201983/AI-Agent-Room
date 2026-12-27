@@ -847,8 +847,13 @@ impl Run {
             let deletes = proposal.new_content.is_none() && matches!(stream.autonomy, Autonomy::Low | Autonomy::Other(_));
             // The copy is gone when the user looks later, so they are asked now. Older workstreams keep their way.
             if deletes && place.copy && (stream.rules.is_some() || stream_at_once(stream) == DECIDES) {
-                self.status(AWAITING_APPROVAL);
-                if !self.ask_user(author, &format!("Delete the file {}", proposal.file_path), place.folder.as_deref().unwrap_or_default())? {
+                let question = format!("Delete the file {}", proposal.file_path);
+                // The user may have said that this never needs to ask.
+                let allowed = decided(before.command_rules.as_ref(), &question) == Some(true) || {
+                    self.status(AWAITING_APPROVAL);
+                    self.ask_user(author, &question, place.folder.as_deref().unwrap_or_default())?
+                };
+                if !allowed {
                     return fail("The user does not want this file deleted. Leave it where it is, and go on without that.");
                 }
             }

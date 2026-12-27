@@ -6,7 +6,7 @@ use super::act::private_place;
 use super::gh::send;
 use super::{Hub, busy, read, repo_in, same_folder};
 use crate::engine::Engine;
-use crate::terminal::{commit_first, commits, ever_there, first_files, git_info, is_merging, main_branch, origin, push_first, record_first, settle, start_git, top, uncommitted, unknown_files};
+use crate::terminal::{commit_first, commits, ever_there, first_files, git_info, has_history, is_ignored, is_readable, is_recorded, is_unfinished, last_files, leave_out, main_branch, origin, push_first, record_first, settle, start_git, top, uncommitted};
 use crate::trouble::{Outcome, Trouble, fail};
 use agent_room_agents::find::on_path;
 use agent_room_core::model::Room;
@@ -163,7 +163,7 @@ fn free(engine: &Engine, own: &str) -> Outcome<()> {
     if busy(engine, own) {
         return fail("Agents are still working in this folder. Try again when they are done.");
     }
-    if !git_info(own).repo && Path::new(own).join(".git").exists() {
+    if !is_readable(own) && Path::new(own).ancestors().any(has_history) {
         return fail("Git can’t read this folder, although it has a Git history. Run git status in it to see why.");
     }
     Ok(())
@@ -203,16 +203,22 @@ pub fn save_all(engine: &Engine, own: &str) -> Outcome<Vec<LeftOut>> {
         return fail("The folder isn’t on a branch right now. Switch to the branch with the work first.");
     }
     let folder = top(own).unwrap_or_else(|| own.to_owned());
-    if is_merging(&folder) {
-        return fail("A merge was begun in this folder and isn’t finished. Finish it or call it off first.");
+    if is_unfinished(&folder) {
+        return fail("A merge or something like it was begun in this folder and isn’t finished. Finish it or call it off first.");
     }
-    let lock = super::locked(&engine.git).entry(folder.to_lowercase()).or_default().clone();
+    let lock = engine.git_turn("", &folder);
     let _turn = super::locked(&lock);
     let everything = first_files(&folder)?;
     let all: HashSet<&str> = everything.iter().map(String::as_str).collect();
-    // What is in the commits already stays there.
-    let found = if git.commits { unknown_files(&folder)? } else { everything.clone() };
+    // What is in the last commit already stays there. What is only recorded for the next one doesn't have to.
+    let known = if git.commits { last_files(&folder)? } else { HashSet::new() };
+    let found: Vec<String> = everything.iter().filter(|name| !known.contains(*name)).cloned().collect();
     let (_, bytes, left_out, rules) = sorted(&folder, &found, &all);
+    let inner: Vec<&str> = left_out.iter().filter(|one| !git.commits && one.why == Why::OwnProject).map(|one| one.name.as_str()).collect();
+    if !inner.is_empty() {
+        let more = if inner.len() > 5 { format!(" and {} more", inner.len() - 5) } else { String::new() };
+        return fail(format!("This folder has projects with a Git history of their own in it: {}{more}. The agents’ copies would be without them. Open one of them as the project folder, or put what doesn’t belong to this project into a file named .gitignore, then try again.", inner.iter().take(5).copied().collect::<Vec<_>>().join(", ")));
+    }
     if bytes > MOST {
         return fail("This folder has more than 2 GB of files that aren’t in Git. Put what doesn’t belong there, such as downloads and build results, into a file named .gitignore, then try again.");
     }
@@ -220,15 +226,26 @@ pub fn save_all(engine: &Engine, own: &str) -> Outcome<Vec<LeftOut>> {
     ignore(&folder, &rules)?;
     // Later, .gitignore is enough. Files beside them that are in the commits already must not go.
     let without: Vec<&str> = left_out.iter().filter(|_| !git.commits).map(|one| one.name.as_str()).collect();
-    let recorded = record_first(&folder, &without)?;
-    let known: HashSet<&str> = if git.commits { all } else { HashSet::new() };
-    if let Some(name) = recorded.iter().find(|name| private_place(name) && !known.contains(name.as_str())) {
-        return fail(format!("{name} looks like a file with passwords or keys and came into the folder just now. Nothing was committed. Try again."));
-    }
-    if uncommitted(&folder) > 0 {
+    record(&folder, &without, &known)?;
+    if !git.commits || is_recorded(&folder) {
         commit_first(&folder, if git.commits { "Work so far" } else { "First version" })?;
     }
     Ok(left_out)
+}
+
+/// Records everything in a folder for a commit, except what stays out. `known` is in the commits already. A file with
+/// passwords that .gitignore doesn't keep out stops it.
+fn record(folder: &str, without: &[&str], known: &HashSet<String>) -> Outcome<()> {
+    let recorded = record_first(folder, without)?;
+    let all: HashSet<&str> = recorded.iter().map(String::as_str).collect();
+    let size = |name: &str| Path::new(folder).join(name).symlink_metadata().map_or(0, |about| about.len());
+    // Someone may have recorded them before, and a .gitignore deeper in the project can ask for them again.
+    let out: Vec<&str> = recorded.iter().filter(|name| !known.contains(*name) && stays(name, &all, || size(name)).is_some()).map(String::as_str).collect();
+    leave_out(folder, &out)?;
+    match out.iter().find(|name| private_place(name) && !is_ignored(folder, name)) {
+        Some(name) => fail(format!("{name} looks like a file with passwords or keys, and .gitignore doesn’t keep it out. Nothing was committed. Put it there, then try again.")),
+        None => Ok(()),
+    }
 }
 
 fn address(repo: &str) -> String {
@@ -320,7 +337,7 @@ impl Hub {
 
     fn bring(&self, folder: &str, first: &First, repo: &str, about: &str) -> Outcome<()> {
         let engine = self.engine()?;
-        let lock = super::locked(&engine.git).entry(folder.to_lowercase()).or_default().clone();
+        let lock = engine.git_turn("", folder);
         let _turn = super::locked(&lock);
         if first.commits == 0 {
             ignore(folder, &first.rules)?;
@@ -329,9 +346,7 @@ impl Hub {
                 fs::write(Path::new(folder).join("README.md"), text).map_err(|error| Trouble::Message(format!("Could not write README.md: {error}")))?;
             }
             let without: Vec<&str> = first.left_out.iter().map(|one| one.name.as_str()).collect();
-            if let Some(name) = record_first(folder, &without)?.into_iter().find(|name| private_place(name)) {
-                return fail(format!("{name} looks like a file with passwords or keys and came into the folder just now. Nothing was sent. Try again."));
-            }
+            record(folder, &without, &HashSet::new())?;
             commit_first(folder, "First version")?;
         }
         push_first(folder, &first.branch, &self.gh.for_git())

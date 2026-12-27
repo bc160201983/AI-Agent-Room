@@ -587,6 +587,18 @@ fn no_file_is_deleted_without_the_user_at_low_autonomy() {
         assert_eq!((s.stream().apart, s.read("b.txt").as_str(), s.project("old.txt").exists()), (Some(true), "new\n", !allowed));
         assert_eq!(s.told("claude").last().unwrap().contains("does not want this file deleted"), !allowed);
     }
+    // The user said that this never needs to ask.
+    let s = stage(|_, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Clean up"), run(1, json!({}))]),
+        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        ("claude", 1) => asks(vec![call("delete_file", json!({ "path": "old.txt", "explanation": "Not used" }))]),
+        _ => says("Changed."),
+    });
+    std::fs::write(s.project("old.txt"), "x\n").unwrap();
+    let s = s.repo().team(&[CLAUDE]).rules(|r| (r.review, r.evidence) = (false, false)).patch(StreamPatch { autonomy: Some(Autonomy::Low), ..Default::default() });
+    s.engine.change_room(&s.id, |r| { r.command_rules = Some(CommandRules { run: vec!["Delete the file old.txt".into()], ..Default::default() }); Ok(()) }).unwrap();
+    s.go("Go");
+    assert!(!s.project("old.txt").exists() && s.engine.command_requests().is_empty());
 }
 
 #[test]
@@ -1235,6 +1247,215 @@ fn work_that_is_not_committed_is_never_left_behind() {
     assert_eq!((said(&s.room()), s.stream().apart), (1, Some(true)));
 }
 
+/// With a check, tasks work in copies whatever else is in the folder. What was there before may be the agents' own work.
+#[test]
+fn a_check_does_not_make_unknown_changes_the_users_own() {
+    let again = Arc::new(AtomicUsize::new(0));
+    let more = again.clone();
+    let (s, places, most) = two_together(move |round| round == 1 || more.swap(0, Ordering::SeqCst) == 1);
+    let s = s.repo().patch(StreamPatch { check: Some(has("good")), ..Default::default() });
+    std::fs::write(s.project("mine.txt"), "x\n").unwrap();
+    s.go("Go");
+    let project = std::fs::canonicalize(s.project("")).unwrap();
+    let inside = || places.lock().unwrap().iter().filter(|place| std::fs::canonicalize(place).is_ok_and(|place| place == project)).count();
+    assert_eq!((most.load(Ordering::SeqCst), inside(), s.stream().apart), (2, 0, None));
+    let s = s.patch(StreamPatch { check: Some(String::new()), ..Default::default() });
+    again.store(1, Ordering::SeqCst);
+    s.go("Go on");
+    assert_eq!((inside(), s.stream().apart), (2, Some(false)));
+}
+
+/// Its work clashes with files that aren't in the open folder, so the app can't show both versions to the agent.
+#[test]
+fn work_that_clashes_outside_the_open_folder_goes_on_in_its_copy() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
+        ("orchestrator", _) if request.messages.iter().any(|m| m.content.contains("TASK-1 is marked done")) => says(&format!("Done.{MET}")),
+        ("orchestrator", _) if last(request).contains("Its work was not merged") => {
+            assert!(last(request).contains("run `git merge main` in its copy"), "{}", last(request));
+            asks(vec![run(1, json!({ "agent": "claude" }))])
+        }
+        ("orchestrator", _) => says("I wait."),
+        ("claude" | "gemini", 1) => {
+            let folder = request.cwd.as_ref().unwrap();
+            if part == "claude" {
+                comes_in(folder, "main", "a.txt", "gemini");
+            }
+            std::fs::write(Path::new(folder).join("../a.txt"), format!("good\n{part}\n")).unwrap();
+            asks(vec![write(&format!("{part}.txt"), "x\n")])
+        }
+        ("claude", 3) => {
+            // Everything it made is still there.
+            let folder = Path::new(request.cwd.as_ref().unwrap());
+            assert_eq!((std::fs::read_to_string(folder.join("../a.txt")).unwrap().as_str(), folder.join("claude.txt").exists()), ("good\nclaude\n", true));
+            assert!(!Command::new("git").args(["merge", "main"]).current_dir(folder).output().unwrap().status.success());
+            std::fs::write(folder.join("../a.txt"), "good\nboth\n").unwrap();
+            git(folder, &["commit", "-qam", "Both"]);
+            says("Both are in.")
+        }
+        (who, _) if who.starts_with("review") => says(OK),
+        _ => says("Changed."),
+    });
+    std::fs::create_dir(s.project("app")).unwrap();
+    std::fs::write(s.project("app/b.txt"), "b\n").unwrap();
+    let s = s.repo().rules(|r| (r.retries, r.evidence) = (0.0.into(), false));
+    let app = s.project("app").display().to_string();
+    s.engine.change_room(&s.id, |room| { room.move_to(app); Ok(()) }).unwrap();
+    s.go("Go");
+    let tasks = s.stream().tasks;
+    assert!(tasks.iter().all(|t| t.status == TaskStatus::Done), "{tasks:#?}");
+    assert_eq!((s.read("a.txt").as_str(), s.read("app/claude.txt").as_str(), s.read("app/gemini.txt").as_str()), ("good\nboth\n", "x\n", "x\n"));
+    assert_eq!(git(&s.project(""), &["branch", "--list"]).trim(), "* main");
+    assert!(s.room().diff_proposals.iter().all(|p| p.status == ProposalStatus::Applied));
+}
+
+#[test]
+fn what_a_task_makes_outside_git_is_copied_over() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Build it\nSet it up"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
+        ("orchestrator", _) if [1, 2].iter().all(|n| request.messages.iter().any(|m| m.content.contains(&format!("TASK-{n} is marked done")))) => says(&format!("Done.{MET}")),
+        ("orchestrator", _) => says("I wait."),
+        ("claude", 1) => {
+            let folder = Path::new(request.cwd.as_ref().unwrap());
+            for (name, text) in [("dist/app.bin", "app"), ("dist/mine.bin", "theirs")] {
+                std::fs::create_dir_all(folder.join("dist")).unwrap();
+                std::fs::write(folder.join(name), text).unwrap();
+            }
+            asks(vec![write("src.txt", "source\n")])
+        }
+        // Git ignores all that this one changes.
+        ("gemini", 1) => asks(vec![write("shop.local", "on\n"), write("keys.local", "theirs\n")]),
+        (who, _) if who.starts_with("review") => {
+            assert!(!last(request).contains("(TASK-2)") || last(request).contains("shop.local"), "{}", last(request));
+            says(OK)
+        }
+        _ => says("Made it."),
+    });
+    std::fs::create_dir(s.project("dist")).unwrap();
+    for (name, text) in [("dist/mine.bin", "mine"), ("keys.local", "mine\n"), (".gitignore", "dist/\n*.local\n")] {
+        std::fs::write(s.project(name), text).unwrap();
+    }
+    let s = s.repo();
+    s.go("Go");
+    let (first, second) = (s.task(1), s.task(2));
+    assert_eq!((first.status.clone(), second.status.clone()), (TaskStatus::Done, TaskStatus::Done), "{first:#?} {second:#?}");
+    assert_eq!(["src.txt", "dist/app.bin", "dist/mine.bin", "shop.local"].map(|name| s.read(name)), ["source\n", "app", "mine", "on\n"]);
+    let said = first.gate.unwrap().detail;
+    assert!(said.contains("Git ignores dist/app.bin, so it was copied") && said.contains("Git also ignores dist/mine.bin"), "{said}");
+    assert!(second.gate.unwrap().detail.contains("shop.local"));
+    let folder = s.project("");
+    assert_eq!((git(&folder, &["branch", "--list"]).trim(), git(&folder, &["status", "--porcelain"]).as_str()), ("* main", ""));
+    // It is in the project like every other change, and can be taken back.
+    let room = s.room();
+    let change = room.diff_proposals.iter().find(|p| p.file_path == "shop.local").unwrap();
+    assert_eq!(change.status, ProposalStatus::Applied);
+    // The project's own file is still there, and the change says so.
+    let other = room.diff_proposals.iter().find(|p| p.file_path == "keys.local").unwrap();
+    assert_eq!((s.read("keys.local").as_str(), other.status.clone()), ("mine\n", ProposalStatus::Withdrawn));
+    s.engine.revert_change(&s.id, &change.id).unwrap();
+    assert!(!s.project("shop.local").exists());
+}
+
+#[test]
+fn a_task_behind_a_blocked_one_says_so() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo | x | after: 1\nThree | x | after: 2"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
+        ("orchestrator", 2) => asks(vec![call("update_task", json!({ "task": 1, "status": "blocked", "note": "No" })), run(2, json!({ "agent": "gemini" }))]),
+        ("orchestrator", 3) => {
+            assert!(last(request).contains("TASK-2 is lined up, but it waits for TASK-1, which is blocked"), "{}", last(request));
+            says("I am done.")
+        }
+        ("orchestrator", 4) => {
+            assert!(last(request).contains("TASK-2 waits for TASK-1, which is blocked. TASK-3 waits for TASK-1, which is blocked. Nothing behind a blocked task starts"), "{}", last(request));
+            asks(vec![2, 3].into_iter().map(|n| call("update_task", json!({ "task": n, "status": "removed" }))).collect())
+        }
+        ("orchestrator", _) => says("I need you.\n<<<RUN_ENDS: needs user>>>"),
+        ("claude", 1) => asks(vec![write("one.txt", "1\n")]),
+        ("claude", _) => says("Changed."),
+        (who, _) if who.starts_with("review") => says(NO),
+        other => panic!("{other:?}"),
+    })
+    .repo()
+    .rules(|r| r.retries = 0.0.into())
+    .patch(StreamPatch { parallel: Some(2), ..Default::default() });
+    s.go("Go");
+    assert_eq!(s.stream().tasks.len(), 1);
+}
+
+/// The orchestrator fails while an agent works, and another task is lined up behind that one.
+#[test]
+fn nobody_begins_once_the_run_is_over() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("One\nTwo | x | after: 1"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" }))]),
+        ("orchestrator", _) => Err(AgentError::new("Signed out")),
+        ("claude", 1) => {
+            std::thread::sleep(Duration::from_millis(700));
+            asks(vec![call("read_file", json!({ "path": "a.txt" }))])
+        }
+        ("claude", _) => says("It says good."),
+        _ => panic!("{part} began after the end: {}", last(request)),
+    })
+    .repo()
+    .rules(|r| r.review = false)
+    .patch(StreamPatch { parallel: Some(2), ..Default::default() });
+    s.go("Go");
+    let second = s.task(2);
+    assert_eq!((s.task(1).status, second.status, second.lined_up), (TaskStatus::Done, TaskStatus::Todo, None));
+}
+
+#[test]
+fn what_is_private_or_a_project_of_its_own_stays_out_of_the_commits() {
+    let s = stage(|_, _, _| says("Nothing."));
+    let (folder, path) = (s.project(""), s.project("").display().to_string());
+    let save = || agent_room_engine::github::save_all(&s.engine, &path).map(|left| left.into_iter().map(|one| one.name).collect::<Vec<_>>()).map_err(|problem| problem.to_string());
+    let put = |name: &str, text: &str| { std::fs::create_dir_all(s.project(name).parent().unwrap()).unwrap(); std::fs::write(s.project(name), text).unwrap(); };
+    let me = ["-c", "user.name=T", "-c", "user.email=t@localhost"];
+    // A folder of projects isn't one project.
+    put("shop/main.txt", "x\n");
+    git(&s.project("shop"), &["init", "-q", "-b", "main"]);
+    let refused = save().unwrap_err();
+    assert!(refused.contains("Git history of their own in it: shop") && !s.project(".git").exists() && !s.project(".gitignore").exists(), "{refused}");
+    // Beside work that is in Git already, it only stays out.
+    git(&folder, &["init", "-q", "-b", "main"]);
+    git(&folder, &["add", "a.txt"]);
+    git(&folder, &[&me[..], &["commit", "-qm", "Mine"]].concat());
+    assert_eq!(save().unwrap(), ["shop"]);
+    assert_eq!(git(&folder, &["ls-files"]).lines().collect::<Vec<_>>(), [".gitignore", "a.txt"]);
+    // Somebody already put this in for the next commit.
+    put("web/.env", "KEY=1\n");
+    git(&folder, &["add", "--force", "web/.env"]);
+    put("web/index.txt", "x\n");
+    assert_eq!(save().unwrap(), ["web/.env"]);
+    let known = git(&folder, &["ls-files"]);
+    assert!(known.contains("web/index.txt") && !known.contains(".env") && git(&folder, &["log", "-p", "--all"]).find("KEY=1").is_none(), "{known}");
+    // A rule deeper in the project asks for it.
+    put("api/.gitignore", "!.env\n");
+    put("api/.env", "KEY=2\n");
+    let count = || git(&folder, &["log", "--oneline"]).lines().count();
+    let before = count();
+    let refused = save().unwrap_err();
+    assert!(refused.contains("api/.env looks like a file with passwords or keys") && count() == before, "{refused}");
+    assert!(!git(&folder, &["ls-files"]).contains("api/.env"));
+    std::fs::remove_file(s.project("api/.gitignore")).unwrap();
+    assert!(save().is_ok() && !git(&folder, &["ls-files"]).contains("api/.env"));
+    // Taking over a commit wasn't finished.
+    git(&folder, &["switch", "-qc", "other"]);
+    for (branch, text) in [("other", "theirs\n"), ("main", "ours\n")] {
+        git(&folder, &["switch", "-q", branch]);
+        put("a.txt", text);
+        git(&folder, &[&me[..], &["commit", "-qam", text.trim()]].concat());
+    }
+    assert!(!Command::new("git").args([&me[..], &["cherry-pick", "other"]].concat()).current_dir(&folder).output().unwrap().status.success());
+    assert!(save().unwrap_err().contains("isn’t finished"));
+    git(&folder, &["cherry-pick", "--abort"]);
+    // Git can't read the project around this folder, so it is no reason to begin another one in it.
+    std::fs::rename(s.project(".git/HEAD"), s.project(".git/HEAD.old")).unwrap();
+    std::fs::write(s.project(".git/HEAD"), "broken").unwrap();
+    let web = s.project("web").display().to_string();
+    let refused = agent_room_engine::github::save_all(&s.engine, &web).unwrap_err().to_string();
+    assert!(refused.contains("can’t read") && !s.project("web/.git").exists(), "{refused}");
+}
+
 #[test]
 fn a_folder_is_made_ready_for_copies() {
     let s = stage(|_, _, _| says("Nothing."));
@@ -1267,7 +1488,7 @@ fn a_folder_is_made_ready_for_copies() {
         git(&folder, args);
     }
     git(&folder, &["merge", "--no-ff", "--no-commit", "other"]);
-    assert!(save().unwrap_err().to_string().contains("merge was begun"));
+    assert!(save().unwrap_err().to_string().contains("isn’t finished"));
 }
 
 #[test]
@@ -1831,6 +2052,11 @@ fn a_picture_alone_needs_somebody_who_looks_at_it() {
     // A window that draws nothing shows nothing.
     let (_, proof) = with("empty", OK);
     assert_eq!(proof, ["review"]);
+    // An agent on its own has nobody else to look at it.
+    let s = pictured(vec![json!({ "command": format!("{command} stands") })], OK).team(&[CLAUDE]).rules(|r| { r.review = false; r.retries = 0.0.into(); });
+    window_of(&s, "stands");
+    s.go("The player should play");
+    assert!(s.task(1).status != TaskStatus::Done && s.told("orchestrator").concat().contains("nothing shows that its changes work"), "{:#?}", s.task(1));
 }
 
 #[test]
@@ -1844,7 +2070,7 @@ fn a_picture_needs_the_same_permission_as_a_command() {
         ("claude", 1) => asks(vec![
             picture(json!({ "command": "node server.js", "page": "http://localhost:9/" })), picture(json!({ "command": "node server.js", "page": "http://localhost:9/" })),
             picture(json!({ "page": "a page.html" })), picture(json!({ "page": "https://example.com/" })), picture(json!({ "page": "../secret.html" })), picture(json!({})),
-            picture(json!({ "file": "shot.png" })), picture(json!({ "file": "a.txt" })),
+            picture(json!({ "file": "shot.png" })), picture(json!({ "file": "a.txt" })), picture(json!({ "command": "npm run build", "page": "a page.html" })),
         ]),
         ("claude", _) => {
             heard.lock().unwrap().extend(request.messages.iter().map(|m| m.content.clone()).filter(|text| text.starts_with("No picture") || text.starts_with("The reviewer")));
@@ -1874,7 +2100,7 @@ fn a_picture_needs_the_same_permission_as_a_command() {
     // The same thing isn't asked twice, and what is not allowed at all isn't asked.
     assert_eq!(wanted, ["node server.js", "Open a page.html in a browser and take a picture"]);
     let answers = answers.lock().unwrap();
-    let told = ["user declined", "user declined", "user declined", "Only pages on this computer", "escapes workspace root", "Say what to show", "The reviewer and the user see shot.png. It is no evidence", "a.txt is not there, or it is no PNG"];
+    let told = ["user declined", "user declined", "user declined", "Only pages on this computer", "escapes workspace root", "Say what to show", "The reviewer and the user see shot.png. It is no evidence", "a.txt is not there, or it is no PNG", "run the command with run_command first"];
     assert_eq!(answers.len(), told.len(), "{answers:#?}");
     for (answer, part) in answers.iter().zip(told) {
         assert!(answer.contains(part), "{part}: {answer}");

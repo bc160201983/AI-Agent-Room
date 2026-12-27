@@ -512,7 +512,7 @@ impl RoomWindow {
             return self.tell("Wait for the agents to finish, or stop them, before changing the folder.".into(), cx);
         }
         self.choose_folder(window, cx, move |this, folder, window, cx| {
-            this.change_room(room, window, cx, move |room| room.workspace_path = Some(folder), |this, window, cx| {
+            this.change_room(room, window, cx, move |room| room.move_to(folder), |this, window, cx| {
                 this.show_bar(cx);
                 this.browse.open = true;
                 this.look_at_files(window, cx);

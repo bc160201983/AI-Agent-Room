@@ -9,7 +9,7 @@ Agents show what they built, and tasks that run at the same time no longer hold 
 ### New
 
 - **The orchestrator decides how many agents work at once.** It looks at the goal and lets up to 4 agents work side by side where tasks don't need each other. This is the default now, also in workstreams you already have. Until now that was one at a time unless you changed it. Numbers from 2 to 4 that you chose stay.
-- **One button makes a folder ready for it.** Agents that work at the same time need a Git repository without uncommitted changes. If something is missing, agents work one at a time in the folder as before, and **Workstream settings → Team** says why and offers **Set up Git here** or **Commit the changes**. Passwords, very large files and folders such as `node_modules` stay out, and nothing leaves your PC.
+- **One button makes a folder ready for it.** Agents that work at the same time need a Git repository without uncommitted changes. If something is missing, agents work one at a time in the folder as before, and **Workstream settings → Team** says why and offers **Set up Git here** or **Commit the changes**. Passwords, very large files, folders such as `node_modules` and other projects inside the folder stay out, and nothing leaves your PC.
 - **Pictures as proof.** An agent can start the finished program, or open a page of the project, and the app takes a picture of it. The agent that reviews the work sees it, and you find it in the task under **Pictures**. For videos, animations and games the app takes several and says whether something moved. An empty window doesn't count, and a picture alone doesn't finish a task: a test or a review has to confirm it.
 - **Tasks line up by themselves.** The orchestrator can hand out all its tasks in one go. Those that have to wait start by themselves, even while the orchestrator is busy, and the board says what they wait for, such as **Starts once TASK-1 is done**. Tasks that change the same files go one after the other.
 - **Clashes are put together.** When two tasks changed the same lines, the second one was refused and started again. Now its agent gets both versions and puts them together, and that is checked and reviewed like any other work. If it can't, its work is kept on the task's branch.
@@ -19,7 +19,11 @@ Agents show what they built, and tasks that run at the same time no longer hold 
 - **Finished tasks no longer wait for each other's reviews.** Checks still run one at a time. If other work went in meanwhile, it is brought in and the check runs again, so what goes in is what was checked.
 - A task whose check fails only together with somebody else's work no longer counts as refused.
 - At **Low** autonomy, an agent asks before it deletes a file also when it works in its own copy.
-- Agents that work in a copy are told which ignored files, such as build results, are not in it.
+- Agents that work in a copy are told which ignored files, such as build results, are not in it. What they make in such places, for example a finished installer, is now copied into your folder when the task is done. Before, it was lost with the copy. A file you already have there is never replaced.
+- Installed packages are found anywhere in the project, not only at its top.
+- Work that would write over a file of yours that isn't in Git no longer goes in. The task names the file.
+- A project that an agent sets up inside yours goes in with all its files. Before, only an empty entry did.
+- After a stop, more is kept when an agent was in the middle of a merge of its own or had switched to another branch.
 
 **Good to know:** when agents work side by side, finished work is committed to your branch. To have it written into the folder without commits, choose **One at a time** under **Workstream settings → Team → Agents at once**.
 

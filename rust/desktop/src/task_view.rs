@@ -258,7 +258,7 @@ impl RoomWindow {
                 parts.push(part(title.into(), body.when(!cards.is_empty(), |this| this.child(div().flex().flex_col().gap(px(8.)).pt(px(4.)).children(cards))).into_any_element()));
             }
         }
-        let begins = starts(task).map(|when| format!("{when}. Its agent begins by itself, and the others go on meanwhile."));
+        let begins = starts(task, self.live.busy(&room.id)).map(|when| format!("{when}. Its agent begins by itself, and the others go on meanwhile."));
         let words = begins.or_else(|| {
             let waits: Vec<_> = task.after.iter().flatten().filter_map(|n| tasks.iter().find(|t| *t.number == **n && t.status != TaskStatus::Done)).map(task_name).collect();
             let turn = || "No agent has started this yet. The orchestrator gives it out when it is its turn.".to_owned();

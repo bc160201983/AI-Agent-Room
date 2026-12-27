@@ -22,7 +22,7 @@ pub use read::{Asset, Changed, Check, Choice, Comment, Fit, Issue, IssueLine, La
 use crate::engine::Engine;
 use crate::events::{Event, News};
 use crate::run::locked;
-use crate::terminal::{ahead, git_info, head, origin, uncommitted};
+use crate::terminal::{ahead, around, git_info, head, origin, uncommitted};
 use crate::trouble::{Outcome, Trouble, fail, pattern};
 use agent_room_agents::Cancel;
 use agent_room_core::context::js_start;
@@ -320,9 +320,10 @@ fn same_folder(one: &str, other: &str) -> bool {
     plain(one) == plain(other)
 }
 
-/// Whether agents work in a folder right now.
+/// Whether agents work right now in the project that a folder belongs to.
 fn busy(engine: &Engine, folder: &str) -> bool {
-    engine.running().iter().any(|room| engine.room(room).is_ok_and(|room| room.workspace_path.as_deref().is_some_and(|own| same_folder(own, folder))))
+    let project = around(folder);
+    engine.running().iter().any(|room| engine.room(room).is_ok_and(|room| room.workspace_path.as_deref().is_some_and(|own| around(own) == project)))
 }
 
 fn slug(title: &str) -> String {
@@ -872,7 +873,7 @@ impl Hub {
             if busy(&engine, &folder) {
                 return fail("Agents are still working in this folder. Make the pull request when they are done.");
             }
-            let lock = locked(&engine.git).entry(folder.to_lowercase()).or_default().clone();
+            let lock = engine.git_turn("", &folder);
             let _turn = locked(&lock);
             act::share(&folder, new)?;
         }

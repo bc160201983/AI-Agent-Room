@@ -229,6 +229,8 @@ impl Store {
             }
             if room.put_away.is_some() {
                 room.workstream = room.put_away.take();
+                // Without it, the room's agents worked in the folder itself, and what they left there isn't committed.
+                room.workstream.iter_mut().for_each(|stream| stream.apart = None);
                 return Ok(());
             }
             let Some(lead) = team.first() else { return message("Connect an agent first.") };
@@ -409,7 +411,7 @@ mod tests {
         let on = store.orchestrate(&room.id, true, &team).unwrap();
         let stream = on.workstream.as_ref().unwrap();
         assert!(!on.is_workstream() && stream.rules.as_ref().unwrap().review && stream.since.is_some() && stream.task_mode.is_none());
-        store.change(&room.id, |r| { r.workstream.as_mut().unwrap().tasks.push(WorkstreamTask { id: "t".into(), proof: Some(vec![Proof::default()]), ..Default::default() }); Ok::<_, StoreError>(()) }).unwrap();
+        store.change(&room.id, |r| { let stream = r.workstream.as_mut().unwrap(); stream.apart = Some(true); stream.tasks.push(WorkstreamTask { id: "t".into(), proof: Some(vec![Proof::default()]), ..Default::default() }); Ok::<_, StoreError>(()) }).unwrap();
         store.patch_stream(&room.id, StreamPatch { task_mode: Some(Some(TaskMode::Pipeline)), rules: Some(StreamRules::default()), ..Default::default() }).unwrap();
         let off = store.orchestrate(&room.id, false, &[]).unwrap();
         assert!(off.workstream.is_none() && off.board().unwrap().tasks.len() == 1 && off.messages.len() == 1);
@@ -417,6 +419,11 @@ mod tests {
         let again = Store::open(dir.path(), Access::ReadWrite).orchestrate(&room.id, true, &[choice(ProviderId::ChatGpt)]).unwrap_or_else(|e| panic!("{e}"));
         let stream = again.workstream.as_ref().unwrap();
         assert_eq!((stream.tasks[0].proof.as_ref().unwrap().len(), &stream.orchestrator.provider_id, &stream.task_mode, again.put_away.is_none()), (1, &ProviderId::Claude, &Some(TaskMode::Pipeline), true));
+        // Meanwhile the agents worked in the folder itself, so what isn't committed there may be theirs.
+        assert_eq!(stream.apart, None);
+        for (folder, apart) in [("C:/shop", None), ("C:/shop", Some(true)), ("C:/other", None)] {
+            store.change(&room.id, |r| { r.move_to(folder.into()); let now = r.workstream.as_mut().unwrap(); assert_eq!(now.apart, apart); now.apart = Some(true); Ok::<_, StoreError>(()) }).unwrap();
+        }
         // One agent can't review its own work. A real workstream has no such switch.
         let single = store.create_room("One", None, false).unwrap();
         assert!(!store.orchestrate(&single.id, true, &team[..1]).unwrap().workstream.as_ref().unwrap().rules.as_ref().unwrap().review);

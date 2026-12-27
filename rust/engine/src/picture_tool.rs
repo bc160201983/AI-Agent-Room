@@ -88,6 +88,11 @@ impl Run {
             step.failed("Nothing to show");
             return Ok(Taken::none("No picture. Say what to show: command starts a program, page is a page on this computer, file is a picture in the project."));
         }
+        let local = page.filter(|page| capture::is_local(page));
+        if command.is_some() && page.is_some() && local.is_none() {
+            step.failed("A command and a file");
+            return Ok(Taken::none("No picture. A command only goes with the page of the server it starts, such as http://localhost:3000. If the page is a file, run the command with run_command first, then ask again with the page alone."));
+        }
         if asked.pictures >= MOST {
             step.end("Enough pictures", StepState::Skipped);
             return Ok(Taken::none(format!("No picture. You have taken {MOST} already. Say in your report what they show and what is left.")));
@@ -98,7 +103,6 @@ impl Run {
             size: (number("width", 1280.0, 200.0, 3840.0) as u32, number("height", 800.0, 200.0, 8000.0) as u32),
             on_screen: args.get("on_screen").and_then(|v| v.as_bool()) == Some(true),
         };
-        let local = page.filter(|page| capture::is_local(page));
         let html = match page.filter(|_| local.is_none()).map(|page| html_file(folder, page)).transpose() {
             Ok(html) => html,
             Err(error) => {

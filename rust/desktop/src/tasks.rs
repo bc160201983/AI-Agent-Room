@@ -111,7 +111,7 @@ impl RoomWindow {
                     .iter()
                     .filter(|(found, _)| !found.is_empty())
                     .map(|(found, state)| {
-                        let rows: Vec<_> = found.iter().map(|at| self.task_row(&tasks[*at], state, cx)).collect();
+                        let rows: Vec<_> = found.iter().map(|at| self.task_row(&tasks[*at], state, running, cx)).collect();
                         div().child(heading(state_title(state).to_owned()).child(div().text_color(c(FAINT)).child(found.len().to_string()))).children(rows)
                     })
                     .collect();
@@ -192,7 +192,7 @@ impl RoomWindow {
         })
     }
 
-    fn task_row(&mut self, task: &WorkstreamTask, state: &TaskStatus, cx: &mut Context<Self>) -> Div {
+    fn task_row(&mut self, task: &WorkstreamTask, state: &TaskStatus, running: bool, cx: &mut Context<Self>) -> Div {
         let open = self.task.as_ref() == Some(&task.id);
         let done = *state == TaskStatus::Done;
         div()
@@ -216,7 +216,7 @@ impl RoomWindow {
                     .child(div().flex_none().font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(FAINT)).child(task_name(task).to_string()))
                     .children(task.agent.as_ref().map(|agent| mark(agent, 14.0).when(done, |this| this.opacity(0.55)))),
             )
-            .children(self.now_line(&task.id).or_else(|| starts_line(task)).filter(|_| !open).map(|line| line.pl(px(32.)).pr(px(8.)).pb(px(6.))))
+            .children(self.now_line(&task.id).or_else(|| starts_line(task, running)).filter(|_| !open).map(|line| line.pl(px(32.)).pr(px(8.)).pb(px(6.))))
             .when(open, |this| {
                 let id = task.id.clone();
                 let whole = small("open-task", "Open the whole task", false).child(icon(glyph::MAXIMIZE_2, 13.0, MUTED)).child("Open the whole task").on_click(cx.listener(move |this, _, window, cx| this.show_task(&id, window, cx)));
@@ -245,7 +245,7 @@ impl RoomWindow {
                     .on_click(cx.listener(move |this, _, window, cx| this.show_task(&id, window, cx)))
                     .child(div().when(*state == TaskStatus::Done, |this| this.text_color(c(SOFT))).child(task.title.clone()))
                     .child(div().flex().items_center().justify_between().min_h(px(18.)).mt(px(4.)).font_family(mono(cx)).font_weight(CODE).text_size(SMALL).text_color(c(FAINT)).child(task_name(task).to_string()).children(done.map(|done| div().flex_1().min_w_0().px(px(8.)).truncate().font_family(cx.theme().font_family.clone()).child(done))).children(task.agent.as_ref().map(|agent| mark(agent, 14.0))))
-                    .children(self.now_line(&task.id).or_else(|| starts_line(task)).map(|line| line.mt(px(4.)))),
+                    .children(self.now_line(&task.id).or_else(|| starts_line(task, self.live.busy(&room.id))).map(|line| line.mt(px(4.)))),
             )
     }
 
@@ -275,7 +275,7 @@ impl RoomWindow {
                         .children(gate.map(|((text, failed), detail)| div().id(SharedString::from(format!("gate-{}", task.id))).text_color(c(if failed { ASK } else { LIVE })).when_some(Some(detail).filter(|d| !d.is_empty()), |this, detail| this.tooltip(tip(detail))).child(text))),
                 )
             })
-            .children(facts_of(task))
+            .children(facts_of(task, self.live.busy(&self.room().id)))
             .when(!task.details.is_empty(), |this| this.child(task.details.clone()))
             .children(task.proof.as_ref().filter(|p| !p.is_empty()).map(|proof| {
                 div().mt(px(8.)).child(div().font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).child("Evidence")).children(proof.iter().map(|p| {
@@ -300,14 +300,14 @@ impl RoomWindow {
     }
 }
 
-/// When a task that was lined up starts, such as "Starts once TASK-1 is done".
-pub fn starts(task: &WorkstreamTask) -> Option<String> {
-    task.lined_up.as_ref().filter(|_| task.status == TaskStatus::Todo).map(|when| format!("Starts {when}"))
+/// When a task that was lined up starts, such as "Starts once TASK-1 is done". Nothing starts by itself while nobody works.
+pub fn starts(task: &WorkstreamTask, running: bool) -> Option<String> {
+    task.lined_up.as_ref().filter(|_| running && task.status == TaskStatus::Todo).map(|when| format!("Starts {when}"))
 }
 
-fn starts_line(task: &WorkstreamTask) -> Option<Div> {
+fn starts_line(task: &WorkstreamTask, running: bool) -> Option<Div> {
     // A card is narrow, so why it waits is only in the task itself.
-    let words = starts(task)?;
+    let words = starts(task, running)?;
     let short = words.split(',').next().unwrap_or_default().to_owned();
     Some(div().text_size(SMALL).text_color(c(MUTED)).truncate().child(short))
 }
@@ -322,8 +322,8 @@ pub fn state_hue(state: &TaskStatus) -> Hue {
 }
 
 /// What a task waits for, how it is worked on and how often it was tried again.
-fn facts_of(task: &WorkstreamTask) -> Option<Div> {
-    let mut facts = Vec::from_iter(starts(task));
+fn facts_of(task: &WorkstreamTask, running: bool) -> Option<Div> {
+    let mut facts = Vec::from_iter(starts(task, running));
     if let Some(mode) = &task.mode {
         facts.push(crate::rules::mode_name(Some(mode)).to_owned());
     }
@@ -462,8 +462,9 @@ mod tests {
     #[test]
     fn says_when_a_task_starts() {
         let task = |status, when: Option<&str>| WorkstreamTask { status, lined_up: when.map(Into::into), ..Default::default() };
-        assert_eq!(starts(&task(TaskStatus::Todo, Some("once TASK-1 is done"))).as_deref(), Some("Starts once TASK-1 is done"));
-        assert_eq!((starts(&task(TaskStatus::Todo, None)), starts(&task(TaskStatus::Doing, Some("once TASK-1 is done")))), (None, None));
+        let lined_up = task(TaskStatus::Todo, Some("once TASK-1 is done"));
+        assert_eq!((starts(&lined_up, true).as_deref(), starts(&lined_up, false)), (Some("Starts once TASK-1 is done"), None));
+        assert_eq!((starts(&task(TaskStatus::Todo, None), true), starts(&task(TaskStatus::Doing, Some("once TASK-1 is done")), true)), (None, None));
     }
 
     #[test]
