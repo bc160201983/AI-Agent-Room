@@ -254,6 +254,9 @@ impl Run {
             // Direct changes by a command-line agent would skip the review of file changes.
             read_only: config.mode == ConnectionMode::Cli || prompt.read_only,
             cancel: cancel.clone(),
+            // The orchestrator waits for others and a chat for the user, often for longer than that. Every question in a
+            // side chat is asked anew.
+            quick: !matches!(route.purpose, Purpose::Answer | Purpose::Orchestrator),
             carry: prompt.carry,
             watch: self.watch(config, route, seen, cancel),
             ..Request::to(config, (engine.keys)(&config.id))

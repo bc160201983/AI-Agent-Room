@@ -498,6 +498,9 @@ record!(
         /// Lets any number of tasks in a row only test or measure. Usually something has to be built after two of them.
         #[serde(skip_serializing_if = "Option::is_none")]
         pub only_looking: Option<bool>,
+        /// Agents always think as hard as the user chose. Usually more than High is only for hard tasks.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub full_effort: Option<bool>,
         /// Limits for one run. Zero is no limit.
         pub minutes: Num,
         pub spend_usd: Num,
@@ -568,6 +571,9 @@ record!(WorkstreamTask {
     /// What it was for. Once it is done, whether it changed the project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<TaskKind>,
+    /// Whether it needs long thinking, as the orchestrator said before it began. That stays until it is done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hard: Option<bool>,
     /// What it waits for before it starts by itself, in the run that is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lined_up: Option<String>,

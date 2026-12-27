@@ -192,6 +192,9 @@ pub fn shortened_note(made: Made) -> String {
     }
 }
 
+/// Up to this many characters, half of a conversation stays when it is shortened.
+const SMALL_LIMIT: usize = 200_000;
+
 /// Stands where the middle of a long result was.
 const CUT: &str = "...[The middle was cut to make room. Ask for that part again if you need it, in smaller pieces.]...";
 
@@ -291,8 +294,11 @@ impl Talk {
         // A step is an assistant turn and the results that follow it.
         let starts: Vec<usize> = (head..self.turns.len()).filter(|i| self.turns[*i].role == Role::Assistant).collect();
         let (Some(last), true) = (starts.last(), starts.len() >= 2) else { return 0 };
-        // Half the limit stays free, so this happens rarely. The latest step always stays whole.
-        let room = (limit / 2) as i64 - size_of(&self.turns[..head]) as i64;
+        // What stays has to be read anew as a whole, which costs many times as much as going on with it. So most of a large
+        // limit stays free, and this happens rarely. A small one would leave too little to go on with, so half of it is
+        // kept. The latest step always stays whole.
+        let first = size_of(&self.turns[..head]) as i64;
+        let room = if limit > SMALL_LIMIT { ((limit / 4) as i64 - first).max((limit / 8) as i64) } else { (limit / 2) as i64 - first };
         let mut cut = *last;
         for start in starts[1..starts.len() - 1].iter().rev() {
             if size_of(&self.turns[*start..]) as i64 > room {
@@ -449,6 +455,15 @@ mod tests {
             talk.turns.extend(step(at, 1, 9000));
         }
         assert_eq!(talk.make_room(40_000, ""), Made { steps: 4, cut: 0 });
+        // With a large limit most of it stays free, but some steps are kept beside long instructions too.
+        for (instructions, kept) in [(10, 11), (90_000, 5)] {
+            let mut talk = Talk::new(vec![Turn::user("x".repeat(instructions))]);
+            for at in 0..45 {
+                talk.turns.extend(step(at, 1, 9000));
+            }
+            assert_eq!(talk.make_room(400_000, ""), Made { steps: 45 - kept, cut: 0 });
+            assert!(talk.size() < 200_000, "{}", talk.size());
+        }
     }
 
     #[test]

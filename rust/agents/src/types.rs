@@ -139,6 +139,8 @@ pub struct Request {
     pub cancel: Cancel,
     /// The longest this request may take, when that is shorter than usual.
     pub time_limit: Option<Duration>,
+    /// The next step usually follows within a few minutes, so its provider doesn't have to remember this for longer.
+    pub quick: bool,
     /// Lets a command-line agent carry on in its own conversation. The request still has all of it, for a new one.
     pub carry: Option<Carry>,
 }

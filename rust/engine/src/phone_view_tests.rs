@@ -93,6 +93,18 @@ fn tells_who_did_what_and_with_which_model() {
         { "name": "Check for each task", "value": "npm test" }, { "name": "Commands", "value": "Medium autonomy" }
     ]));
 
+    // The level that is really used, also for somebody from outside the team.
+    let mut hard = settings.clone();
+    hard.providers.values_mut().for_each(|cfg| cfg.reasoning_effort = ReasoningEffort::XHigh);
+    let mut paced = full_room();
+    let stream = paced.workstream.as_mut().unwrap();
+    stream.orchestrator.reasoning_effort = ReasoningEffort::Max;
+    for (full, words) in [(None, "high effort"), (Some(true), "max effort")] {
+        paced.workstream.as_mut().unwrap().rules = Some(StreamRules { full_effort: full, ..Default::default() });
+        let model = overview(&paced, &[], &[], &hard)["members"][0]["model"].as_str().unwrap().to_owned();
+        assert!(model.starts_with(&format!("Default model, {words}")), "{model}");
+    }
+
     let plain = room("a", json!({ "readOnlyWorkspace": true, "mode": "council", "judgeProvider": "gemini", "autoCommands": true }));
     let about = overview(&plain, &[], &[], &settings);
     assert_eq!((&about["members"][0]["agent"], &about["members"][0]["role"], about["changes"].as_array().unwrap().len()), (&json!("gemini"), &json!("Judge"), 0));

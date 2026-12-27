@@ -552,6 +552,18 @@ fn before_size(request: &Request, instructions: &str) -> usize {
 
 type Made = (String, Vec<(String, PlanStep)>);
 
+/// What a program is told beside its arguments. Claude Code puts the state of the project's git into its instructions. That
+/// changes with every edited file, and then nothing it read before comes from its cache. On a plan it also has everything
+/// remembered for an hour, which counts as twice the text. Five minutes count as one and a quarter.
+fn variables(request: &Request) -> &'static [(&'static str, &'static str)] {
+    const ALL: [(&str, &str); 3] = [process::ONLY_INSTALLED, ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"), ("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m")];
+    match request.provider {
+        ProviderId::Claude if request.quick => &ALL,
+        ProviderId::Claude => &ALL[..2],
+        _ => &ALL[..1],
+    }
+}
+
 /// Runs the program once. Also returns its name for the conversation, and the agent's to-do list there.
 fn run_program(request: &Request, times: &Times, meta: &ProviderMeta, program: &Path, next: Option<&Next>, session: Session, known: Option<&Known>) -> (Result<Reply, AgentError>, Made) {
     let mut made = Made::default();
@@ -595,11 +607,7 @@ fn run_once(request: &Request, times: &Times, meta: &ProviderMeta, program: &Pat
     let mut open = agy;
     let limits = Limits { total: request.time_limit.map_or(times.total, |limit| limit.min(times.total)), silent: times.silent, linger: times.linger };
     let args = arguments(request, next.map_or(request, |next| &next.request), program, session);
-    // Claude Code puts the state of the project's git into its instructions. That changes with every edited file, and
-    // then nothing it read before comes from its cache.
-    let env = [process::ONLY_INSTALLED, ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1")];
-    let env = if request.provider == ProviderId::Claude { &env[..] } else { &env[..1] };
-    let start = Start { program, args: &args, cwd: request.cwd.as_deref(), input, more_input: agy, env, errors: None };
+    let start = Start { program, args: &args, cwd: request.cwd.as_deref(), input, more_input: agy, env: variables(request), errors: None };
     let Ended { errors, code, timed_out, lingered } =
         process::run(start, &limits, &request.cancel, |piece| {
             events.write(piece);
@@ -726,6 +734,12 @@ pub(crate) fn short_answer(program: &Path, args: &[&str], limit: Duration) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_work_is_remembered_for_five_minutes_only() {
+        let short = |provider: ProviderId, quick: bool| variables(&Request { provider, quick, ..Default::default() }).contains(&("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m"));
+        assert_eq!([short(ProviderId::Claude, true), short(ProviderId::Claude, false), short(ProviderId::ChatGpt, true)], [true, false, false]);
+    }
 
     #[test]
     fn takes_tool_requests_out_of_a_reply() {

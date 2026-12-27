@@ -26,6 +26,7 @@ use agent_room_core::context::{active_messages, js_end, js_start, memory_for_pro
 use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
+use agent_room_core::rules::command_limits;
 use agent_room_core::work::{AWAITING_APPROVAL, Phase};
 use agent_room_core::workstream::{DECIDES, stream_at_once};
 use std::cell::RefCell;
@@ -78,6 +79,8 @@ pub struct AgentTask {
     pub label: String,
     pub brief: String,
     pub team: Vec<ProviderId>,
+    /// What the task is for, when that limits how many commands may run in a row without a change.
+    pub kind: Option<TaskKind>,
     /// Whether the user picked other agents since.
     pub reassigned: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -110,6 +113,10 @@ pub struct Effort {
     changes: HashSet<String>,
     /// How often it was told that it has worked on its task for long.
     told_long: usize,
+    /// Commands since its last change, the step in which no more ran, and how the project was before the first of them.
+    ran: usize,
+    over_at: usize,
+    then: Option<Vec<(String, Option<(u64, std::time::SystemTime)>)>>,
     /// Set when a workstream gave this agent one task.
     pub task: Option<AgentTask>,
     /// What the agent says is left of its task, when it is not finished.
@@ -135,6 +142,55 @@ impl Effort {
         self.warned_at = None;
     }
 
+    /// What an agent hears instead of a result when it only runs one command after the other. Testing never ends by itself.
+    fn only_runs(&mut self, folder: Option<&str>) -> Option<(String, String)> {
+        let kind = self.task.as_ref()?.kind.as_ref()?;
+        let (_, most) = command_limits(kind);
+        let state = || folder.and_then(crate::terminal::state_of);
+        if self.ran == 0 {
+            self.then = state();
+        }
+        // The last few come in a reply after the one in which it heard that it is over.
+        let last_ones = self.ran > most && self.ran <= most + LAST_COMMANDS && self.steps > self.over_at;
+        if self.ran < most || last_ones {
+            return None;
+        }
+        // Commands can change the project as well. Without Git nobody knows, so then it only hears about it.
+        let now = state();
+        if self.then.is_none() || now != self.then {
+            (self.ran, self.then) = (0, now);
+            return None;
+        }
+        let what = if *kind == TaskKind::Look {
+            "Write your report now: what you found, what is still open, and what has to change in which file."
+        } else {
+            "If you know what to change, change it now with the edit tools. After that, commands run again. Otherwise write your report now: what works, what is still open, and what has to change in which file."
+        };
+        let mut words = format!("Not run. The last {most} commands changed nothing in the project that Git knows about, so that has to be enough testing. {what}");
+        if self.ran == most {
+            (self.ran, self.over_at) = (most + 1, self.steps);
+            words += &format!(" If something you started still runs, {LAST_COMMANDS} more commands can end it or read its result.");
+        }
+        Some((format!("Not run: {most} commands without a change"), words))
+    }
+
+    /// Counts a command that ran, and says when it is time to stop.
+    fn count_command(&mut self, folder: Option<&str>) -> Option<String> {
+        let kind = self.task.as_ref()?.kind.as_ref()?;
+        let (many, most) = command_limits(kind);
+        self.ran += 1;
+        if self.ran != many {
+            return None;
+        }
+        if self.then.is_some() && folder.and_then(crate::terminal::state_of) != self.then {
+            self.ran = 0;
+            return None;
+        }
+        let what = if *kind == TaskKind::Look { "As soon as the question is answered, write your report." } else { "If you know what to change, change it now. If it works, write your report." };
+        let (since, then) = if self.then.is_some() { ("in a row that changed nothing in the project", format!(" After {most} no more commands run until something has changed.")) } else { ("in a row without an edit", String::new()) };
+        Some(format!("\n\n[{many} commands {since}. {what}{then}]"))
+    }
+
     fn place(&self, room: &Room) -> Place {
         match &self.copy {
             Some(copy) => Place { folder: Some(copy.clone()), read_only: false, copy: true },
@@ -142,6 +198,9 @@ impl Effort {
         }
     }
 }
+
+/// Commands an agent has left after the limit, to end what it started or to read a result.
+const LAST_COMMANDS: usize = 3;
 
 /// What an agent hears after every half hour on one task. Someone who tests everything there is doesn't notice the time.
 fn long_words(minutes: f64, told: &mut usize) -> Option<String> {
@@ -655,6 +714,7 @@ impl Run {
                         Ok((proposal, _)) => {
                             effort.changes.insert(proposal.id.clone());
                             effort.changed_disk();
+                            effort.ran = 0;
                             made_progress = true;
                             tried.push(format!("{} {}: {}", call.name, change_label(&proposal), proposal.explanation));
                             // The answer follows once the change was reviewed.
@@ -678,7 +738,15 @@ impl Run {
                     self.settle(&mut held, &mut talk, &message, &active, settings, &log, effort)?;
                     let command = arg(args, "command").to_owned();
                     let place = effort.place(&*self.room()?);
+                    if let Some((why, words)) = effort.only_runs(place.writable()) {
+                        log.start(&active, WorkKind::Command, &command_label(&command)).end(&why, StepState::Skipped);
+                        talk.turns.push(Turn::result(call, words));
+                        continue;
+                    }
                     let (outcome, mut report) = self.perform_command(&place, &active, &command, &mut effort.asked, &log)?;
+                    if let CommandOutcome::Ran(_) = outcome && let Some(words) = effort.count_command(place.writable()) {
+                        report += &words;
+                    }
                     if guarded && let Some(words) = long_words((now_ms() - effort.started - effort.asked.paused_ms) / 60_000.0, &mut effort.told_long) {
                         report += &words;
                     }
@@ -797,6 +865,8 @@ impl Run {
             return Ok(());
         }
         talk.say(&notes_text(&notes));
+        // What the user asks for now may need commands.
+        effort.ran = 0;
         let message_id = {
             let mut m = locked(message);
             m.notes.get_or_insert_default().extend(notes.iter().map(|n| Note { at: now_ms().into(), ..n.clone() }));

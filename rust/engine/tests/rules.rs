@@ -632,7 +632,10 @@ fn each_task_can_work_its_own_way() {
             assert!(last(request).contains("The compared answer:\nTake proposal A"), "{}", last(request));
             asks(vec![run(2, json!({ "mode": "pipeline", "agent": "claude" }))])
         }
-        ("orchestrator", _) => says(&format!("Done.{MET}")),
+        ("orchestrator", _) => {
+            assert!(last(request).contains("Another agent read the change and approved it, but ran nothing."), "{}", last(request));
+            says(&format!("Done.{MET}"))
+        }
         ("judge", _) => says("Take proposal A."),
         (who, _) if who.starts_with("plan") => { assert!(!who.contains("claude")); says("1. Write b.txt. 2. Read it.") }
         (who, _) if who.starts_with("review") => { assert!(!who.contains("claude")); says(OK) }
@@ -1187,7 +1190,12 @@ fn two_together(asks_for_it: impl Fn(usize) -> bool + Send + Sync + 'static) -> 
         who if request.messages.len() == 1 => {
             seen.lock().unwrap().push(request.cwd.clone().unwrap());
             peak.fetch_max(working.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(400));
+            // On a busy PC it takes the other one a while to get its copy.
+            let end = Instant::now() + Duration::from_millis(1500);
+            while working.load(Ordering::SeqCst) < 2 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(100));
             working.fetch_sub(1, Ordering::SeqCst);
             // Whatever the user or an agent left there has to be there.
             assert!(!last(request).contains("Part 3") || Path::new(request.cwd.as_ref().unwrap()).join("mine.txt").exists());
@@ -1967,6 +1975,178 @@ fn something_is_built_after_two_tasks_that_only_look() {
         let look = (TaskStatus::Done, Some(TaskKind::Look));
         assert_eq!(kinds[..3], [look.clone(), look.clone(), look]);
         assert_eq!(kinds[3], if only_looking { (TaskStatus::Todo, None) } else { (TaskStatus::Done, Some(TaskKind::Build)) });
+    }
+}
+
+/// The orchestrator reviews when nobody else can, and then it doesn't look at the same work twice.
+#[test]
+fn one_agent_is_reviewed_by_the_orchestrator() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => {
+            assert!(request.system_prompt.contains("Don’t test each task again yourself. Another agent reads each change"));
+            asks(vec![add("Fix the sum"), run(1, json!({ "kind": "build", "hard": true }))])
+        }
+        ("orchestrator", _) => {
+            assert!(last(request).contains("TASK-1 is marked done. Go on with the next one."), "{}", last(request));
+            says(&format!("Done.{MET}"))
+        }
+        ("gemini", 1) => asks(vec![write("a.txt", "good sum\n")]),
+        ("gemini", _) => says("Changed."),
+        _ => says(OK),
+    })
+    .team(&[GEMINI]);
+    s.go("Go");
+    let task = s.task(1);
+    assert_eq!((task.status, task.hard, task.gate.unwrap().review.unwrap().reviewer_provider), (TaskStatus::Done, Some(true), CLAUDE));
+}
+
+/// A review sees what the edit tools changed. What a command made is left for the orchestrator to look at.
+#[test]
+fn what_a_command_made_is_left_to_look_at() {
+    let s = stage(|request, part, round| match (part, round) {
+        ("orchestrator", 1) => asks(vec![add("Make the page\nFind the port"), run(1, json!({ "kind": "build" }))]),
+        ("orchestrator", 2) => {
+            assert!(last(request).contains("TASK-1 is marked done. The agent changed nothing with the edit tools this time, so no reviewer saw"), "{}", last(request));
+            asks(vec![run(2, json!({ "kind": "look" }))])
+        }
+        ("orchestrator", _) => {
+            assert!(last(request).contains("TASK-2 is marked done. Go on with the next one."), "{}", last(request));
+            says(&format!("Done.{MET}"))
+        }
+        (_, round) if round % 2 == 1 => asks(vec![call("run_command", json!({ "command": if cfg!(windows) { "Set-Content made.js 1" } else { "echo 1 > made.js" } }))]),
+        _ => says("It is there."),
+    });
+    s.go("Go");
+    assert_eq!((s.task(1).status, s.task(2).status), (TaskStatus::Done, TaskStatus::Done));
+}
+
+/// Testing never ends by itself, so an agent that only runs commands has to change something or report.
+fn tests_on_and_on(only_looking: bool) {
+    let many = |n: usize| asks((0..n).map(|_| call("run_command", json!({ "command": "exit 0" }))).collect());
+    let s = stage(move |request, part, round| {
+        let heard = |words: &str| request.messages.iter().any(|m| m.content.contains(words));
+        match (part, round) {
+            ("orchestrator", 1) => {
+                let system = &request.system_prompt;
+                assert_eq!((system.contains("Don’t test each task again yourself. Another agent reads each change") && system.contains("run the project’s build or tests once"), system.contains("run the tests or build when there are any")), (!only_looking, only_looking));
+                // What the orchestrator says about a task counts, also when its title sounds like something else.
+                asks(vec![add("Profile page: fix the sum\nMenu"), run(1, json!({ "kind": "build", "agent": "claude" }))])
+            }
+            ("orchestrator", 2) => {
+                assert_eq!((last(request).contains("Go on with the next one."), last(request).contains("Check it now.")), (!only_looking, only_looking));
+                asks(vec![run(2, json!({ "kind": "look", "agent": "gemini" }))])
+            }
+            ("orchestrator", _) => says(&format!("Done.{MET}")),
+            ("claude", 1) => {
+                let brief = &request.messages[0].content;
+                assert_eq!(brief.contains("Spend your time on the change itself") && brief.contains("Afterwards another agent reviews the change"), !only_looking);
+                many(7)
+            }
+            ("claude", 2) => { assert!(!heard("that changed nothing in the project")); many(1) }
+            ("claude", 3) if only_looking => { assert!(!heard("that changed nothing in the project")); many(13) }
+            // What a command itself changes in the project counts. A log does not.
+            ("claude", 3) => {
+                assert!(heard("[8 commands in a row that changed nothing in the project."));
+                let made = if cfg!(windows) { "Set-Content made.js 1" } else { "echo 1 > made.js" };
+                asks(std::iter::once(call("run_command", json!({ "command": made }))).chain((0..12).map(|_| call("run_command", json!({ "command": "exit 0" })))).collect())
+            }
+            ("claude", 4) if only_looking => { assert!(!heard("Not run.")); asks(vec![write("a.txt", "good sum\n")]) }
+            ("claude", 4) => {
+                assert!(!heard("Not run."));
+                let log = if cfg!(windows) { "Add-Content run.log 1" } else { "echo 1 >> run.log" };
+                asks((0..20).map(|_| call("run_command", json!({ "command": log }))).collect())
+            }
+            ("claude", 5) if only_looking => says("Fixed."),
+            // A few more run to end what it started. After an edit it starts over, and what an early command changes counts.
+            ("claude", 5) => {
+                assert!(heard("Not run. The last 20 commands changed nothing") && heard("3 more commands can end it"));
+                many(4)
+            }
+            ("claude", 6) => {
+                let latest: Vec<bool> = request.messages.iter().rev().take(4).map(|m| m.content.starts_with("Not run.")).collect();
+                assert_eq!(latest, [true, false, false, false]);
+                let made = if cfg!(windows) { "Set-Content more.js 1" } else { "echo 1 > more.js" };
+                let run = |command: &str| call("run_command", json!({ "command": command }));
+                asks([write("a.txt", "good sum\n"), run("exit 0"), run(made)].into_iter().chain((0..6).map(|_| run("exit 0"))).collect())
+            }
+            ("claude", 7) => {
+                assert!(request.messages.iter().rev().take(9).all(|m| !m.content.contains("Not run") && !m.content.contains("commands in a row")));
+                says("Fixed.")
+            }
+            (who, _) if who.starts_with("review") => says(OK),
+            ("gemini", 1) => { assert_eq!(request.messages[0].content.contains("After 30 commands in a row without a change, no more run"), !only_looking); says("It works like this.") }
+            other => panic!("{other:?}"),
+        }
+    })
+    .repo()
+    .rules(|r| (r.evidence, r.only_looking) = (false, only_looking.then_some(true)));
+    s.go("Go");
+    assert_eq!((s.task(1).status, s.task(2).status, s.read("a.txt").as_str()), (TaskStatus::Done, TaskStatus::Done, "good sum\n"), "{:?}", s.stream().tasks);
+    let room = s.room();
+    let skipped = room.messages.iter().flat_map(|m| m.steps()).filter(|step| step.detail.as_deref() == Some("Not run: 20 commands without a change")).count();
+    assert_eq!(skipped > 0, !only_looking);
+}
+
+#[test]
+fn an_agent_can_not_test_on_and_on() {
+    tests_on_and_on(false);
+}
+
+#[test]
+fn an_agent_may_test_on_and_on_when_the_user_wants_that() {
+    tests_on_and_on(true);
+}
+
+/// Long thinking takes most of the time, and few tasks need it. That is settled once, before a task starts: work that is
+/// refused goes on at the same level, also when the task runs again or another agent takes over.
+#[test]
+fn a_task_keeps_how_hard_its_agents_think() {
+    for full in [false, true] {
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let levels = seen.clone();
+        let s = stage(move |request, part, round| {
+            levels.lock().unwrap().push((part.split([' ', ':']).next().unwrap().to_owned(), request.effort.as_str().to_owned()));
+            assert_eq!(request.quick, part != "orchestrator", "{part}");
+            match (part, round) {
+                ("orchestrator", 1) => {
+                    assert_eq!(request.tools.iter().any(|t| t.name == "run_task" && t.parameters.to_string().contains("\"hard\"")), !full);
+                    asks(vec![add("Fix the sum\nFind the crash\nShow the total"), run(1, json!({ "agent": "claude" }))])
+                }
+                ("orchestrator", 2) => asks(vec![run(2, json!({ "agent": "gemini", "hard": true }))]),
+                ("orchestrator", 3) => asks(vec![run(3, json!({ "agent": "claude", "mode": "pipeline" }))]),
+                ("orchestrator", 4) => asks(vec![run(1, json!({ "agent": "claude", "hard": true, "instructions": "Round it as well." }))]),
+                ("plan gemini", _) => says("Write it."),
+                ("orchestrator", _) => says(&format!("Done.{MET}")),
+                ("claude", 1 | 3 | 5) => asks(vec![write("a.txt", &format!("{round}\n"))]),
+                ("gemini", 1) => asks(vec![write("b.txt", "x\n")]),
+                ("gemini", 3) => asks(vec![write("a.txt", "rounded\n")]),
+                ("claude" | "gemini", _) => says("Changed."),
+                ("review claude", _) => says(OK),
+                (_, 1) => says(NO),
+                _ => says(OK),
+            }
+        })
+        .repo()
+        .patch(StreamPatch {
+            orchestrator: Some(AgentChoice { reasoning_effort: ReasoningEffort::XHigh, ..choice(CLAUDE) }),
+            agents: Some([CLAUDE, GEMINI].map(|id| AgentChoice { reasoning_effort: ReasoningEffort::XHigh, ..choice(id) }).to_vec()),
+            ..Default::default()
+        })
+        .rules(|r| (r.evidence, r.full_effort) = (false, full.then_some(true)));
+        s.go("Go");
+        assert_eq!((s.task(1).status, s.task(2).status, s.task(1).hard, s.task(2).hard), (TaskStatus::Done, TaskStatus::Done, None, Some(true)));
+        assert_eq!(s.read("a.txt"), "rounded\n", "one try was refused, and the task ran again at the end with another agent");
+        let mut seen = seen.lock().unwrap().clone();
+        seen.dedup();
+        let seen: Vec<String> = seen.into_iter().map(|(who, level)| format!("{who} {level}")).collect();
+        if full {
+            assert!(seen.iter().all(|line| line.ends_with("xhigh")), "{seen:?}");
+        } else {
+            assert_eq!(seen.iter().filter(|line| line.starts_with("orchestrator") && !line.ends_with(" high")).count(), 0, "{seen:?}");
+            assert_eq!(seen.iter().filter(|line| line.starts_with("claude")).collect::<Vec<_>>(), ["claude high"; 3]);
+            assert_eq!(seen.iter().filter(|line| line.starts_with("plan")).collect::<Vec<_>>(), ["plan high"]);
+            assert_eq!(seen.iter().filter(|line| line.starts_with("gemini")).collect::<Vec<_>>(), ["gemini xhigh", "gemini high"]);
+        }
     }
 }
 

@@ -16,6 +16,9 @@ Agents show what they built, and tasks that run at the same time no longer hold 
 
 ### Better
 
+- **Agents think only as hard as a task needs.** Long thinking took most of the time in long workstreams. Extra high and Max are now kept for tasks that the orchestrator calls hard, and everything else runs at High at the most. Low, Medium, High and Auto stay as you chose them. A task keeps its level from start to finish. Switch it off under **Workstream settings → Rules → Think only as hard as needed**.
+- **More building, less testing.** An agent that runs 20 commands in a row without changing anything has to make the change or report, and after 30 when its task only finds something out. The orchestrator no longer tests each task again after a check or a review. Missing tests that nobody asked for are no reason to refuse work, and agents write no new tests, scripts or reports unless the task or the goal asks for them. **Build before more testing** switches this too.
+- **Fewer tokens for the same work.** When a long conversation is shortened, more of it makes way, so it is sent anew less often. Claude's program keeps an agent's work on a task in its cache for five minutes instead of an hour, which costs less to store. The orchestrator and the main chat keep the hour, because they often wait longer. Reviewers begin with the changes and open other files only where something is left open, and the orchestrator passes on the places in the code it already knows.
 - **Finished tasks no longer wait for each other's reviews.** Checks still run one at a time. If other work went in meanwhile, it is brought in and the check runs again, so what goes in is what was checked.
 - A task whose check fails only together with somebody else's work no longer counts as refused.
 - At **Low** autonomy, an agent asks before it deletes a file also when it works in its own copy.

@@ -1,6 +1,6 @@
 //! What the app itself makes sure of while an orchestrator works: evidence, order, limits and measurements.
 
-use crate::catalog::pattern;
+use crate::catalog::{effort_ending, effort_levels, pattern, uses_agy};
 use crate::context::js_start;
 use crate::json::Num;
 use crate::model::*;
@@ -107,6 +107,45 @@ pub fn progress(tasks: &[WorkstreamTask]) -> Progress {
     let mut worked: Vec<&WorkstreamTask> = tasks.iter().filter(|t| t.status == TaskStatus::Done || (t.status == TaskStatus::Blocked && t.started_at.is_some() && looked(&t))).collect();
     worked.sort_by(|a, b| at(a).total_cmp(&at(b)));
     Progress { built: done.len() - looks, looked: looks, in_a_row: worked.iter().rev().take_while(|t| looked(t)).count() }
+}
+
+/// How many commands in a row an agent may run without changing anything: when it hears that it is time to build or to
+/// report, and when no more of them run. Measuring takes a few more when that is what the task is for.
+pub fn command_limits(kind: &TaskKind) -> (usize, usize) {
+    if *kind == TaskKind::Look { (15, 30) } else { (8, 20) }
+}
+
+/// An agent with the reasoning for its work. More than High is for hard tasks, unless the user wants it at all times.
+pub fn with_pace(settings: &AppSettings, rules: Option<&StreamRules>, choice: &AgentChoice, hard: bool) -> AgentChoice {
+    if !hard && rules.is_some_and(|r| r.full_effort != Some(true)) { everyday_effort(settings, choice) } else { choice.clone() }
+}
+
+/// The settings for a workstream's work that isn't a task, whoever does it.
+pub fn paced_settings(settings: &AppSettings, rules: Option<&StreamRules>) -> AppSettings {
+    let mut all = settings.clone();
+    for (id, cfg) in &mut all.providers {
+        let own = AgentChoice { provider_id: id.clone(), model: cfg.model.clone(), reasoning_effort: cfg.reasoning_effort.clone(), ..Default::default() };
+        cfg.reasoning_effort = with_pace(settings, rules, &own, false).reasoning_effort;
+    }
+    all
+}
+
+/// An agent with the reasoning for everyday work: what the user chose, but High at the most.
+fn everyday_effort(settings: &AppSettings, choice: &AgentChoice) -> AgentChoice {
+    let Some(cfg) = settings.providers.get(&choice.provider_id) else { return choice.clone() };
+    let agy = uses_agy(cfg.cli_path.as_deref());
+    // Antigravity's models can have their level in the name. Otherwise an agent left on Auto decides that itself.
+    let named = effort_ending(&choice.model).filter(|_| cfg.id == ProviderId::Gemini && cfg.mode == ConnectionMode::Cli && agy);
+    let chosen = if choice.reasoning_effort == ReasoningEffort::Default { named.unwrap_or_default() } else { choice.reasoning_effort.clone() };
+    let too_much = |level: &ReasoningEffort| matches!(level, ReasoningEffort::XHigh | ReasoningEffort::Max);
+    if !too_much(&chosen) {
+        return choice.clone();
+    }
+    let levels = effort_levels(&choice.provider_id, &cfg.mode, &choice.model, agy);
+    match levels.into_iter().rfind(|level| *level != ReasoningEffort::Default && !too_much(level)) {
+        Some(level) => AgentChoice { reasoning_effort: level, ..choice.clone() },
+        None => choice.clone(),
+    }
 }
 
 /// Whether a file only tests, measures or helps along the way, going by its folder and its name.
@@ -273,6 +312,24 @@ pub fn is_worse(benchmark: &Benchmark, before: f64, now: f64) -> bool {
 mod tests {
     use super::*;
     use crate::autonomy::decided;
+
+    #[test]
+    fn everyday_work_is_done_at_high_at_the_most() {
+        use ReasoningEffort::*;
+        let mut settings = crate::catalog::default_settings();
+        settings.providers.values_mut().for_each(|cfg| cfg.mode = ConnectionMode::Cli);
+        let level = |id: ProviderId, model: &str, chosen: ReasoningEffort| {
+            let choice = AgentChoice { provider_id: id, model: model.into(), reasoning_effort: chosen, ..<AgentChoice as std::default::Default>::default() };
+            everyday_effort(&settings, &choice).reasoning_effort
+        };
+        // What the user chose is never made higher, and up to High it stays.
+        assert_eq!([Max, XHigh, High, Medium, Low, Default].map(|chosen| level(ProviderId::Claude, "default", chosen)), [High, High, High, Medium, Low, Default]);
+        // On Auto an agent decides itself. Only Antigravity's models have the level in their name.
+        assert_eq!((level(ProviderId::ChatGpt, "gpt-5.1-codex-max", Default), level(ProviderId::OpenRouter, "qwen/qwen3-max", Default)), (Default, Default));
+        assert_eq!((level(ProviderId::Gemini, "gemini-4-neon-xhigh", Default), level(ProviderId::Gemini, "gemini-4-neon-medium", Default)), (High, Default));
+        assert_eq!(level(ProviderId::Gemini, "gemini-4-carbon-high", Max), High);
+        assert_eq!([TaskKind::Build, TaskKind::Look].map(|kind| command_limits(&kind)), [(8, 20), (15, 30)]);
+    }
 
     #[test]
     fn asks_for_the_right_evidence() {

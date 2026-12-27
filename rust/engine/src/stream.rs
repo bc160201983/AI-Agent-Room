@@ -8,7 +8,7 @@ use crate::engine::{Engine, command_label};
 use crate::events::Event;
 use crate::github::act::keeps_private;
 use crate::edits::{About, Versions, create_change};
-use crate::guard::{ASK_THE_USER, Accepted, SAYS_LEFT, STOPPED_TRYING, about_task, builds_come_first, changed_for, changes_of, duty_words, handed_on, next_coder, rule_words, suited, unreviewed};
+use crate::guard::{ASK_THE_USER, Accepted, SAYS_LEFT, STOPPED_TRYING, about_task, after_done, builds_come_first, changed_for, changes_of, duty_words, handed_on, next_coder, pace_words, paced_for, rule_words, suited, unreviewed, who_checks};
 use crate::history::{HALVES, Talk, clean_history, context_limit, shortened_note, talk_shortened, too_long};
 use crate::inspect::inspect;
 use crate::lead::{AgentTask, Asked, Effort, Job, Place};
@@ -28,7 +28,7 @@ use agent_room_core::context::{Fullness, active_messages, context_health, js_end
 use agent_room_core::ledger::Purpose;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
-use agent_room_core::rules::{MOST_LOOKS, MOST_TOOLING, all_out, builds_first, goes_in_circles, is_about_the_project, missing_proof, older_tasks, only_helped, picture_proof, progress, refuse, split_after, task_kind, tooling, waits_for};
+use agent_room_core::rules::{MOST_LOOKS, MOST_TOOLING, all_out, builds_first, goes_in_circles, is_about_the_project, missing_proof, older_tasks, only_helped, paced_settings, picture_proof, progress, refuse, split_after, task_kind, tooling, waits_for, with_pace};
 use agent_room_core::work::{Phase, WAITS_FOR_CHECK, WAITS_FOR_MERGE};
 use agent_room_core::workstream::{DECIDES, model_name, separate_copies, stream_agents, stream_at_once, stream_parallel, task_name, template_info, with_choice};
 use serde_json::json;
@@ -210,6 +210,12 @@ pub(crate) fn available(settings: &AppSettings, choice: &AgentChoice, part: &str
     Ok(with_choice(settings, choice))
 }
 
+/// The settings for the orchestrator's own turns. An agent that stands in for it thinks no longer than it would.
+pub(crate) fn orchestrator_settings(settings: &AppSettings, stream: &Workstream) -> Outcome<AppSettings> {
+    let rules = stream.rules.as_ref();
+    available(&paced_settings(settings, rules), &with_pace(settings, rules, &stream.orchestrator, false), "orchestrator")
+}
+
 pub fn parse_tasks(text: &str) -> Vec<(String, String)> {
     pattern!(BULLET, r"(?i)^\s*([-*•]\s+|[0-9]+[.)]\s+|TASK-[0-9]+\s*[:.)-]\s*)?");
     text.lines().filter_map(|line| {
@@ -262,6 +268,9 @@ pub fn list_tasks(tasks: &[WorkstreamTask]) -> String {
         }
         if let Some(after) = task.after.as_ref().filter(|a| !a.is_empty()) {
             line += &format!(" (after {})", after.iter().map(|n| format!("TASK-{}", **n)).collect::<Vec<_>>().join(", "));
+        }
+        if task.hard == Some(true) && task.status != TaskStatus::Done {
+            line += " (hard)";
         }
         if let Some(when) = &task.lined_up {
             line += &format!(" (lined up, starts {when})");
@@ -355,11 +364,17 @@ fn plan_tools(plan: &Plan, connected: &[ProviderId], can_read: bool, can_run: bo
         run_task["agent"] = json!({ "type": "string", "enum": ids, "description": "Which agent does it. Leave it out to let the first free agent take it." });
     }
     let guarded = plan.rules.is_some();
+    if guarded {
+        run_task["instructions"]["description"] = "Exactly what to do. Name the files, functions and lines you already know of, so that the agent doesn’t have to look for them again, and say how it can tell that it is done. When repeating a task, say what was wrong and what to correct.".into();
+    }
     if guarded && plan.mode.is_none() && plan.agents.len() > 1 {
         run_task["mode"] = json!({ "type": "string", "enum": ["lead", "council", "pipeline"], "description": "lead: one agent does it. council: every agent answers and a judge compares, for questions where nothing is changed. pipeline: one plans, another builds, a third reviews" });
     }
     if builds_come_first(plan) {
         run_task["kind"] = json!({ "type": "string", "enum": ["build", "look"], "description": "build: it changes the project towards the goal, such as a fix or a new part. look: it only finds out, tests or measures, or builds something that only helps with that, such as a diagnostic" });
+    }
+    if plan.rules.as_ref().is_some_and(|r| r.full_effort != Some(true)) {
+        run_task["hard"] = json!({ "type": "boolean", "description": "true only when the task needs long thinking before anything can be done, such as a cause that nobody has found or a design that much depends on. The agent then thinks longer, which is much slower, so leave it out for everything else. It counts only when the task starts for the first time, and stays that way until the task is done" });
     }
     let beside = guarded && plan.parallel > 1;
     if beside {
@@ -443,7 +458,7 @@ fn instructions(room: &Room, stream: &Workstream, plan: &Plan) -> String {
     let together = if plan.parallel > 1 && plan.rules.is_none() {
         format!("{how_many} To start tasks together, call run_task for each of them in the same reply. Only run tasks together when they change different files. Otherwise their work clashes, and one of them has to be done again.")
     } else if plan.parallel > 1 {
-        format!("{how_many}{} Plan for that: cut the work into tasks that each have their own files or part, and let a task wait for another one only when it really needs it. Give out every task you can describe now with run_task, all in the same reply, also when there are more than agents. The app lines them up and starts each one by itself as soon as an agent is free and the tasks it waits for are done. Name the files or folders a task changes in run_task’s files: tasks that share some go one after the other, the rest side by side. When a report comes in, check it and give out what follows from it: the others go on meanwhile, and their reports arrive by themselves. Finding out and testing can always run beside building. Finished work goes in one after the other, each checked together with what went in before. If two tasks still changed the same places, the agent that came second puts both together by itself. Set run_task’s alone for a task that needs the computer to itself.", if plan.decides { "" } else { " Keep them all busy." })
+        format!("{how_many}{} Plan for that: cut the work into tasks that each have their own files or part, and let a task wait for another one only when it really needs it. Give out every task you can describe now with run_task, all in the same reply, also when there are more than agents. The app lines them up and starts each one by itself as soon as an agent is free and the tasks it waits for are done. Name the files or folders a task changes in run_task’s files: tasks that share some go one after the other, the rest side by side. When a report comes in, read it and give out what follows from it: the others go on meanwhile, and their reports arrive by themselves. Finding out and testing can always run beside building. Finished work goes in one after the other, each checked together with what went in before. If two tasks still changed the same places, the agent that came second puts both together by itself. Set run_task’s alone for a task that needs the computer to itself.", if plan.decides { "" } else { " Keep them all busy." })
     } else if let Some(needs) = plan.needs.filter(|_| plan.decides) {
         let button = needs.button().map(|button| format!(", and that the button “{button}” in the settings under Team, beside Agents at once, takes care of it")).unwrap_or_default();
         format!("Agents work one at a time, because {}. When the user asks why, or wants several agents at once, tell them this{button}. It counts from the next run.", needs.why())
@@ -487,9 +502,17 @@ fn instructions(room: &Room, stream: &Workstream, plan: &Plan) -> String {
         format!("{}{}", room.workspace_path.as_deref().unwrap_or("No folder attached."), if room.read_only_workspace { " [READ-ONLY: nothing can be changed]" } else { "" }),
         format!("{landing} {together}{ignored}{}", if room.read_only_workspace { String::new() } else { format!(" {commands}") }),
         "=== RULES ===".into(),
-        "1. Look at the project first. Then plan with add_tasks. Each task must be small enough to finish and check on its own.".into(),
+        if builds_come_first(plan) {
+            "1. Look at the project first, but only as far as the plan needs it. Then plan with add_tasks. Each task must be small enough to finish on its own and leave a part of the goal working. The agent that makes a change also finds out what it needs for that, so plan a task that only finds something out when several others depend on the answer.".into()
+        } else {
+            "1. Look at the project first. Then plan with add_tasks. Each task must be small enough to finish and check on its own.".into()
+        },
         "2. Give out tasks with run_task, in an order that keeps the project working.".into(),
-        "3. Check each result yourself before moving on: read the changed files, and run the tests or build when there are any. If it is not right, run the task again and say what to correct. If it fails twice, change the plan.".into(),
+        if let Some(who) = who_checks(plan) {
+            format!("3. {who} When it says that the task is done, go on with the next one, unless it asks you to look. Read a changed file only then, or when the report leaves something open. If it is not right, run the task again and say what to correct. If it fails twice, change the plan.")
+        } else {
+            "3. Check each result yourself before moving on: read the changed files, and run the tests or build when there are any. If it is not right, run the task again and say what to correct. If it fails twice, change the plan.".into()
+        },
         "4. Keep the task list true. Add tasks you discover and mark ones that cannot be done as blocked, with the reason.".into(),
         "5. Keep going until the goal is met. An empty task list is not the goal: when the goal is not met yet, add the tasks it still needs and go on. Never ask whether to continue, and decide small matters yourself. Only stop early for a decision or access that only the user can give. First do every task that can go ahead without it, then ask one clear question.".into(),
         format!("6. To finish, reply without using a tool. Say what was done, how it was checked and what is not done. Never claim something works if it was not checked. End that reply with a line that says why the run ends: {GOAL_MET} when you checked every part of the goal, {NEEDS_USER} or {USER_ASKED}. The user does not see that line."),
@@ -1062,8 +1085,9 @@ impl<'a> Conductor<'a> {
         }
         self.known = now;
         let before = self.orchestrator.provider_id.clone();
+        // How hard it thinks also follows the rules, which may be what changed.
+        self.lead = orchestrator_settings(self.settings, stream)?;
         if stream.orchestrator != self.orchestrator {
-            self.lead = available(self.settings, &stream.orchestrator, "orchestrator")?;
             self.orchestrator = stream.orchestrator.clone();
             // The new orchestrator writes in a message of its own.
             let written = self.open.as_ref().is_some_and(|o| { let m = locked(&o.message); !m.content.is_empty() || !m.steps().is_empty() });
@@ -1511,7 +1535,7 @@ impl<'a> Conductor<'a> {
         for (id, place) in &called.started {
             if called.answers[*place].is_none() && let Some(task) = room.tasks().iter().find(|t| t.id == *id) {
                 let agent = shift.floor.hall().at_work.iter().find(|work| work.task == *id).map_or("an agent".to_owned(), |work| short_label(&work.agent).to_owned());
-                called.answers[*place] = Some(format!("{} is being worked on by {agent}. Its report comes as soon as it is done. Meanwhile, check what is finished and give out other tasks that can go beside it.", task_name(task)));
+                called.answers[*place] = Some(format!("{} is being worked on by {agent}. Its report comes as soon as it is done. Meanwhile, {} and give out other tasks that can go beside it.", task_name(task), if who_checks(&self.plan).is_some() { "read the reports that came in" } else { "check what is finished" }));
             }
         }
         Ok(called)
@@ -1564,6 +1588,10 @@ impl<'a> Conductor<'a> {
         if builds_come_first(&self.plan) && task_kind(&task) == TaskKind::Look && let Some(why) = self.build_first(room.tasks(), &task, shift) {
             log.did(by, WorkKind::Plan, &format!("{name} · {}", task.title), "Not started: something has to be built first");
             return Ok(Some(why));
+        }
+        // A task keeps how hard its agents think. To change that halfway would only cost another try.
+        if let Some(hard) = args.get("hard").and_then(|v| v.as_bool()) && task.started_at.is_none() && hard != (task.hard == Some(true)) {
+            room = run.change_task(&id, |t| t.hard = hard.then_some(true))?;
         }
         let instructions = args.get("instructions").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
         if builds_come_first(&self.plan) && let Some((detail, why)) = self.same_tools(&room, &task, &instructions, shift) {
@@ -1959,7 +1987,7 @@ impl Run {
             attached,
             run: self,
             settings,
-            lead: available(settings, &orchestrator, "orchestrator")?,
+            lead: orchestrator_settings(settings, stream)?,
             orchestrator,
             plan: Plan { folder: None, agents: vec![], parallel: 1, decides: false, needs: None, ignored: vec![], target: None, check: String::new(), push: false, rules: None, mode: None, started: now_ms(), baseline: None, review: false, changes: false },
             system: String::new(),
@@ -2364,6 +2392,9 @@ impl Run {
         if lines_up(plan) && !beside.is_empty() {
             brief += &format!("\n\nOther agents work at the same time, each in its own copy of the project:\n{}\nStay with your own task and leave their parts alone, so that all the work fits together.", beside.join("\n"));
         }
+        if builds_come_first(plan) {
+            brief += &format!("\n\n{}", pace_words(plan, task));
+        }
         let known = crate::history::project_words(self.engine.store.project_notes(before.workspace_path.as_deref().unwrap_or_default()));
         if !known.is_empty() {
             brief += &format!("\n\n{known}");
@@ -2461,7 +2492,7 @@ impl Run {
         } else if !passed {
             format!("{name} is not done. {}", missing.map_or_else(|| detail.to_owned(), |why| format!("There is not enough evidence: {why}.")))
         } else {
-            format!("{name} is marked done. Check it now. If it is not right, run it again with corrections.")
+            format!("{name} is marked done. {}", after_done(plan, task, gate.as_ref(), !ids.is_empty()))
         };
         let parts = [
             head,
@@ -2499,7 +2530,8 @@ impl Run {
             self.check()?;
             // Another agent on the team may stand in, with the model chosen for it here.
             let others: Vec<&AgentChoice> = plan.agents.iter().filter(|a| a.provider_id != choice.provider_id).collect();
-            let chosen = available(&others.iter().fold(settings.clone(), |s, a| with_choice(&s, a)), choice, "agent")?;
+            let paced = |a: &AgentChoice| paced_for(task, settings, plan.rules.as_ref(), a);
+            let chosen = available(&others.iter().fold(settings.clone(), |s, a| with_choice(&s, &paced(a))), &paced(choice), "agent")?;
             let agents = |room: &Room| room.workstream.as_ref().map(|s| json!(stream_agents(s)));
             let (engine, room_id, team) = (self.engine.clone(), self.room_id.clone(), agents(&*self.room()?));
             let label = format!("{} · {}", task_name(task), task.title);
@@ -2508,6 +2540,7 @@ impl Run {
                 label: label.clone(),
                 brief,
                 team: std::iter::once(choice).chain(others).map(|a| a.provider_id.clone()).collect(),
+                kind: builds_come_first(plan).then(|| task_kind(task)),
                 reassigned: Arc::new(move || engine.room(&room_id).is_ok_and(|room| agents(&room) != team)),
             }), copy.map(TaskCopy::dir));
             self.lead(Job { agent: choice.provider_id.clone(), problem: &label, attached: "", settings: &chosen, because: None }, &mut effort)
@@ -2916,6 +2949,21 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_stands_in_for_the_orchestrator_thinks_no_longer_either() {
+        let mut settings = agent_room_core::catalog::default_settings();
+        settings.providers.values_mut().for_each(|cfg| (cfg.enabled, cfg.mode, cfg.reasoning_effort) = (true, ConnectionMode::Cli, ReasoningEffort::XHigh));
+        let levels = |rules: Option<StreamRules>| {
+            let orchestrator = AgentChoice { provider_id: ProviderId::Claude, model: "default".into(), reasoning_effort: ReasoningEffort::Max, ..Default::default() };
+            let all = orchestrator_settings(&settings, &Workstream { orchestrator, rules, ..Default::default() }).unwrap();
+            [ProviderId::Claude, ProviderId::ChatGpt].map(|id| all.providers[&id].reasoning_effort.clone())
+        };
+        assert_eq!(levels(Some(StreamRules::default())), [ReasoningEffort::High, ReasoningEffort::High]);
+        for rules in [None, Some(StreamRules { full_effort: Some(true), ..Default::default() })] {
+            assert_eq!(levels(rules), [ReasoningEffort::Max, ReasoningEffort::XHigh]);
+        }
+    }
 
     #[test]
     fn knows_which_tasks_change_the_same_files() {

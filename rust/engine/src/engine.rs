@@ -31,6 +31,7 @@ use agent_room_core::ledger::{Compaction, Ledger, Purpose, Way};
 use agent_room_core::usage::Count;
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
+use agent_room_core::rules::paced_settings;
 use agent_room_core::store::Store;
 use agent_room_core::work::Phase;
 use agent_room_core::workstream::stream_agents;
@@ -1068,6 +1069,8 @@ impl Run {
         let mut brief = quick_brief(known, old, &room.memory);
         let (mut by, records) = (None, Arc::new(Mutex::new(Vec::new())));
         // A workstream names its team, so nobody else writes its summary.
+        let paced = room.workstream.as_ref().map(|s| paced_settings(settings, s.rules.as_ref()));
+        let settings = paced.as_ref().unwrap_or(settings);
         let team: Option<Vec<ProviderId>> = room.workstream.as_ref().map(|s| std::iter::once(&s.orchestrator).chain(stream_agents(s)).map(|a| a.provider_id.clone()).collect());
         let writers: Vec<_> = ordered_team(settings).into_iter().filter(|p| team.as_ref().is_none_or(|t| t.contains(&p.id))).collect();
         let writer = writers.iter().find(|p| p.role == AgentRole::Researcher).or(writers.first()).filter(|_| with_agent);

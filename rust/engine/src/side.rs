@@ -7,7 +7,7 @@ use crate::engine::Passed;
 use crate::history::{brief, context_limit};
 use crate::router::{Extra, Prompt, Route, Seen, enabled, ordered_team};
 use crate::run::{Run, locked};
-use crate::stream::{Mind, available, list_tasks, split_ending};
+use crate::stream::{Mind, list_tasks, orchestrator_settings, split_ending};
 use crate::trouble::{Outcome, fail};
 use agent_room_agents::{Role, Tool, Turn};
 use agent_room_core::catalog::short_label;
@@ -115,7 +115,7 @@ impl Run {
     pub(crate) fn ask_orchestrator(&self, text: &str, asked: &str, settings: &AppSettings) -> Outcome<String> {
         let room = self.room()?;
         let Some(stream) = &room.workstream else { return fail("This workstream no longer exists.") };
-        let chosen = available(settings, &stream.orchestrator, "orchestrator")?;
+        let chosen = orchestrator_settings(settings, stream)?;
         let agent = stream.orchestrator.provider_id.clone();
         let mind = self.engine.mind(&self.room_id).unwrap_or_else(|| Arc::new(Mind::at_rest(&room, stream, settings)));
         let mut talk = mind.conversation(settings.context_budget_tokens.min(BUDGET))?;

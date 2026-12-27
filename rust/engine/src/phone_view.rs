@@ -14,6 +14,7 @@ use agent_room_core::json::Num;
 use agent_room_core::ledger::{Entry, PlanWindow, Totals};
 use agent_room_core::model::*;
 use agent_room_core::rooms::now_ms;
+use agent_room_core::rules::with_pace;
 use agent_room_core::workstream::{DECIDES, stream_agents, stream_at_once, task_state};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -163,11 +164,13 @@ fn worked(room: &Room) -> HashMap<&ProviderId, f64> {
 /// The agents of a room with what each did there: those that have a part in it, and any other that worked.
 fn members(room: &Room, used: &[Arc<Entry>], worked: &HashMap<&ProviderId, f64>, settings: &AppSettings) -> Vec<Value> {
     let set = |id: &ProviderId| settings.providers.get(id).map(|cfg| AgentChoice { provider_id: id.clone(), model: cfg.model.clone(), reasoning_effort: cfg.reasoning_effort.clone(), ..Default::default() });
+    let rules = room.workstream.as_ref().and_then(|s| s.rules.as_ref());
+    let model_words = |agent: &AgentChoice| model_words(&with_pace(settings, rules, agent, false), settings);
     let mut parts: Vec<(ProviderId, &str, String)> = match &room.workstream {
         Some(stream) => {
-            let mut parts = vec![(stream.orchestrator.provider_id.clone(), "Orchestrator", model_words(&stream.orchestrator, settings))];
+            let mut parts = vec![(stream.orchestrator.provider_id.clone(), "Orchestrator", model_words(&stream.orchestrator))];
             for agent in stream_agents(stream) {
-                let model = model_words(agent, settings);
+                let model = model_words(agent);
                 match parts.iter_mut().find(|part| part.0 == agent.provider_id) {
                     // One agent can have both parts, each with a model of its own.
                     Some(part) if part.2 != model => part.2 += &format!("\nTasks with {model}"),
@@ -179,7 +182,7 @@ fn members(room: &Room, used: &[Arc<Entry>], worked: &HashMap<&ProviderId, f64>,
         }
         None => {
             let (id, part) = if room.mode == CollaborationMode::Council { (&room.judge_provider, "Judge") } else { (&room.lead_provider, if room.mode == CollaborationMode::Lead { "Lead" } else { "" }) };
-            vec![(id.clone(), part, set(id).map_or_else(String::new, |choice| model_words(&choice, settings)))]
+            vec![(id.clone(), part, set(id).as_ref().map_or_else(String::new, model_words))]
         }
     };
     let mut totals: HashMap<&ProviderId, Totals> = HashMap::new();
@@ -188,7 +191,8 @@ fn members(room: &Room, used: &[Arc<Entry>], worked: &HashMap<&ProviderId, f64>,
     }
     for id in PROVIDERS.iter().filter(|id| worked.contains_key(id) || totals.contains_key(id)) {
         if !parts.iter().any(|part| part.0 == *id) {
-            parts.push((id.clone(), "", set(id).map_or_else(String::new, |choice| model_words(&choice, settings))));
+            let reviewer = rules.and_then(|r| r.reviewer.clone()).filter(|r| r.provider_id == *id);
+            parts.push((id.clone(), "", reviewer.or_else(|| set(id)).as_ref().map_or_else(String::new, model_words)));
         }
     }
     parts.into_iter().map(|(id, role, model)| {

@@ -330,6 +330,15 @@ pub fn new_there(folder: &str) -> Outcome<Vec<String>> {
     Ok(names)
 }
 
+/// What isn't committed in a folder, to see whether commands changed the project. A log is no change. Nothing without Git.
+pub(crate) fn state_of(folder: &str) -> Option<Vec<(String, Option<(u64, std::time::SystemTime)>)>> {
+    let (top, _) = project(folder)?;
+    let now = Some(git(folder, &["status", "--porcelain", "-z", "--untracked-files=all"])).filter(|said| said.code == 0)?;
+    let at = |name: &str| fs::metadata(top.join(name)).ok().and_then(|file| Some((file.len(), file.modified().ok()?)));
+    let changed = names(&now).filter(|line| line.get(3..).is_some_and(|name| !name.ends_with(".log"))).map(|line| (line.to_owned(), at(&line[3..])));
+    Some(std::iter::once((head(folder).unwrap_or_default(), None)).chain(changed).collect())
+}
+
 /// Whether Git finds a repository for a folder and may read it.
 pub fn is_readable(folder: &str) -> bool {
     git(folder, &["rev-parse", "--show-toplevel"]).code == 0

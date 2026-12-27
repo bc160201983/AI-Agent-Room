@@ -137,6 +137,59 @@ pub(crate) fn builds_come_first(plan: &Plan) -> bool {
     plan.changes && plan.rules.as_ref().is_some_and(|r| r.only_looking != Some(true))
 }
 
+/// An agent with the reasoning for its part in a task. It stays the same for all tries: a change of level would cost another
+/// one.
+pub(crate) fn paced_for(task: &WorkstreamTask, settings: &AppSettings, rules: Option<&StreamRules>, choice: &AgentChoice) -> AgentChoice {
+    with_pace(settings, rules, choice, task.hard == Some(true))
+}
+
+/// Who looks at each change before the orchestrator hears of it, and what is left to test for the orchestrator. Nothing when
+/// nobody else looks.
+pub(crate) fn who_checks(plan: &Plan) -> Option<&'static str> {
+    let pipeline = plan.mode == Some(TaskMode::Pipeline) && plan.agents.len() > 1;
+    let review = plan.review || pipeline || plan.rules.as_ref().is_some_and(|r| r.review);
+    match (plan.check.is_empty(), review) {
+        _ if !builds_come_first(plan) => None,
+        _ if plan.mode == Some(TaskMode::Council) && plan.agents.len() > 1 => Some("Read the compared answers. These tasks change nothing, so there is nothing to build or test."),
+        (false, true) => Some("Don’t test results again yourself. The app runs the check and another agent reviews each change, and run_task’s report says how that went."),
+        (false, false) => Some("Don’t test results again yourself. The app runs the check after each change, and run_task’s report says how that went."),
+        (true, true) => Some("Don’t test each task again yourself. Another agent reads each change, and run_task’s report says how that went. That one runs nothing, though. So run the project’s build or tests once when several tasks are in, and always before you finish."),
+        (true, false) => None,
+    }
+}
+
+/// How the orchestrator goes on after a task that is done. A review sees only what the edit tools changed, and `edited` says
+/// whether they changed something this time.
+pub(crate) fn after_done(plan: &Plan, task: &WorkstreamTask, gate: Option<&TaskGate>, edited: bool) -> &'static str {
+    let approved = edited && gate.is_some_and(|g| g.review.as_ref().is_some_and(|r| r.verdict == Verdict::Approved));
+    let done = gate.is_some_and(|g| g.check == GateCheck::Passed || g.outcome == GateOutcome::Empty) || task_kind(task) == TaskKind::Look;
+    // A task that was planned first is reviewed as well, also when the orchestrator checks the others itself.
+    let only_here = plan.check.is_empty() && plan.mode.is_none() && plan.rules.as_ref().is_some_and(|r| !r.review);
+    match who_checks(plan) {
+        None => "Check it now. If it is not right, run it again with corrections.",
+        Some(_) if approved && only_here => "Another agent read the change and approved it, but ran nothing. So only run the project’s build or tests now, if there are any. If something is not right, run it again with corrections.",
+        Some(_) if approved || done => "Go on with the next one. If this report shows that something is not right, run it again with corrections.",
+        Some(_) => "The agent changed nothing with the edit tools this time, so no reviewer saw what its commands may have changed. If they changed files, look at those now. If they are not right, run it again with corrections.",
+    }
+}
+
+/// Keeps an agent with its task, so that it doesn't test on and on what others look at anyway.
+pub(crate) fn pace_words(plan: &Plan, task: &WorkstreamTask) -> String {
+    let kind = task_kind(task);
+    let (_, most) = command_limits(&kind);
+    let end = if plan.folder.as_deref().is_some_and(crate::terminal::is_readable) { format!("After {most} commands in a row without a change, no more run until something has changed.") } else { format!("Don’t run more than {most} commands in a row without a change.") };
+    if kind == TaskKind::Look {
+        return format!("This task is there to find something out, or helps with that. Stop as soon as the question is answered, and say what has to change in which file. Leave no scripts or reports in the project, except what the task asks for. {end}");
+    }
+    let after = match (plan.check.is_empty(), plan.review) {
+        (false, true) => " Afterwards the app runs the project’s check and another agent reviews the change, so don’t test the same thing again in other ways.",
+        (false, false) => " Afterwards the app runs the project’s check, so don’t test the same thing again in other ways.",
+        (true, true) => " Afterwards another agent reviews the change, so don’t test the same thing again in other ways.",
+        (true, false) => "",
+    };
+    format!("Spend your time on the change itself. Make it early, run the quickest check that shows it works, correct what that shows, and report.{after} Write a new test, script or report only when the task or the goal asks for one, or add to a test the project already has for this part. {end}")
+}
+
 /// What the orchestrator is told about the rules.
 pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
     let Some(rules) = &plan.rules else { return vec![] };
@@ -164,7 +217,7 @@ pub(crate) fn rule_words(plan: &Plan) -> Vec<String> {
         parts.push("- An agent whose work on a task was refused twice doesn’t get that task again. The app gives it to another agent, also when you name the first one, and somebody else than the one that did the work reviews it. When everybody was refused twice, the app stops trying and you ask the user.".into());
     }
     if builds_come_first(plan) {
-        parts.push(format!("- Building comes before testing. Say with run_task’s kind what a task is for. After {MOST_LOOKS} finished tasks in a row that only looked, tested or measured, run_task refuses another one while something that builds could start. Don’t make a task of its own for checking a change: the agent that makes it measures it too. Tests, benchmarks and tools only have to give a right answer, not to be perfect. After {MOST_TOOLING} tasks in a row on the same ones, run_task goes on with what was on the list before."));
+        parts.push(format!("- Building comes before testing. Say with run_task’s kind what a task is for. After {MOST_LOOKS} finished tasks in a row that only looked, tested or measured, run_task refuses another one while something that builds could start. Don’t make a task of its own for checking a change: the agent that makes it measures it too. Tests, benchmarks and tools only have to give a right answer, not to be perfect. After {MOST_TOOLING} tasks in a row on the same ones, run_task goes on with what was on the list before. The same goes inside a task: after {} commands in a row without a change, an agent has to change something or report.", command_limits(&TaskKind::Build).1));
     }
     if let Some(benchmark) = &rules.benchmark {
         parts.push(format!("- The benchmark `{}` measures the project{}. Results more than {}% worse than before are not accepted. Use run_benchmark to measure at other times.", benchmark.command, if benchmark.every_task { " after each task that changes files" } else { "" }, *benchmark.tolerance));
@@ -283,14 +336,16 @@ impl Run {
             if changes.iter().all(|p| helps_only(&p.file_path)) { "These files only test or measure. Unless the goal asks for them, they are no part of what the user gets. Approve them when what they show is right. That they could be stricter or more complete, or would take made-up or damaged input, is a remark.".into() } else { String::new() },
         ].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         for reviewer in self.reviewers(by, plan, settings)? {
-            let settings = agent_room_core::workstream::with_choice(settings, &reviewer);
+            let settings = agent_room_core::workstream::with_choice(settings, &paced_for(task, settings, plan.rules.as_ref(), &reviewer));
             self.status(format!("{} · {} reviews", task_name(task), short_label(&reviewer.provider_id)));
             let step = log.start(&reviewer.provider_id, WorkKind::Review, &format!("{} · {}", task_name(task), task.title));
             let route = Route { single: true, purpose: Purpose::Review, ..Default::default() };
             let (images, seen) = self.pictures_to_review(&steps, &reviewer.provider_id);
             let question = if seen.is_empty() { question.clone() } else { format!("{question}\n\n{seen}") };
+            // Tests nobody asked for would take longer than the work itself.
+            let (look_for, remarks) = if builds_come_first(plan) { (" and broken behavior", "missing tests that neither the task nor the goal asked for, ") } else { (", broken behavior and missing tests", "") };
             let answer = self.inspect(Some(folder), &reviewer.provider_id, &settings, &route, &Seen { log: Some(log), ..Default::default() }, &|_| Prompt {
-                system: "You review the work of another agent. You did not do this work, so judge it on its own: read the changed files and what depends on them. Look for mistakes, missing parts of the task, broken behavior and missing tests. Do not ask for more than the task needs. Refuse only for something that makes the work wrong, breaks something, or leaves out a part of the task. Anything smaller is a remark and no reason to refuse: style, naming, wording, precautions for cases that can’t happen here, or polish on a script that only helped along the way. Name every reason to refuse in this one review. The first line of your answer must be exactly VERDICT: APPROVED or VERDICT: CHANGES_REQUESTED. Then give the reasons, and for each problem the file and what to change. Put remarks last, under “Remarks”.".into(),
+                system: format!("You review the work of another agent. You did not do this work, so judge it on its own. The question has the changes, so begin with those, and open a file only for what they leave open, such as who else uses what changed. Look for mistakes, missing parts of the task{look_for}. Do not ask for more than the task needs. Refuse only for something that makes the work wrong, breaks something, or leaves out a part of the task. Anything smaller is a remark and no reason to refuse: {remarks}style, naming, wording, precautions for cases that can’t happen here, or polish on a script that only helped along the way. Name every reason to refuse in this one review. The first line of your answer must be exactly VERDICT: APPROVED or VERDICT: CHANGES_REQUESTED. Then give the reasons, and for each problem the file and what to change. Put remarks last, under “Remarks”."),
                 messages: vec![Turn::user(question.clone())],
                 images: images.clone(),
                 ..Default::default()
@@ -385,7 +440,7 @@ impl Run {
     pub(crate) fn plan_task(&self, task: &WorkstreamTask, instructions: &str, builder: &ProviderId, plan: &Plan, settings: &AppSettings) -> Outcome<Option<(ProviderId, String)>> {
         let others = plan.agents.iter().filter(|a| a.provider_id != *builder);
         let Some(planner) = suited(plan.rules.as_ref(), others, &Duty::Research).first().map(|a| (*a).clone()) else { return Ok(None) };
-        let settings = agent_room_core::workstream::with_choice(settings, &planner);
+        let settings = agent_room_core::workstream::with_choice(settings, &paced_for(task, settings, plan.rules.as_ref(), &planner));
         let room = self.room()?;
         let goal = stream_of(&room)?.goal.clone();
         let started = now_ms();
@@ -447,7 +502,7 @@ impl Run {
         for (id, config) in &mut team.providers {
             config.enabled &= plan.agents.iter().any(|a| a.provider_id == *id);
         }
-        let team = plan.agents.iter().fold(team, |s, a| agent_room_core::workstream::with_choice(&s, a));
+        let team = plan.agents.iter().fold(team, |s, a| agent_room_core::workstream::with_choice(&s, &paced_for(task, settings, plan.rules.as_ref(), a)));
         let room = self.room()?;
         let stream = stream_of(&room)?;
         let request = format!("Overall goal:\n{}\n\nThe question ({}): {}\n{}\n\nInstructions:\n{instructions}\n\nFind out and compare. Do not change any files. Say what you checked and how sure you are.", stream.goal, task_name(task), task.title, task.details);
@@ -515,6 +570,8 @@ impl Run {
             let mut with: Option<String> = None;
             loop {
                 let now = self.room()?.tasks().iter().find(|t| t.id == task.id).cloned().unwrap_or_else(|| task.clone());
+                // What the orchestrator called it counts, and not only what its title sounds like.
+                let now = WorkstreamTask { kind: task.kind.clone().or(now.kind), ..now };
                 let report = match self.turn(&now, &words, &choice, &plan, settings, Some(&mut kept))? {
                     Turned::Report(report) => report,
                     Turned::Moved(to) => {
@@ -610,8 +667,8 @@ impl Run {
             Err(Trouble::Stopped) if self.check().is_ok() => {
                 let Some(to) = held.next() else { return Err(Trouble::Stopped) };
                 // Its work had gone in at the last moment, so there is nothing left to give away.
-                if self.room()?.tasks().iter().any(|t| t.id == task.id && t.status == TaskStatus::Done) {
-                    return Ok(Turned::Report(format!("{} is marked done. Check it now. If it is not right, run it again with corrections.", task_name(task))));
+                if let Some(done) = self.room()?.tasks().iter().find(|t| t.id == task.id && t.status == TaskStatus::Done) {
+                    return Ok(Turned::Report(format!("{} is marked done. {}", task_name(task), after_done(plan, task, done.gate.as_ref(), true))));
                 }
                 self.engine.end_turn(self, &task.id, &to.provider_id)?;
                 Ok(Turned::Moved(to))

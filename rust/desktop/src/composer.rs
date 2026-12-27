@@ -14,6 +14,7 @@ use agent_room_core::catalog::{PLAYBOOKS, effective_effort, effort_label, effort
 use agent_room_core::context::context_health;
 use agent_room_core::make::StreamPatch;
 use agent_room_core::model::*;
+use agent_room_core::rules::with_pace;
 use agent_room_core::workstream::{effort_name, model_name};
 use agent_room_engine::attachments::{self, Attachment, Content, MAX_FILES, Queued};
 use agent_room_engine::files;
@@ -1391,11 +1392,13 @@ impl RoomWindow {
     fn agent_button(&self, room: &Room, text: &str, busy: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let quiet = |text: String| div().flex_none().text_color(c(MUTED)).child(text);
         if let Some(stream) = &room.workstream {
-            let effort = effort_name(&stream.orchestrator, Some(&self.settings), has_agy(&self.settings));
+            let used = with_pace(&self.settings, stream.rules.as_ref(), &stream.orchestrator, false);
+            let effort = effort_name(&used, Some(&self.settings), has_agy(&self.settings));
+            let about = if used == stream.orchestrator { "Change the goal, models or autonomy".to_owned() } else { format!("Works at {effort} at the most. Change that under Rules, Think only as hard as needed.") };
             return Some(
                 chip("stream-setup", "Change the goal, models or autonomy")
                     .max_w(px(330.))
-                    .tooltip(tip("Change the goal, models or autonomy"))
+                    .tooltip(tip(about))
                     .child(mark(&stream.orchestrator.provider_id, 16.0))
                     .child(div().min_w_0().truncate().child(if room.is_workstream() { format!("Orchestrator, {}", model_name(&stream.orchestrator)) } else { model_name(&stream.orchestrator) }))
                     .when(!effort.is_empty(), |this| this.child(quiet(effort)))

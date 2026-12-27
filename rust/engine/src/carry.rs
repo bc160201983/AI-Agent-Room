@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use uuid::Uuid;
 
-/// Providers keep what they read before in their cache for about this long.
+/// Providers keep what they read before in their cache for about this long. Claude keeps a task for less, but an agent that
+/// still knows what it did there corrects it faster than one that starts over.
 const RECENT_MS: f64 = 3_600_000.0;
 const MOST_FILES: usize = 40;
 const MOST_STEPS: usize = 8;
