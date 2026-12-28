@@ -1,5 +1,6 @@
 //! What a paired phone or PC may ask about GitHub. It all goes through this PC, where the user is signed in.
 
+use super::create::{COPIED, large, too_much};
 use super::{Act, First, Hub, NewPull, NewRepo, Which};
 use crate::phone_new;
 use crate::trouble::{Outcome, Trouble, fail};
@@ -30,6 +31,13 @@ fn request(input: &Map<String, Value>) -> Result<&str, (u16, Value)> {
 
 /// What would go to GitHub, and how many files that stay here aren't named.
 fn first(found: Outcome<First>) -> Answer {
+    // A device can't choose what stays on the PC, so it is told where that is possible.
+    let found = found.and_then(|first| match too_much(&first) {
+        Some(why) => fail(format!("{why} On the PC, the app lets you choose what stays there.")),
+        // It waits half an hour at most.
+        None if first.bytes > COPIED => fail(format!("This is {}, which takes long to send. Send it from the app on the PC{}.", large(first.bytes), if first.commits == 0 { ", which also lets you choose what stays there" } else { "" })),
+        None => Ok(first),
+    });
     told(found.map(|mut first| {
         let more = first.left_out.len().saturating_sub(NAMED);
         first.left_out.truncate(NAMED);
@@ -41,7 +49,7 @@ fn first(found: Outcome<First>) -> Answer {
 
 /// Makes a new project. It is private unless the device says otherwise.
 fn create(hub: &Hub, room: Option<&str>, input: &Map<String, Value>) -> Answer {
-    let new = NewRepo { name: words(input, "name").into(), about: words(input, "about").into(), public: input.get("public").and_then(Value::as_bool).unwrap_or_default() };
+    let new = NewRepo { name: words(input, "name").into(), about: words(input, "about").into(), public: input.get("public").and_then(Value::as_bool).unwrap_or_default(), without: vec![] };
     told(hub.make_once(request(input)?, || hub.create(room, &new).map(|made| json!(made))))
 }
 
@@ -109,7 +117,7 @@ pub(crate) fn beside(hub: &Hub, room: &str, get: bool, parts: &[&str], input: &M
         },
         (true, ["first"]) => first(hub.first(Some(room))),
         (false, ["create"]) => create(hub, Some(room), input),
-        (false, ["send"]) => told(hub.make_once(request(input)?, || hub.send_first(room).map(|()| json!({})))),
+        (false, ["send"]) => told(hub.make_once(request(input)?, || hub.send_first(room, &[]).map(|()| json!({})))),
         _ => Err(no(404, "Not found.")),
     }
 }

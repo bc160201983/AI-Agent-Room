@@ -11,7 +11,7 @@ mod pulls;
 mod releases;
 mod sorting;
 
-pub use create::Create;
+pub use create::{Create, Ready};
 
 use crate::archive::dialog;
 use crate::format::{ago, plural, short_date};
@@ -215,6 +215,8 @@ pub struct GitHub {
     offer: Option<(String, Entity<InputState>, Entity<TextareaState>, agent_room_engine::github::NewPull)>,
     /// What is on its way to GitHub now, by its name.
     sending: BTreeSet<String>,
+    /// Why the folder of a room didn't get to GitHub, or not all of it.
+    unsent: BTreeMap<String, String>,
     /// What is being written but not sent, by the project and what it is for.
     pub written: BTreeMap<String, Written>,
     /// Counts the searches, so that the answer to an older one is not shown.

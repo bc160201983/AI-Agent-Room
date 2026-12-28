@@ -2,6 +2,15 @@
 
 Each section below is also the notes for that version's GitHub release.
 
+## Unreleased
+
+### Fixed
+
+- **Folders over 2 GB can become a repository on GitHub.** The form only said that this is too much and left you there. It now shows what takes the space, and you take the tick away from what should stay on your PC, such as downloads, build results or the files of a game. The app adds that to `.gitignore`.
+- **A large project goes to GitHub in parts**, one after the other, because GitHub takes at most 2 GB at once. The button shows which part is on its way. The GitHub panel of the room shows it too. If the internet goes away, **Send the rest to GitHub** goes on where it stopped, and the app asks before it closes in the middle of it. This also works for projects that already have a long history.
+- **Set up Git here works for large folders too.** It shows the same list, so you choose what agents don't need in their copies.
+- **Agents side by side need no GitHub**, only Git on your PC. The app now says so where you set it up, and so does the orchestrator when you ask it.
+
 ## 2.3.1 — 2026-12-28
 
 The app finds GitHub's program `gh` and Git also when you installed them while it was open. With Git found, agents work side by side again.

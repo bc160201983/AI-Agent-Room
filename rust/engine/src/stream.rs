@@ -460,7 +460,7 @@ fn instructions(room: &Room, stream: &Workstream, plan: &Plan) -> String {
     } else if plan.parallel > 1 {
         format!("{how_many}{} Plan for that: cut the work into tasks that each have their own files or part, and let a task wait for another one only when it really needs it. Give out every task you can describe now with run_task, all in the same reply, also when there are more than agents. The app lines them up and starts each one by itself as soon as an agent is free and the tasks it waits for are done. Name the files or folders a task changes in run_task’s files: tasks that share some go one after the other, the rest side by side. When a report comes in, read it and give out what follows from it: the others go on meanwhile, and their reports arrive by themselves. Finding out and testing can always run beside building. Finished work goes in one after the other, each checked together with what went in before. If two tasks still changed the same places, the agent that came second puts both together by itself. Set run_task’s alone for a task that needs the computer to itself.", if plan.decides { "" } else { " Keep them all busy." })
     } else if let Some(needs) = plan.needs.filter(|_| plan.decides) {
-        let button = needs.button().map(|button| format!(", and that the button “{button}” in the settings under Team, beside Agents at once, takes care of it")).unwrap_or_default();
+        let button = needs.button().map(|button| format!(", and that the button “{button}” in the settings under Team, beside Agents at once, takes care of it. All of that is Git on this PC: neither a GitHub account nor a repository on GitHub is needed")).unwrap_or_default();
         format!("Agents work one at a time, because {}. When the user asks why, or wants several agents at once, tell them this{button}. It counts from the next run.", needs.why())
     } else {
         "Agents work one at a time.".into()
@@ -2041,11 +2041,11 @@ impl Run {
         let (copies, decides) = (in_copies(stream, &git), stream_at_once(stream) == DECIDES);
         if root.is_some() && !copies {
             if !decides && stream_parallel(stream, true) > 1 {
-                let why = git.silent.map_or("One at a time. Working together needs a Git repository on a branch, with a commit".into(), |needs| format!("One at a time, because {}", needs.why()));
+                let why = git.silent.map_or("One at a time. Working together needs the project in Git on this PC, on a branch and with a commit. It needs no GitHub".into(), |needs| format!("One at a time, because {}", needs.why()));
                 conductor.current()?.log.did(&by, WorkKind::Plan, "Agents at once", &why);
             } else if let Some(needs) = needs_of(stream, &git).filter(|_| decides && stream.apart != Some(false)) {
                 // Said once. After that it stands in the settings, and the orchestrator knows it.
-                conductor.current()?.log.did(&by, WorkKind::Plan, "Agents at once", &format!("One at a time, because {}.{}", needs.why(), if needs.button().is_some() { " Workstream settings, under Team, has a button for it" } else { "" }));
+                conductor.current()?.log.did(&by, WorkKind::Plan, "Agents at once", &format!("One at a time, because {}.{}", needs.why(), if needs.button().is_some() { " Workstream settings, under Team, has a button for it. It needs no GitHub" } else { "" }));
             }
         }
         // What was changed in the folder before agents had copies may be their work too, so it doesn't count as the user's own.
@@ -2122,7 +2122,10 @@ impl Run {
             step.done("Back on the workstream’s branch");
         }
         if shares && branch.pushed != Some(true) {
-            let step = conductor.current()?.log.start(by, WorkKind::Command, &format!("git push -u origin {name}"));
+            let mut step = conductor.current()?.log.start(by, WorkKind::Command, &format!("git push -u origin {name}"));
+            // While the project itself is on its way to GitHub, all of it would go a second time.
+            let sends = self.engine.git_turn("push ", root);
+            let _turn = self.in_turn(&sends, Some(&mut step), WAITS_FOR_GIT)?;
             if let Err(error) = keeps_private(root).and_then(|()| push(root, name, &self.for_git(), &self.cancel)) {
                 step.failed("Could not push to GitHub");
                 return Err(error);

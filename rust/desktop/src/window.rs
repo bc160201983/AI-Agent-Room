@@ -8,7 +8,7 @@ use crate::drafts::{Fresh, Keep};
 use crate::editor::OpenFile;
 use crate::find::Find;
 use crate::fit::{Edge, Fits, Widths};
-use crate::github::{Create, Follow, GitHub, Sure};
+use crate::github::{Create, Follow, GitHub, Ready, Sure};
 use crate::glyphs as glyph;
 use crate::icons::{Glyph, icon, logo};
 use crate::inspector::Panel;
@@ -72,6 +72,8 @@ pub enum Dialog {
     Follow(Follow),
     /// Makes a repository on GitHub.
     Create(Create),
+    /// Asks what stays out of Git in a large folder.
+    Ready(Ready),
     /// Asks before something on GitHub that others see.
     Sure(Sure),
     /// The task with this ID, with everything about it.
@@ -427,7 +429,7 @@ impl RoomWindow {
     /// Whether the window can close now. Agents at work are stopped first, after asking.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(engine) = self.engine.clone() else { return true };
-        if !self.leaving && !engine.running().is_empty() {
+        if !self.leaving && (!engine.running().is_empty() || self.sends_project()) {
             self.leaving = true;
             // What is typed now must not reach the message box behind the question.
             self.layers.leaving.focus(window, cx);
@@ -808,6 +810,7 @@ impl RoomWindow {
             Dialog::Delete(room) => self.delete_question(room, cx)?,
             Dialog::Follow(follow) => self.render_follow(follow, window, cx),
             Dialog::Create(create) => self.render_create(create, window, cx),
+            Dialog::Ready(ready) => self.render_ready(ready, window, cx),
             Dialog::Sure(sure) => self.render_sure(sure, cx),
         };
         let top = matches!(dialog, Dialog::Palette(_));
@@ -860,7 +863,14 @@ impl RoomWindow {
     fn leaving(&self, cx: &Context<Self>) -> impl IntoElement {
         let at_work: Vec<_> = self.rooms.iter().filter(|r| self.live.busy(&r.id)).map(|r| r.name.as_str()).collect();
         let (what, label) = if self.updating { ("Updating restarts the app and", "Stop and update") } else { ("Closing", "Stop and close") };
-        let card = question("Agents are still working", format!("{what} stops the work in {}. What they did so far is saved, and you can continue later.", at_work.join(", ")))
+        let sends = "A project is still on its way to GitHub.";
+        let (title, words) = match (at_work.is_empty(), self.sends_project()) {
+            (true, true) => ("A project is still on its way to GitHub", format!("{what} stops that. You can send the rest later.")),
+            // All of it ended while the question was open.
+            (true, false) => ("Nothing is at work any more", format!("You can {} the app now.", if self.updating { "update" } else { "close" })),
+            (false, sending) => ("Agents are still working", format!("{what} stops the work in {}. What they did so far is saved, and you can continue later.{}", at_work.join(", "), if sending { format!(" {sends} That stops too, and you can send the rest later.") } else { String::new() })),
+        };
+        let card = question(title, words)
             .child(
                 div()
                     .flex()

@@ -8,11 +8,12 @@ use agent_room_agents::process::{self, Heard, Input, Limits, Start};
 use agent_room_core::model::BranchMode;
 use agent_room_core::rooms::now_ms;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How much of a command's output is kept.
 const KEPT: usize = 100_000;
@@ -183,8 +184,8 @@ impl Needs {
         match self {
             Needs::Program => "Git isn’t installed on this PC, and side by side each agent needs its own copy of the project",
             Needs::Access => "Git can’t read this folder, although it has a Git history",
-            Needs::Git => "the folder isn’t a Git repository, and side by side each agent needs its own copy of the project",
-            Needs::Commit => "the project has no commit yet, and side by side each agent needs its own copy of the project",
+            Needs::Git => "the folder isn’t in Git yet, and side by side each agent needs its own copy of the project",
+            Needs::Commit => "nothing in the folder is committed yet, and side by side each agent needs its own copy of the project",
             Needs::Branch => "the folder isn’t on a Git branch, so work from several copies has no place to go",
             Needs::Modules => "the project has other projects in it as Git submodules, and each agent’s own copy would be without their files",
             Needs::Saving => "the project has changes that aren’t committed, and each agent’s own copy would be without them",
@@ -266,20 +267,36 @@ const FALLBACK_IDENTITY: [&str; 4] = ["-c", "user.name=AI Agent Room", "-c", "us
 
 /// Runs git directly, never through a shell, so names and paths are never read as commands.
 fn git_for(folder: &str, args: &[&str], limit: Duration, cancel: &Cancel) -> Said {
+    git_fed(folder, args, within(limit), cancel, vec![], &[])
+}
+
+fn within(limit: Duration) -> Limits {
+    Limits { total: limit, silent: limit, linger: limit }
+}
+
+/// The same with something for it to read, and with more of its settings.
+fn git_fed(folder: &str, args: &[&str], limits: Limits, cancel: &Cancel, input: Vec<u8>, more: &[(&str, &str)]) -> Said {
+    let mut output = Vec::new();
+    let said = git_heard(folder, args, limits, cancel, input, more, |piece| output.extend_from_slice(piece));
+    Said { output: String::from_utf8_lossy(&output).into_owned(), ..said }
+}
+
+/// The same for an answer that is too large to keep. `hear` gets it piece by piece.
+fn git_heard(folder: &str, args: &[&str], limits: Limits, cancel: &Cancel, input: Vec<u8>, more: &[(&str, &str)], mut hear: impl FnMut(&[u8])) -> Said {
     let Some(program) = on_path("git") else { return Said { code: 1, output: String::new(), errors: "Git is not installed on this computer.".into() } };
     // Copies are deep inside the app's own folder. Without this, Windows leaves out files whose whole path is too long.
     let long: &[&str] = if cfg!(windows) { &["-c", "core.longpaths=true"] } else { &[] };
     let args: Vec<String> = long.iter().chain(args).map(|a| (*a).to_owned()).collect();
-    let mut output = Vec::new();
     // Git can't ask for a password here. Without this it would wait for an answer that never comes.
-    let start = Start { program: &program, args: &args, cwd: Some(folder), input: vec![], more_input: false, env: &[("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C"), process::ONLY_INSTALLED], errors: None };
-    match process::run(start, &Limits { total: limit, silent: limit, linger: limit }, cancel, |piece| {
-        output.extend_from_slice(piece);
+    let env = [&[("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C"), process::ONLY_INSTALLED][..], more].concat();
+    let start = Start { program: &program, args: &args, cwd: Some(folder), input, more_input: false, env: &env, errors: None };
+    match process::run(start, &limits, cancel, |piece| {
+        hear(piece);
         Heard { answered: false, then: Input::Keep }
     }) {
         Ok(ended) => {
             let errors = if ended.timed_out { "Git took too long.".into() } else { ended.errors };
-            Said { code: ended.code.filter(|_| !ended.timed_out).unwrap_or(1), output: String::from_utf8_lossy(&output).into_owned(), errors }
+            Said { code: ended.code.filter(|_| !ended.timed_out).unwrap_or(1), output: String::new(), errors }
         }
         Err(error) => Said { code: 1, output: String::new(), errors: error.to_string() },
     }
@@ -445,10 +462,14 @@ pub fn push(folder: &str, name: &str, settings: &[String], cancel: &Cancel) -> O
 }
 
 fn with_identity(folder: &str, args: &[&str]) -> Said {
+    with_identity_for(folder, args, Duration::from_secs(60))
+}
+
+fn with_identity_for(folder: &str, args: &[&str], limit: Duration) -> Said {
     let email = git(folder, &["config", "user.email"]);
     let own = email.code == 0 && !email.output.trim().is_empty();
     let args: Vec<&str> = if own { args.to_vec() } else { [&FALLBACK_IDENTITY, args].concat() };
-    git(folder, &args)
+    git_for(folder, &args, limit, &Cancel::new())
 }
 
 /// Where a folder is inside its repository. Empty for the repository's own folder.
@@ -497,7 +518,7 @@ fn link_dependencies(folder: &str, inside: &Path, dir: &Path) {
     }
 }
 
-fn has_branch(folder: &str, name: &str) -> bool {
+pub fn has_branch(folder: &str, name: &str) -> bool {
     git(folder, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")]).code == 0
 }
 
@@ -730,8 +751,14 @@ pub fn origin(folder: &str) -> Option<String> {
     Some(git(folder, &["config", "--get", "remote.origin.url"])).filter(|said| said.code == 0).map(|said| said.output.trim().to_owned()).filter(|url| !url.is_empty())
 }
 
-/// Recording and sending a whole project for the first time can take this long.
+/// Recording a whole project for the first time, or sending a part of it, can take this long.
 const WHOLE: Duration = Duration::from_secs(30 * 60);
+/// In the tests here all of these sizes are a thousandth, so that no test needs gigabytes.
+pub const MB: u64 = if cfg!(test) { 1024 } else { 1024 * 1024 };
+/// What goes to GitHub at once. It takes more, but on a slow line more wouldn't arrive in time.
+pub const PART: u64 = 500 * MB;
+/// GitHub takes nothing above this at once.
+const AT_ONCE: u64 = 2048 * MB;
 
 /// The project's own folder, for a folder inside it.
 pub fn top(folder: &str) -> Option<String> {
@@ -760,9 +787,9 @@ pub fn commits(folder: &str, branch: &str) -> usize {
     git(folder, &["rev-list", "--count", &format!("refs/heads/{branch}")]).output.trim().parse().unwrap_or(0)
 }
 
-/// Every file that a branch ever got, also when a later commit takes it away again.
-pub fn ever_there(folder: &str, branch: &str) -> Outcome<Vec<String>> {
-    let said = git_for(folder, &["log", "--format=", "--name-only", "--diff-filter=ACR", "-z", &format!("refs/heads/{branch}"), "--"], WHOLE, &Cancel::new());
+/// Every file that a commit or one before it ever had, also when a later one takes it away again.
+pub fn ever_there(folder: &str, commit: &str) -> Outcome<Vec<String>> {
+    let said = git_for(folder, &["log", "--format=", "--name-only", "--diff-filter=ACR", "-z", commit, "--"], WHOLE, &Cancel::new());
     let names = said.output.split('\0').map(|name| name.trim_matches(['\r', '\n'])).filter(|name| !name.is_empty()).map(str::to_owned).collect();
     must("Could not look through the commits", said)?;
     Ok(names)
@@ -852,9 +879,283 @@ pub fn record_first(folder: &str, without: &[&str]) -> Outcome<Vec<String>> {
     Ok(there)
 }
 
+/// Divides files of these sizes into parts that each go to GitHub at once.
+pub fn parts(sizes: impl IntoIterator<Item = u64>) -> Vec<Range<usize>> {
+    let (mut parts, mut start, mut end, mut full) = (vec![], 0, 0, 0);
+    for size in sizes {
+        if full > 0 && full + size > PART {
+            parts.push(start..end);
+            (start, full) = (end, 0);
+        }
+        full += size;
+        end += 1;
+    }
+    parts.push(start..end);
+    parts
+}
+
 pub fn commit_first(folder: &str, message: &str) -> Outcome<()> {
-    // Also a folder that is still empty gets one, so that there is something to start from.
-    must("Could not commit the files", with_identity(folder, &["commit", "--quiet", "--allow-empty", "-m", message]))
+    // Also a folder that is still empty gets one, so that there is something to start from. Git would tidy up after so many
+    // new files, and on Windows the commit waits for that.
+    let options = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "--quiet", "--allow-empty", "-m", message];
+    must("Could not commit the files", with_identity_for(folder, &options, WHOLE))
+}
+
+/// Divides the only commit of a folder into several, when it is too much for GitHub at once. The last one has the same files
+/// as before. The project's hooks have seen all of them by then.
+pub fn divide_first(folder: &str, message: &str) -> Outcome<()> {
+    let Some(whole) = head(folder).filter(|_| git(folder, &["rev-list", "--count", "HEAD"]).output.trim() == "1") else { return Ok(()) };
+    let said = git_for(folder, &["ls-tree", "-r", "-l", "-z", "--full-tree", &whole], WHOLE, &Cancel::new());
+    // Each is its kind, its content, its size and its name. A submodule has no size.
+    let files: Vec<(&str, &str, u64, &str)> = names(&said).filter_map(|line| {
+        let (about, name) = line.split_once('\t')?;
+        let mut about = about.split_whitespace();
+        let (mode, _, id, size) = (about.next()?, about.next()?, about.next()?, about.next()?);
+        Some((mode, id, size.parse().unwrap_or(0), name))
+    }).collect();
+    let parts = parts(files.iter().map(|file| file.2));
+    if said.code != 0 || parts.len() < 2 {
+        return must("Could not look through the first version", said);
+    }
+    let signs = git(folder, &["config", "--type=bool", "--get", "commit.gpgsign"]).output.trim() == "true";
+    // What is recorded for the next commit has to stay as it is, so this has a list of its own.
+    let own = std::env::temp_dir().join(format!("agent-room-{}", uuid::Uuid::new_v4()));
+    let place = own.display().to_string();
+    let run = |args: &[&str], input: String| git_fed(folder, args, within(WHOLE), &Cancel::new(), input.into_bytes(), &[("GIT_INDEX_FILE", &place)]);
+    let answer = |said: Said| {
+        let id = said.output.trim().to_owned();
+        must("Could not divide the first version", said).map(|()| id)
+    };
+    let divide = || {
+        let mut last: Option<String> = None;
+        for (at, part) in parts.iter().enumerate() {
+            let tree = if at + 1 == parts.len() {
+                format!("{whole}^{{tree}}")
+            } else {
+                // A name that isn't plain text comes along with the last part, which has everything.
+                let lines = files[part.clone()].iter().filter(|file| !file.3.contains('\u{fffd}')).map(|(mode, id, _, name)| format!("{mode} {id} 0\t{name}\0")).collect();
+                answer(run(&["update-index", "-z", "--index-info"], lines))?;
+                answer(run(&["write-tree"], String::new()))?
+            };
+            let said = format!("{message} (part {} of {})", at + 1, parts.len());
+            let mut args = vec!["commit-tree", &tree, "-m", &said];
+            args.extend(last.iter().flat_map(|last| ["-p", last]));
+            args.extend(Some("-S").filter(|_| signs));
+            last = Some(answer(with_identity(folder, &args))?);
+        }
+        // Only when nobody has committed on top of it meanwhile.
+        answer(git(folder, &["update-ref", "HEAD", &last.unwrap_or_default(), &whole])).map(drop)
+    };
+    let done = divide();
+    let _ = fs::remove_file(&own);
+    if done.is_err() && git(folder, &["update-ref", "-d", "HEAD", &whole]).code == 0 {
+        forget_recorded(folder);
+    }
+    done
+}
+
+/// Whether anything is recorded in a folder, for a commit or since one.
+pub fn has_recorded(folder: &str) -> bool {
+    !git(folder, &["ls-files", "--cached", "-z"]).output.is_empty()
+}
+
+/// Records nothing any more. The files stay. What the user names in .gitignore afterwards doesn't come along next time.
+pub fn forget_recorded(folder: &str) {
+    git(folder, &["read-tree", "--empty"]);
+}
+
+/// Removes the lock of a Git that was ended halfway, or nothing could be recorded ever again. One that came after `since`
+/// belongs to a Git that is at work.
+pub fn remove_old_lock(folder: &str, since: SystemTime) -> bool {
+    let said = git(folder, &["rev-parse", "--git-path", "index.lock"]);
+    let lock = Path::new(folder).join(said.output.trim());
+    said.code == 0 && fs::metadata(&lock).and_then(|about| about.modified()).is_ok_and(|at| at < since) && fs::remove_file(&lock).is_ok()
+}
+
+/// Whether the files of a commit are still in the folder the way they are in it, and nothing else is recorded. What the user
+/// has named in .gitignore doesn't count.
+pub fn is_untouched(folder: &str, commit: &str) -> bool {
+    let same = |more: &[&str]| git(folder, &[&["diff", "--quiet"], more, &[commit, "--", ":/", ":(top,exclude).gitignore"]].concat()).code == 0;
+    same(&[]) && same(&["--cached"])
+}
+
+/// Takes back the first commits of a folder, of which `tip` is the last, when nobody has used them for anything yet. The
+/// files stay.
+pub fn take_back(folder: &str, branch: &str, tip: &str) -> bool {
+    let own = format!("refs/heads/{branch}");
+    let all = git(folder, &["for-each-ref", "--format=%(refname)"]);
+    let copies = git(folder, &["worktree", "list", "--porcelain"]).output.lines().filter(|line| line.starts_with("worktree ")).count();
+    let alone = all.code == 0 && all.output.lines().all(|name| name.trim() == own) && copies == 1;
+    let back = alone && git(folder, &["symbolic-ref", "--quiet", "HEAD"]).output.trim() == own && git(folder, &["update-ref", "-d", &own, tip]).code == 0;
+    if back {
+        forget_recorded(folder);
+    }
+    back
+}
+
+/// The only commit of a branch, when it has this message.
+pub fn only_commit(folder: &str, branch: &str, message: &str) -> Option<String> {
+    let said = git(folder, &["log", "-2", "--format=%H %s", &format!("refs/heads/{branch}"), "--"]);
+    let (id, about) = said.output.trim().split_once(' ').filter(|_| said.code == 0)?;
+    (about == message).then(|| id.to_owned())
+}
+
+/// Whether Git keeps so much for a folder's project that it may not go to GitHub at once.
+fn is_much(folder: &str) -> bool {
+    let said = git(folder, &["count-objects", "-v"]).output;
+    let size = |name: &str| said.lines().find_map(|line| line.strip_prefix(name)?.trim().parse::<u64>().ok()).unwrap_or(0);
+    // What another project keeps for this one isn't counted.
+    (size("size:") + size("size-pack:")) * 1024 > PART || said.lines().any(|line| line.starts_with("alternate:"))
+}
+
+/// How much space a commit takes with everything before it, when that is much. `from` is what doesn't count.
+pub fn weight(folder: &str, commit: &str, from: Option<&str>) -> Option<u64> {
+    if !is_much(folder) {
+        return None;
+    }
+    let without = from.map(|from| format!("^{from}"));
+    let args = ["rev-list", "--objects", "--disk-usage", commit].into_iter().chain(without.as_deref());
+    // An older Git doesn't know this.
+    let said = git_for(folder, &args.collect::<Vec<_>>(), WHOLE, &Cancel::new());
+    said.output.trim().parse().ok().filter(|_| said.code == 0)
+}
+
+/// Whether a commit went to a branch on GitHub, as far as this PC knows, or that branch is the same here and there.
+pub fn all_there(folder: &str, branch: &str, commit: &str) -> bool {
+    let there = format!("refs/remotes/origin/{branch}");
+    let same = || Some(git(folder, &["rev-parse", "--verify", "--quiet", &there])).filter(|said| said.code == 0).map(|said| said.output.trim().to_owned()) == commit_of(folder, branch);
+    git(folder, &["merge-base", "--is-ancestor", commit, &there]).code == 0 || commit_of(folder, branch).is_some() && same()
+}
+
+/// What Git keeps about a thing: the space it takes, what it is kept as a change of, and the space it needs by itself.
+type Kept<'a> = (u64, Option<&'a str>, u64);
+
+/// About how much space these things take beside what is `there` already. It can be far less when Git sends them.
+fn brought<'a>(takes: &HashMap<&'a str, Kept<'a>>, things: &[&'a str], there: &mut HashSet<&'a str>) -> u64 {
+    let mut all = 0;
+    for id in things {
+        let Some(&(size, base, alone)) = takes.get(id) else { continue };
+        // Git keeps the newest state of a file whole and older ones as changes of it. Whichever goes first goes whole.
+        let (mut whole, mut way, mut next) = (*id, vec![], base);
+        while let Some(base) = next {
+            // Two packs can each have the one as a change of the other, and that would go round for ever.
+            if whole == base || way.contains(&base) {
+                break;
+            }
+            way.push(whole);
+            whole = base;
+            next = takes.get(base).and_then(|kept| kept.1);
+        }
+        if base.is_some() {
+            all += size;
+        }
+        if there.insert(whole) {
+            // Without it, the whole is on another branch or on GitHub already.
+            all += takes.get(whole).filter(|kept| kept.1.is_none()).map_or(alone, |kept| kept.0);
+        }
+    }
+    all
+}
+
+/// How much Git sends for a commit when GitHub has the one `before` it. It stops counting when that is too much.
+fn sends(folder: &str, commit: &str, before: Option<&str>) -> u64 {
+    let (mut bytes, enough) = (0, Cancel::new());
+    let asked = before.map_or(format!("{commit}\n"), |before| format!("{commit}\n^{before}\n"));
+    git_heard(folder, &["pack-objects", "--revs", "--thin", "--delta-base-offset", "--stdout", "-q"], within(WHOLE), &enough, asked.into_bytes(), &[], |piece| {
+        bytes += piece.len() as u64;
+        if bytes > AT_ONCE {
+            enough.cancel();
+        }
+    });
+    bytes
+}
+
+/// A commit, with what it brings that no commit before it has.
+struct Brings<'a> {
+    id: &'a str,
+    before: Vec<&'a str>,
+    things: Vec<&'a str>,
+}
+
+/// The commits to send one after the other, up to `tip`, so that GitHub never gets too much at once. `from` is the commit
+/// it has already.
+pub fn steps(folder: &str, tip: &str, from: Option<&str>) -> Outcome<Vec<String>> {
+    let whole = Ok(vec![tip.to_owned()]);
+    if !is_much(folder) {
+        return whole;
+    }
+    let without = from.map(|from| format!("^{from}"));
+    let options = ["rev-list", "--objects", "--parents", "--in-commit-order", "--topo-order", "--reverse", tip];
+    let listed = git_for(folder, &options.into_iter().chain(without.as_deref()).collect::<Vec<_>>(), WHOLE, &Cancel::new());
+    let ids: String = listed.output.lines().filter_map(|line| line.split(' ').next()).flat_map(|id| [id, "\n"]).collect();
+    let sizes = git_fed(folder, &["cat-file", "--buffer", "--batch-check=%(objecttype) %(objectsize:disk) %(deltabase) %(objectsize)"], within(WHOLE), &Cancel::new(), ids.into_bytes(), &[]);
+    if listed.code != 0 || sizes.code != 0 {
+        must("Could not look through the commits", listed)?;
+        must("Could not look through the commits", sizes)?;
+        return whole;
+    }
+    let mut takes: HashMap<&str, Kept> = HashMap::new();
+    let mut commits: Vec<Brings> = vec![];
+    for (line, about) in listed.output.lines().zip(sizes.output.lines()) {
+        let mut words = line.split(' ');
+        let id = words.next().unwrap_or_default();
+        let about: Vec<&str> = about.split(' ').collect();
+        if let [_, size, base, alone] = about[..] {
+            takes.insert(id, (size.parse().unwrap_or(0), Some(base).filter(|base| base.bytes().any(|b| b != b'0')), alone.parse().unwrap_or(0)));
+        }
+        if about[0] == "commit" {
+            commits.push(Brings { id, before: words.collect(), things: vec![] });
+        }
+        if let Some(commit) = commits.last_mut() {
+            commit.things.push(id);
+        }
+    }
+    let place: HashMap<&str, usize> = commits.iter().enumerate().map(|(at, commit)| (commit.id, at)).collect();
+    // Each step has to come after the one before it, so they lie on one way through the history. This is the way with the
+    // most on it. Older commits come first in the list.
+    let (mut ways, mut once): (Vec<Option<(u64, Option<usize>)>>, _) = (vec![], HashSet::new());
+    for commit in &commits {
+        let own = brought(&takes, &commit.things, &mut once);
+        let best = commit.before.iter().filter_map(|id| place.get(id)).filter_map(|&at| ways[at].map(|way| (way.0, at))).max();
+        let begins = from.is_none_or(|from| commit.before.contains(&from));
+        ways.push(best.map(|(size, at)| (size + own, Some(at))).or(Some((own, None)).filter(|_| begins)));
+    }
+    let mut way = vec![];
+    let mut at = place.get(tip).copied().filter(|&at| ways[at].is_some());
+    while let Some(here) = at {
+        way.push(here);
+        at = ways[here].and_then(|way| way.1);
+    }
+    way.reverse();
+    let (mut steps, mut full, mut seen) = (vec![], 0, vec![false; commits.len()]);
+    // What the step has so far.
+    let mut here = HashSet::new();
+    for (nth, &commit) in way.iter().enumerate() {
+        let (mut things, mut open) = (vec![], vec![commit]);
+        while let Some(at) = open.pop() {
+            if std::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            open.extend(commits[at].before.iter().filter_map(|id| place.get(id)));
+            things.extend_from_slice(&commits[at].things);
+        }
+        let mut brings = brought(&takes, &things, &mut here);
+        if full > 0 && full + brings > PART {
+            steps.push(commits[way[nth - 1]].id.to_owned());
+            full = 0;
+            // Git may send the whole of a file again, although it was in an earlier step.
+            here.clear();
+            brings = brought(&takes, &things, &mut here);
+        }
+        // Git often sends changes of what is there already, so only what it really sends is a reason not to begin.
+        if brings > AT_ONCE && sends(folder, commits[commit].id, nth.checked_sub(1).map(|before| commits[way[before]].id).or(from)) > AT_ONCE {
+            let about = git(folder, &["log", "-1", "--format=“%s” (%h)", commits[commit].id]).output;
+            return fail(format!("GitHub takes at most 2 GB at once, and the commit {} alone brings more. The app can’t divide what is committed already. A copy of this folder without its hidden .git folder can go there, without the history.", about.trim()));
+        }
+        full += brings;
+    }
+    steps.push(tip.to_owned());
+    Ok(steps)
 }
 
 /// GitHub's answer to a sign-in that may change everything but its workflow files. The one of GitHub's program often is so.
@@ -863,28 +1164,100 @@ const NO_WORKFLOWS: &str = "`workflow` scope";
 /// What Git says when GitHub doesn't take its sign-in, or it has none.
 const NOT_SIGNED_IN: [&str; 7] = ["Authentication failed", "could not read Username", "could not read Password", "unable to get password from user", "Repository not found", "error: 403", NO_WORKFLOWS];
 
-/// Sends a project to its new place on GitHub. GitHub's program tells Git how to sign in with the account that made the
-/// place. When that isn't enough, Git's own sign-in is tried, without opening a window for it.
-pub fn push_first(folder: &str, branch: &str, settings: &[String]) -> Outcome<()> {
-    let push = |settings: &[String]| {
-        let args: Vec<&str> = settings.iter().flat_map(|one| ["-c", one]).chain(["push", "--set-upstream", "origin", branch]).collect();
-        git_for(folder, &args, WHOLE, &Cancel::new())
-    };
-    let said = push(settings);
-    let why = |words: &[&str]| said.code != 0 && words.iter().any(|word| said.errors.contains(word));
-    if why(&NOT_SIGNED_IN) && push(&["credential.interactive=false".into()]).code == 0 {
-        return Ok(());
+/// A large project takes hours on a slow connection. Git says how far it is, so only silence ends it early.
+const SENDS: Limits = Limits { total: Duration::from_secs(6 * 60 * 60), silent: Duration::from_secs(15 * 60), linger: Duration::from_secs(6 * 60 * 60) };
+
+/// Why a project didn't get to GitHub.
+pub struct Unsent {
+    pub why: Trouble,
+    /// It is sure that nothing arrived.
+    pub nothing: bool,
+}
+
+/// Sends a project up to the commit `tip` to its new place on GitHub. GitHub's program tells Git how to sign in with the
+/// account that made the place. When that isn't enough, Git's own sign-in is tried, without opening a window for it. A large
+/// project goes in parts, and `told` hears which one is next and how many there are. `plan` has them for an empty place.
+pub fn push_first(folder: &str, branch: &str, tip: &str, settings: &[String], plan: Option<Vec<String>>, told: &dyn Fn(usize, usize)) -> Result<(), Unsent> {
+    let own = ["credential.interactive=false".to_owned()];
+    let mut settings = settings;
+    let run = |settings: &[String], args: &[&str], limits: Limits| git_fed(folder, &settings.iter().flat_map(|one| ["-c", one]).chain(args.iter().copied()).collect::<Vec<_>>(), limits, &Cancel::new(), vec![], &[]);
+    let unknown = |said: &Said| NOT_SIGNED_IN.iter().any(|word| said.errors.contains(word));
+    let place = format!("refs/heads/{branch}");
+    // What this PC remembers of GitHub can be old, so GitHub is asked.
+    let ask = |settings: &[String]| run(settings, &["ls-remote", "origin", &place], within(Duration::from_secs(120)));
+    let mut there = ask(settings);
+    if there.code != 0 && unknown(&there) {
+        let again = ask(&own);
+        if again.code == 0 {
+            (settings, there) = (&own, again);
+        }
     }
+    if there.code != 0 {
+        return Err(Unsent { why: refused(there).0, nothing: true });
+    }
+    let from = there.output.split_whitespace().next().map(str::to_owned);
+    if let Some(from) = &from
+        && git(folder, &["merge-base", "--is-ancestor", from, tip]).code != 0
+    {
+        return Err(Unsent { why: Trouble::Message(format!("The project on GitHub has something on {branch} that this folder doesn’t have. Nothing was sent.")), nothing: true });
+    }
+    let plan = plan.filter(|_| from.is_none()).map_or_else(|| steps(folder, tip, from.as_deref()), Ok);
+    let steps = plan.map_err(|why| Unsent { why, nothing: true })?;
+    for (done, step) in steps.iter().enumerate() {
+        told(done + 1, steps.len());
+        let what = format!("{step}:{place}");
+        let push = |settings: &[String]| run(settings, &["push", "--progress", "origin", &what], SENDS);
+        let said = push(settings);
+        if said.code == 0 {
+            continue;
+        }
+        if unknown(&said) && push(&own).code == 0 {
+            settings = &own;
+            continue;
+        }
+        let (why, again) = refused(said);
+        if done > 0 {
+            let on = if again { " Send the rest, and it goes on from there." } else { "" };
+            return Err(Unsent { why: Trouble::Message(format!("{done} of {} parts arrived this time.{on} The next part didn’t arrive: {why}", steps.len())), nothing: false });
+        }
+        // GitHub may have it although its answer got lost.
+        let now = ask(settings);
+        return Err(Unsent { why, nothing: from.is_none() && now.code == 0 && now.output.trim().is_empty() });
+    }
+    // From here on, Git knows where the branch belongs.
+    git(folder, &["config", &format!("branch.{branch}.remote"), "origin"]);
+    git(folder, &["config", &format!("branch.{branch}.merge"), &place]);
+    Ok(())
+}
+
+/// Why GitHub didn't take a project, in words that help, and whether the same commits can go there later.
+fn refused(said: Said) -> (Trouble, bool) {
+    let why = |words: &[&str]| words.iter().any(|word| said.errors.contains(word));
+    let text = |text: String| Trouble::Message(text);
     if why(&["GH007", "email privacy"]) {
-        return fail("GitHub refused the commits because they show your email address, which you keep private there. Allow it on GitHub under Settings, Emails, or use GitHub’s noreply address for Git. Then try again.");
+        return (text("GitHub refused the commits because they show your email address, which you keep private there. Allow it on GitHub under Settings, Emails, or use GitHub’s noreply address for Git. Then try again.".into()), true);
     }
-    if why(&["GH013", "cannot contain secrets"]) {
-        return fail("GitHub found a password or a key inside the files and refused them. Take it out of the commits, then try again.");
+    let lines = || said.errors.lines().filter_map(|line| line.strip_prefix("remote:")).map(str::trim);
+    if why(&["cannot contain secrets"]) {
+        let places: Vec<&str> = lines().filter_map(|line| line.strip_prefix("path:")).map(str::trim).take(3).collect();
+        let place = if places.is_empty() { "the files".into() } else { places.join(", ") };
+        let allow = lines().find(|line| line.starts_with("https://") && line.contains("/unblock-secret/")).map(|link| format!(" If it isn’t a real one, you can allow it there: {link}")).unwrap_or_default();
+        return (text(format!("GitHub found a password or a key in {place} and refused it. Take it out of the file, and out of the commits when there are any. Then try again.{allow}")), false);
     }
-    if why(&["file size limit", "GH001"]) {
-        return fail("The commits have a file that is larger than the 100 MB GitHub takes. Take it out of them, then try again.");
+    if why(&["exceeds maximum allowed size"]) {
+        return (text("GitHub takes at most 2 GB at once, and this part has more. The app can’t divide what is committed already.".into()), false);
     }
-    must("Could not send the project to GitHub", said)
+    // From 50 MB on GitHub only warns, with the same number.
+    if why(&["file size limit", "error: GH001"]) {
+        let name = lines().find_map(|line| line.strip_prefix("error: File ")?.split_once(" is ")).map(|(name, _)| format!(", {name}")).unwrap_or_default();
+        return (text(format!("The commits have a file that is larger than the 100 MB GitHub takes{name}. Take it out of them, then try again.")), false);
+    }
+    // How far it got is known, and so is where it wanted to go. Of a line that was written over, only the end was seen.
+    let known = ["To ", "error: failed to push some refs", "Enumerating objects", "Counting objects", "Delta compression", "Compressing objects", "Writing objects", "Total ", "remote: Resolving deltas"];
+    let last = |line: &'_ str| line.trim_end().rsplit('\r').next().unwrap_or_default().trim().to_owned();
+    let errors = said.errors.lines().map(last).filter(|line| !known.iter().any(|known| line.starts_with(known))).collect::<Vec<_>>().join("\n");
+    let said = Said { errors: if errors.trim().is_empty() { "The connection ended.".into() } else { errors }, ..said };
+    (text(format!("Could not send the project to GitHub: {}", last_lines(&said))), true)
 }
 
 /// Why a branch did not go into another one.
@@ -1166,6 +1539,261 @@ mod tests {
     /// A task's copy from the latest commit on main.
     fn copy_of(folder: &str, dir: &Path, branch: &str) -> Outcome<(PathBuf, bool)> {
         add_copy(folder, dir, branch, "main", &Cancel::new())
+    }
+
+    /// Files that can't be made smaller, each of so many kilobytes. The sizes here are a thousandth of the real ones.
+    fn noise(folder: &str, names: &[&str], size: usize) {
+        for name in names {
+            let bytes: Vec<u8> = std::iter::repeat_with(uuid::Uuid::new_v4).take(size * 64).flat_map(uuid::Uuid::into_bytes).collect();
+            fs::write(Path::new(folder).join(name), bytes).unwrap();
+        }
+    }
+
+    fn commit(folder: &str, message: &str) -> String {
+        assert!(commit_all(folder, Path::new(folder), message, None).unwrap());
+        head(folder).unwrap()
+    }
+
+    /// What really goes when these commits are sent one after the other.
+    fn sent(folder: &str, steps: &[String]) -> Vec<u64> {
+        let mut before = None;
+        steps.iter().map(|step| {
+            let input = before.replace(step.clone()).map_or(step.clone(), |before| format!("{step}\n^{before}")) + "\n";
+            let place = Path::new(folder).join(".git/input");
+            fs::write(&place, input).unwrap();
+            let args = ["pack-objects", "--revs", "--thin", "--delta-base-offset", "--stdout", "-q"];
+            let out = std::process::Command::new("git").current_dir(folder).args(args).stdin(fs::File::open(&place).unwrap()).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            out.stdout.len() as u64
+        }).collect()
+    }
+
+    #[test]
+    fn divides_a_history_by_what_really_goes() {
+        let (_dir, root) = repo();
+        let start = head(&root).unwrap();
+        assert_eq!(steps(&root, &start, None).unwrap(), [start.clone()]);
+        // One large file that changes a little each time. Git keeps the newest state whole and the older ones as changes of it.
+        noise(&root, &["film.bin"], 450);
+        commit(&root, "Film");
+        for n in 0..4 {
+            let path = Path::new(&root).join("film.bin");
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[n * 1000] ^= 1;
+            fs::write(&path, bytes).unwrap();
+            commit(&root, "Cut");
+        }
+        // Another one comes in by a merge, one file at a time.
+        git(&root, &["checkout", "-q", "-b", "side", &start]);
+        for n in 0..6 {
+            noise(&root, &[&format!("side-{n}.bin")], 450);
+            commit(&root, "Side");
+        }
+        git(&root, &["checkout", "-q", "main"]);
+        assert_eq!(git(&root, &["-c", "user.name=a", "-c", "user.email=a@b.c", "merge", "-q", "--no-ff", "-m", "Both", "side"]).code, 0);
+        assert_eq!(git(&root, &["-c", "pack.window=50", "gc", "-q"]).code, 0);
+        let tip = head(&root).unwrap();
+        let all = steps(&root, &tip, None).unwrap();
+        assert!(all.len() > 3 && all.last() == Some(&tip), "{all:?}");
+        for two in all.windows(2) {
+            assert_eq!(git(&root, &["merge-base", "--is-ancestor", &two[0], &two[1]]).code, 0);
+        }
+        let sizes = sent(&root, &all);
+        assert!(sizes.iter().all(|size| *size <= AT_ONCE) && sizes.iter().sum::<u64>() > AT_ONCE, "{sizes:?}");
+        // When some of it is there already, it goes on from that.
+        let rest = steps(&root, &tip, Some(&all[1])).unwrap();
+        assert_eq!(rest, all[2..]);
+        assert_eq!(steps(&root, &tip, Some(&tip)).unwrap(), [tip.clone()]);
+
+        // A folder that was copied goes whole again, although Git keeps it as changes of the first one.
+        for part in 0..3 {
+            for n in part * 2..part * 2 + 2 {
+                let mut bytes = fs::read(Path::new(&root).join(format!("side-{n}.bin"))).unwrap();
+                bytes[7] ^= 1;
+                fs::create_dir_all(Path::new(&root).join("copy")).unwrap();
+                fs::write(Path::new(&root).join(format!("copy/{n}.bin")), bytes).unwrap();
+            }
+            commit(&root, "Copy");
+        }
+        assert_eq!(git(&root, &["-c", "pack.window=50", "gc", "-q"]).code, 0);
+        let tip = head(&root).unwrap();
+        let sizes = sent(&root, &steps(&root, &tip, None).unwrap());
+        assert!(sizes.iter().all(|size| *size <= AT_ONCE), "{sizes:?}");
+
+        // Too much in one commit can't be divided, and the user hears which one.
+        noise(&root, &["a.bin", "b.bin", "c.bin"], 900);
+        let tip = commit(&root, "Everything");
+        let told = steps(&root, &tip, None).unwrap_err().to_string();
+        assert!(told.contains("the commit “Everything” (") && told.contains("alone brings more"), "{told}");
+    }
+
+    #[test]
+    fn what_git_sends_as_a_change_is_no_reason_to_stop() {
+        let films: Vec<String> = (0..6).map(|n| format!("{n}.bin")).collect();
+        let names: Vec<&str> = films.iter().map(String::as_str).collect();
+        // Nothing is packed, so each state of a file is kept whole. Git sends only what changed.
+        let (_dir, root) = repo();
+        for two in names.chunks(2) {
+            noise(&root, two, 450);
+            commit(&root, "Films");
+        }
+        for name in &names {
+            let path = Path::new(&root).join(name);
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[9] ^= 1;
+            fs::write(path, bytes).unwrap();
+        }
+        let tip = commit(&root, "Small change");
+        let all = steps(&root, &tip, None).unwrap();
+        assert!(all.last() == Some(&tip) && sent(&root, &all).iter().all(|size| *size <= AT_ONCE), "{all:?}");
+
+        // They grew, and Git keeps the old small states as changes of the newest ones.
+        let (_dir, root) = repo();
+        let mut bytes = HashMap::new();
+        for round in 0..6 {
+            for name in &names {
+                noise(&root, &["more"], 75);
+                let film: &mut Vec<u8> = bytes.entry(*name).or_default();
+                film.extend(fs::read(Path::new(&root).join("more")).unwrap());
+                fs::write(Path::new(&root).join(name), film).unwrap();
+            }
+            fs::remove_file(Path::new(&root).join("more")).unwrap();
+            commit(&root, &format!("Round {round}"));
+        }
+        assert_eq!(git(&root, &["-c", "pack.window=50", "gc", "-q"]).code, 0);
+        let tip = head(&root).unwrap();
+        let all = steps(&root, &tip, None).unwrap();
+        assert!(all.last() == Some(&tip) && sent(&root, &all).iter().all(|size| *size <= AT_ONCE), "{all:?}");
+    }
+
+    #[test]
+    fn a_large_text_that_shrank_is_no_reason_to_stop() {
+        let (_dir, root) = repo();
+        // 4 MB as they are and far less when packed. The first state is the larger one, so Git keeps that one whole.
+        let line = |n: usize, at: usize| format!("{n};{at};{};{}\n", (at * 7919 + n) % 1000, "word ".repeat(12));
+        let table = |n: usize, until: usize| fs::write(Path::new(&root).join(format!("{n}.csv")), (0..until).map(|at| line(n, at)).collect::<String>()).unwrap();
+        (0..8).for_each(|n| table(n, 7000));
+        let first = commit(&root, "Tables");
+        noise(&root, &["film.bin"], 450);
+        commit(&root, "Film");
+        (0..8).for_each(|n| table(n, 6990));
+        let tip = commit(&root, "Shorter");
+        assert_eq!(git(&root, &["-c", "pack.window=50", "gc", "-q"]).code, 0);
+        // It goes on from the first part, where the whole of the tables is already.
+        assert_eq!(steps(&root, &tip, Some(&first)).unwrap().last(), Some(&tip));
+    }
+
+    #[test]
+    fn two_packs_that_disagree_dont_stop_it() {
+        let (dir, root) = repo();
+        let far = dir.path().join("far.git").display().to_string();
+        let other = dir.path().join("other").display().to_string();
+        assert_eq!(git(&root, &["init", "-q", "--bare", "-b", "main", &far]).code, 0);
+        git(&root, &["remote", "add", "origin", &far]);
+        let films: Vec<String> = (0..12).map(|n| format!("{n}.bin")).collect();
+        let change = |folder: &str| films.iter().for_each(|name| {
+            let path = Path::new(folder).join(name);
+            let bytes = [fs::read(&path).unwrap(), b"y".to_vec()].concat();
+            fs::write(path, bytes).unwrap();
+        });
+        noise(&root, &films.iter().map(String::as_str).collect::<Vec<_>>(), 60);
+        commit(&root, "Start");
+        git(&root, &["push", "-q", "origin", "main"]);
+        git(&root, &["checkout", "-q", "-b", "work"]);
+        change(&root);
+        commit(&root, "Work");
+        git(&root, &["gc", "-q"]);
+        // The same change comes back from the server in one commit, beside much else.
+        assert_eq!(git(&root, &["clone", "-q", &far, &other]).code, 0);
+        change(&other);
+        (0..150).for_each(|n| fs::write(Path::new(&other).join(format!("{n}.txt")), format!("file {n}\n")).unwrap());
+        commit(&other, "Squash");
+        git(&other, &["push", "-q", "origin", "main"]);
+        git(&far, &["gc", "-q"]);
+        git(&root, &["checkout", "-q", "main"]);
+        assert_eq!(git(&root, &["pull", "-q", "--ff-only", "origin", "main"]).code, 0);
+        let tip = head(&root).unwrap();
+        assert_eq!(steps(&root, &tip, None).unwrap().last(), Some(&tip));
+    }
+
+    #[test]
+    fn sends_only_what_was_there_at_the_start() {
+        let (dir, root) = repo();
+        let far = dir.path().join("far.git").display().to_string();
+        assert_eq!(git(&root, &["init", "-q", "--bare", "-b", "main", &far]).code, 0);
+        assert_eq!(git(&root, &["remote", "add", "origin", &far]).code, 0);
+        for n in 0..8 {
+            noise(&root, &[&format!("{n}.bin")], 150);
+            commit(&root, "More");
+        }
+        let tip = head(&root).unwrap();
+        let heard = Mutex::new(vec![]);
+        // An agent commits something while the parts are on their way.
+        let told = |part: usize, of: usize| {
+            heard.lock().unwrap().push((part, of));
+            fs::write(Path::new(&root).join(".env"), format!("KEY={part}")).unwrap();
+            commit(&root, "Settings");
+        };
+        assert!(push_first(&root, "main", &tip, &[], None, &told).is_ok());
+        assert_eq!(*heard.lock().unwrap(), [(1, 3), (2, 3), (3, 3)]);
+        assert_eq!((commit_of(&far, "main"), git(&root, &["config", "branch.main.merge"]).output.trim()), (Some(tip.clone()), "refs/heads/main"));
+        assert!(all_there(&root, "main", &tip) && !all_there(&root, "main", &head(&root).unwrap()));
+        assert!(!git(&far, &["log", "--all", "--name-only", "--format="]).output.contains(".env"));
+
+        // Somebody else's work there is never replaced.
+        git(&root, &["checkout", "-q", "--orphan", "other"]);
+        let other = commit(&root, "Other");
+        let unsent = push_first(&root, "main", &other, &[], None, &|_, _| ()).unwrap_err();
+        assert!(unsent.nothing && unsent.why.to_string().contains("has something on main that this folder doesn’t have"), "{}", unsent.why);
+        assert_eq!(commit_of(&far, "main"), Some(tip));
+        // Without an answer from there, nothing is sent and nothing is claimed.
+        git(&root, &["remote", "set-url", "origin", &format!("{far}-gone")]);
+        let unsent = push_first(&root, "main", &other, &[], None, &|_, _| ()).unwrap_err();
+        assert!(unsent.nothing && unsent.why.to_string().starts_with("Could not send the project to GitHub"), "{}", unsent.why);
+    }
+
+    #[test]
+    fn takes_back_only_what_nobody_uses() {
+        let (_dir, root) = repo();
+        let tip = head(&root).unwrap();
+        git(&root, &["branch", "task", &tip]);
+        assert!(!take_back(&root, "main", &tip) && head(&root).as_ref() == Some(&tip));
+        git(&root, &["branch", "-D", "task"]);
+        assert!(!take_back(&root, "main", "0123456789012345678901234567890123456789"));
+        assert!(take_back(&root, "main", &tip) && head(&root).is_none());
+        // The files are still there, and one that .gitignore names from now on stays out.
+        assert!(!has_recorded(&root) && Path::new(&root).join("a.txt").exists());
+        fs::write(Path::new(&root).join(".gitignore"), "a.txt\n").unwrap();
+        assert_eq!(first_files(&root).unwrap(), [".gitignore"]);
+    }
+
+    #[test]
+    fn counts_what_is_kept_as_a_change() {
+        let takes: HashMap<&str, Kept> = HashMap::from([("new", (100, None, 300)), ("old", (5, Some("new"), 290)), ("older", (4, Some("old"), 280)), ("a", (3, Some("b"), 50)), ("b", (2, Some("a"), 60)), ("far", (7, Some("gone"), 900)), ("near", (8, Some("gone"), 800))]);
+        let count = |things: &[&'static str]| brought(&takes, things, &mut HashSet::new());
+        // The whole of it goes once, whichever comes first.
+        assert_eq!([count(&["new"]), count(&["older"]), count(&["older", "old", "new"])], [100, 104, 109]);
+        // Each is a change of the other, so nobody knows which one goes whole.
+        assert_eq!([count(&["a"]), count(&["a", "b"]), count(&["missing"])], [53, 115, 0]);
+        // The whole of it isn't among them.
+        assert_eq!(count(&["far", "near"]), 915);
+    }
+
+    #[test]
+    fn says_what_github_refused() {
+        let said = |errors: &str| refused(Said { code: 1, output: String::new(), errors: errors.into() });
+        let (why, again) = said("Writing objects:  50% (1/2)\rWriting objects: 100% (2/2), done.\nremote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: \nremote:     - Push cannot contain secrets\nremote:        locations:\nremote:          - commit: 8728dbe67\nremote:            path: src/keys.js:4\nremote:        (?) To push, remove secret from commit(s) or follow this URL to allow the secret.\nremote:        https://github.com/mira/films/security/secret-scanning/unblock-secret/2b\nTo https://github.com/mira/films.git\n");
+        assert_eq!((why.to_string().as_str(), again), ("GitHub found a password or a key in src/keys.js:4 and refused it. Take it out of the file, and out of the commits when there are any. Then try again. If it isn’t a real one, you can allow it there: https://github.com/mira/films/security/secret-scanning/unblock-secret/2b", false));
+        let (why, again) = said("remote: error: File art/big one.psd is 110.00 MB; this exceeds GitHub's file size limit of 100.00 MB\nremote: error: GH001: Large files detected.\n");
+        assert_eq!((why.to_string().as_str(), again), ("The commits have a file that is larger than the 100 MB GitHub takes, art/big one.psd. Take it out of them, then try again.", false));
+        let (why, again) = said("remote: warning: GH001: Large files detected.\nremote: error: GH013: Repository rule violations found for refs/heads/main.\n");
+        assert!(why.to_string().contains("rule violations") && again, "{why}");
+        let (why, again) = said("remote: fatal: pack exceeds maximum allowed size\nerror: remote unpack failed: index-pack failed\n");
+        assert!(why.to_string().starts_with("GitHub takes at most 2 GB at once") && !again, "{why}");
+        assert!(said("remote: error: GH007: Your push would publish a private email address.\n").1);
+        let (why, again) = said("Enumerating objects: 9, done.\nCounting objects:  11% (1/9)\rCounting objects: 100% (9/9), done.\nWriting objects:  50% (4/9), 120.00 MiB | 2.00 MiB/s\rerror: RPC failed; curl 55 Send failure: Connection was reset\r\nfatal: the remote end hung up unexpectedly\nTo https://github.com/mira/films.git\nerror: failed to push some refs to 'https://github.com/mira/films.git'\n");
+        assert_eq!((why.to_string().as_str(), again), ("Could not send the project to GitHub: error: RPC failed; curl 55 Send failure: Connection was reset fatal: the remote end hung up unexpectedly", true));
+        assert_eq!(said("Writing objects:  50% (4/9)\r").0.to_string(), "Could not send the project to GitHub: The connection ended.");
     }
 
     #[test]

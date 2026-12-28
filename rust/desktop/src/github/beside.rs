@@ -173,7 +173,7 @@ impl RoomWindow {
                     .when(!self.github.looking, |this| this.child(small_button("beside-refresh", glyph::REFRESH_CW, 14.0, "Look on GitHub again").on_click(cx.listener(|this, _, window, cx| this.read_beside(window, cx)))))
                     .child(quiet("open-page", "Open the page").on_click(cx.listener(move |this, _, window, cx| this.open_project(&page, window, cx)))),
             )
-            .when(beside.empty, |this| this.child(self.beside_empty(&beside.repo, cx)))
+            .when(beside.empty, |this| this.child(self.beside_empty(&beside.repo, beside.begun, cx)))
             .when(!by_hand && !beside.empty, |this| this.child(self.beside_pull(&id, &beside, cx)))
             .child(self.beside_issue(&beside, cx))
             .when(by_hand, |this| {
@@ -223,6 +223,9 @@ impl RoomWindow {
                 div().flex().pt(px(6.)).border_t_1().border_color(c(LINE)).child(quiet("connect-other", "Another project…").ml(px(-8.)).on_click(choose))
             });
         let folder = self.has_folder();
+        if let Some(words) = self.sends_here() {
+            return part.child(div().mt(px(16.)).flex().items_center().gap(px(8.)).text_color(c(MUTED)).child(spinner(14.0, self.beat)).child(words));
+        }
         part.child(
             div()
                 .mt(px(16.))
@@ -236,12 +239,18 @@ impl RoomWindow {
         self.room().workspace_path.as_ref().is_some_and(|folder| !folder.is_empty())
     }
 
-    /// For a room whose project on GitHub is still empty.
-    fn beside_empty(&self, repo: &str, cx: &Context<Self>) -> Div {
+    /// For a room whose project on GitHub is still empty, or has only some of the parts it is sent in.
+    fn beside_empty(&self, repo: &str, begun: bool, cx: &Context<Self>) -> Div {
         let into = repo.to_owned();
+        if let Some(words) = self.sends_here() {
+            return div().flex().items_center().gap(px(8.)).text_color(c(MUTED)).child(spinner(14.0, self.beat)).child(words);
+        }
+        let label = if begun { "Send the rest to GitHub" } else { "Send this folder to GitHub" };
+        let why = self.github.unsent.get(&self.room().id).cloned();
         div()
-            .child(aside("Nothing from this folder is on GitHub yet."))
-            .child(div().flex().mt(px(8.)).child(small("send-first", "Send this folder to GitHub", false).child("Send this folder to GitHub").on_click(cx.listener(move |this, _, window, cx| {
+            .children(why.map(|why| div().text_size(SMALL).line_height(px(18.)).text_color(c(ASKS)).mb(px(8.)).child(why)))
+            .child(aside(if begun { "Only some parts of this folder are on GitHub." } else { "Nothing from this folder is on GitHub yet." }))
+            .child(div().flex().mt(px(8.)).child(small("send-first", label, false).child(label).on_click(cx.listener(move |this, _, window, cx| {
                 let room = this.room().id.clone();
                 this.create_project(Some(room), Some(into.clone()), window, cx);
             }))))

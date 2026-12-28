@@ -799,7 +799,7 @@ fn a_folder_gets_a_new_repository() {
     assert!(!work.join(".git").exists() && desk.done().is_empty() && std::fs::read_to_string(work.join(".gitignore")).unwrap() == "*.log");
 
     // A name that is taken changes nothing either.
-    let new = NewRepo { name: " My shop ".into(), about: "Sells\nthings ".into(), public: false };
+    let new = NewRepo { name: " My shop ".into(), about: "Sells\nthings ".into(), ..Default::default() };
     *locked(&desk.gh.refuse) = Some("GitHub said no: Repository creation failed: name already exists on this account".into());
     assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap_err().to_string(), "You already have a repository named My-shop. Choose another name, or connect the room to that one.");
     assert!(!work.join(".git").exists());
@@ -817,7 +817,7 @@ fn a_folder_gets_a_new_repository() {
     assert_eq!((beside.repo.as_str(), beside.followed, beside.by_hand, beside.empty, beside.base.as_str(), beside.can_make), ("mira/My-shop", true, false, false, "main", false));
     assert_eq!(desk.hub.projects()[0].folder.as_deref(), Some(work.display().to_string().as_str()));
     assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap_err().to_string(), "This folder already belongs to mira/My-shop on GitHub.");
-    assert_eq!(desk.hub.send_first(&room.id).unwrap_err().to_string(), "mira/My-shop isn’t empty any more. Nothing was sent.");
+    assert_eq!(desk.hub.send_first(&room.id, &[]).unwrap_err().to_string(), "mira/My-shop isn’t empty any more. Nothing was sent.");
     assert!(desk.done().is_empty());
 
     // Work on a branch of its own can become a pull request from here on.
@@ -884,7 +884,7 @@ fn a_project_starts_with_a_readme_when_there_is_nothing_yet() {
     let (desk, far, work) = new_desk("tides");
     let room = desk.engine.store.create_room("Tides", Some(work.display().to_string()), false).unwrap();
     assert_eq!(desk.hub.first(Some(&room.id)).unwrap().files, 0);
-    let new = NewRepo { name: "tides".into(), about: "When the water comes".into(), public: false };
+    let new = NewRepo { name: "tides".into(), about: "When the water comes".into(), ..Default::default() };
     assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap().problem, None);
     assert_eq!(names(&far.join("mira/tides.git"), "main"), ["README.md"]);
     assert_eq!(std::fs::read_to_string(work.join("README.md")).unwrap(), "# tides\n\nWhen the water comes\n");
@@ -913,21 +913,363 @@ fn what_did_not_arrive_can_be_sent_again() {
     let hook = |on: bool| {
         let path = far.join("hooks/pre-receive");
         std::fs::create_dir_all(far.join("hooks")).unwrap();
-        std::fs::write(&path, if on { "#!/bin/sh\necho 'error: GH013: Repository rule violations found' >&2\nexit 1\n" } else { "#!/bin/sh\nexit 0\n" }).unwrap();
+        std::fs::write(&path, if on { "#!/bin/sh\necho 'error: GH013: Repository rule violations found' >&2\necho '- Push cannot contain secrets' >&2\necho 'path: a.rs:1' >&2\nexit 1\n" } else { "#!/bin/sh\nexit 0\n" }).unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     };
     hook(true);
     *locked(&desk.gh.hooks) = Some(far.join("hooks"));
     let made = desk.hub.create(Some(&room.id), &NewRepo { name: "moon".into(), ..Default::default() }).unwrap();
-    assert_eq!((made.repo.as_str(), made.problem.as_deref()), ("mira/moon", Some("GitHub found a password or a key inside the files and refused them. Take it out of the commits, then try again.")));
+    assert_eq!((made.repo.as_str(), made.problem.as_deref()), ("mira/moon", Some("GitHub found a password or a key in a.rs:1 and refused it. Take it out of the file, and out of the commits when there are any. Then try again.")));
     let beside = desk.hub.beside(&room.id).unwrap().unwrap();
     assert_eq!((beside.repo.as_str(), beside.followed, beside.by_hand, beside.empty, beside.can_make), ("mira/moon", true, false, true, false));
-    assert!(desk.hub.send_first(&room.id).is_err());
+    assert!(desk.hub.send_first(&room.id, &[]).is_err());
     hook(false);
-    desk.hub.send_first(&room.id).unwrap();
+    desk.hub.send_first(&room.id, &[]).unwrap();
     assert_eq!(names(&far.join("mira/moon.git"), "trunk"), [".gitignore", "a.rs"]);
     assert!(work.join(".env").exists() && !desk.hub.beside(&room.id).unwrap().unwrap().empty);
     // The project was made once.
     assert_eq!(desk.done().len(), 1);
+}
+
+/// Files that can't be made smaller, each just below the size that GitHub takes. Sizes are a thousandth here.
+fn fill(folder: &Path, names: impl IntoIterator<Item = String>) {
+    for name in names {
+        // No two files are the same, or Git would keep only one of them.
+        let mut seed = name.bytes().fold(7_u64, |sum, byte| sum.wrapping_mul(0x0100_0000_01b3) ^ u64::from(byte)) | 1;
+        let bytes = std::iter::repeat_with(|| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed.to_le_bytes()
+        });
+        let path = folder.join(&name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes.take(90 * 128).flatten().collect::<Vec<u8>>()).unwrap();
+    }
+}
+
+/// Counts what is sent to the projects of a desk, and refuses one of them.
+fn count_pushes(desk: &Desk, far: &Path, refused: usize) {
+    let path = far.join("hooks/pre-receive");
+    std::fs::create_dir_all(far.join("hooks")).unwrap();
+    std::fs::write(&path, format!("#!/bin/sh\necho x >> pushes\ntest $(wc -l < pushes) -ne {refused}\n")).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    *locked(&desk.gh.hooks) = Some(far.join("hooks"));
+}
+
+fn pushes(bare: &Path) -> usize {
+    std::fs::read_to_string(bare.join("pushes")).unwrap().lines().count()
+}
+
+#[test]
+fn what_is_large_can_stay_on_this_pc() {
+    let (desk, far, work) = new_desk("world");
+    put(&work, &["src/main.rs", "readme.txt"]);
+    let sparse = |name: String| {
+        let path = work.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(path).unwrap().set_len(90 * 1024).unwrap();
+    };
+    (0..120).for_each(|n| sparse(format!("game [eu]/data/{n}.pak")));
+    (0..20).for_each(|n| sparse(format!("art/{n}.png")));
+    let room = desk.engine.store.create_room("World", Some(work.display().to_string()), false).unwrap();
+    let first = desk.hub.first(Some(&room.id)).unwrap();
+    assert_eq!((first.files, first.bytes), (142, 140 * 90 * 1024 + 2));
+    let heavy: Vec<(&str, usize, bool)> = first.heavy.iter().take(3).map(|one| (one.name.as_str(), one.files, one.folder)).collect();
+    // A folder comes before what is in it.
+    assert_eq!(heavy, [("game [eu]", 120, true), ("game [eu]/data", 120, true), ("art", 20, true)]);
+    assert!(!first.heavy.iter().any(|one| one.name == "src"));
+
+    // It isn't sent as it is, and nothing is made for it.
+    let new = NewRepo { name: "world".into(), ..Default::default() };
+    let told = desk.hub.create(Some(&room.id), &new).unwrap_err().to_string();
+    assert!(told.starts_with("This folder has 12.3 GB, and GitHub asks for less than 10 GB in a repository. Most of it is in game [eu] (10.5 GB) and art (1.8 GB)."), "{told}");
+    let device = phone::beside(&desk.hub, &room.id, true, &["first"], &Map::new()).unwrap_err();
+    assert!(device.0 == 409 && device.1["error"].as_str().unwrap().ends_with("On the PC, the app lets you choose what stays there."));
+    // A device doesn't wait for something this long either.
+    let art = desk.dir.path().join("art");
+    fill(&art, (0..30).map(|n| format!("{n}.png")));
+    let other = desk.engine.store.create_room("Art", Some(art.display().to_string()), false).unwrap();
+    let device = phone::beside(&desk.hub, &other.id, true, &["first"], &Map::new()).unwrap_err();
+    assert!(device.0 == 409 && device.1["error"].as_str().unwrap().starts_with("This is 2.6 GB, which takes long to send. Send it from the app on the PC"), "{}", device.1);
+    assert!(desk.done().is_empty() && !work.join(".git").exists() && !work.join(".gitignore").exists());
+
+    let without = vec!["game [eu]".into(), "art/3.png".into(), "not there".into()];
+    assert_eq!(desk.hub.create(Some(&room.id), &NewRepo { without, ..new }).unwrap(), Created { repo: "mira/world".into(), problem: None });
+    let there = names(&far.join("mira/world.git"), "main");
+    assert_eq!((there.len(), there.iter().any(|name| name.starts_with("game") || name == "art/3.png")), (22, false));
+    assert_eq!(std::fs::read_to_string(work.join(".gitignore")).unwrap(), "/art/3.png\n/game\\ \\[eu\\]/\n");
+    assert_eq!(git(&work, &["status", "--porcelain"]), "");
+    assert!(work.join("game [eu]/data/7.pak").exists() && work.join("art/3.png").exists());
+}
+
+#[test]
+fn a_large_project_goes_in_parts() {
+    let (desk, far, work) = new_desk("films");
+    fill(&work, (0..14).map(|n| format!("reel/é {n:02}.bin")));
+    count_pushes(&desk, &far, 2);
+    let room = desk.engine.store.create_room("Films", Some(work.display().to_string()), false).unwrap();
+    let first = desk.hub.first(Some(&room.id)).unwrap();
+    assert_eq!((first.files, first.parts, first.begun), (14, 3, false));
+    // The second part doesn't arrive.
+    let made = desk.hub.create(Some(&room.id), &NewRepo { name: "films".into(), ..Default::default() }).unwrap();
+    assert!(made.problem.as_deref().unwrap().starts_with("1 of 3 parts arrived this time. Send the rest, and it goes on from there. The next part didn’t arrive: Could not send the project to GitHub: "), "{made:?}");
+    let bare = far.join("mira/films.git");
+    assert_eq!((names(&bare, "main").len(), pushes(&bare), desk.hub.part(&work.display().to_string())), (5, 2, None));
+    // All of it is committed here, and the room still offers to send it.
+    assert_eq!((git(&work, &["status", "--porcelain"]), git(&work, &["log", "--format=%s"])), ("".into(), "First version (part 3 of 3)\nFirst version (part 2 of 3)\nFirst version (part 1 of 3)".into()));
+    let beside = desk.hub.beside(&room.id).unwrap().unwrap();
+    assert_eq!((beside.empty, beside.begun, beside.can_make), (true, true, false));
+    let first = desk.hub.first(Some(&room.id)).unwrap();
+    assert_eq!((first.commits, first.parts, first.begun), (3, 3, true));
+
+    // The folder is on another branch meanwhile, and Git has forgotten what arrived. What is missing still goes, and only that.
+    git(&work, &["checkout", "-q", "-b", "idea"]);
+    git(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    desk.hub.send_first(&room.id, &[]).unwrap();
+    assert_eq!(git(&bare, &["branch", "--format=%(refname:short)"]), "main");
+    git(&work, &["checkout", "-q", "main"]);
+    assert_eq!((names(&bare, "main").len(), pushes(&bare)), (14, 4));
+    assert_eq!(git(&work, &["rev-parse", "main"]), git(&bare, &["rev-parse", "main"]));
+    let beside = desk.hub.beside(&room.id).unwrap().unwrap();
+    assert_eq!((beside.empty, beside.begun), (false, false));
+    assert_eq!(desk.hub.send_first(&room.id, &[]).unwrap_err().to_string(), "mira/films isn’t empty any more. Nothing was sent.");
+    assert_eq!(git(&work, &["config", "--get", "branch.main.remote"]), "origin");
+}
+
+#[test]
+fn nothing_arrived_so_the_choice_is_still_there() {
+    let (desk, far, work) = new_desk("films");
+    fill(&work, (0..14).map(|n| format!("reel/{n:02}.bin")));
+    put(&work, &["index.html", "notes.txt"]);
+    count_pushes(&desk, &far, 1);
+    let room = desk.engine.store.create_room("Films", Some(work.display().to_string()), false).unwrap();
+    let made = desk.hub.create(Some(&room.id), &NewRepo { name: "films".into(), ..Default::default() }).unwrap();
+    assert!(made.problem.as_deref().unwrap().starts_with("Could not send the project to GitHub: "), "{made:?}");
+    // What the app committed for it is gone again, but no file is.
+    assert!(has_no_commits(&work) && work.join("reel/03.bin").exists());
+    let beside = desk.hub.beside(&room.id).unwrap().unwrap();
+    assert_eq!((beside.empty, beside.begun), (true, false));
+    let first = desk.hub.first(Some(&room.id)).unwrap();
+    assert_eq!((first.commits, first.begun, first.heavy[0].name.as_str()), (0, false, "reel"));
+
+    // What is named in .gitignore from now on stays here, although it was in what the app had committed.
+    std::fs::write(work.join(".gitignore"), "notes.txt\n").unwrap();
+    assert_eq!(desk.hub.first(Some(&room.id)).unwrap().files, 16);
+    // A .gitignore deeper in the project would bring a file back, so the user hears of it and nothing is committed.
+    std::fs::write(work.join("reel/.gitignore"), "!03.bin\n").unwrap();
+    let told = desk.hub.send_first(&room.id, &["reel/03.bin".into()]).unwrap_err().to_string();
+    assert!(told.starts_with("A .gitignore deeper in the project asks for reel/03.bin") && has_no_commits(&work), "{told}");
+    desk.hub.send_first(&room.id, &["reel".into()]).unwrap();
+    assert_eq!(names(&far.join("mira/films.git"), "main"), [".gitignore", "index.html"]);
+}
+
+#[test]
+fn a_file_that_changed_while_it_was_sent_keeps_its_old_state() {
+    let (desk, far, work) = new_desk("films");
+    put(&work, &["index.html"]);
+    let old = std::fs::read(work.join("index.html")).unwrap();
+    count_pushes(&desk, &far, 1);
+    // Someone goes on in the folder while it is on its way, and then GitHub refuses it.
+    let page = work.join("index.html").display().to_string().replace('\\', "/");
+    std::fs::write(far.join("hooks/pre-receive"), format!("#!/bin/sh\necho newer > '{page}'\nexit 1\n")).unwrap();
+    let room = desk.engine.store.create_room("Films", Some(work.display().to_string()), false).unwrap();
+    let made = desk.hub.create(Some(&room.id), &NewRepo { name: "films".into(), ..Default::default() }).unwrap();
+    assert!(made.problem.is_some() && !has_no_commits(&work), "{made:?}");
+    assert_eq!(git(&work, &["show", "HEAD:index.html"]).trim(), String::from_utf8(old).unwrap().trim());
+    std::fs::write(far.join("hooks/pre-receive"), "#!/bin/sh\nexit 0\n").unwrap();
+    desk.hub.send_first(&room.id, &[]).unwrap();
+    assert_eq!(names(&far.join("mira/films.git"), "main"), ["index.html"]);
+}
+
+#[test]
+fn a_choice_that_makes_it_small_can_be_changed_too() {
+    let (desk, far, work) = new_desk("films");
+    fill(&work, (0..14).map(|n| format!("reel/{n:02}.bin")));
+    put(&work, &["index.html", "notes.txt"]);
+    count_pushes(&desk, &far, 1);
+    let room = desk.engine.store.create_room("Films", Some(work.display().to_string()), false).unwrap();
+    let made = desk.hub.create(Some(&room.id), &NewRepo { name: "films".into(), without: vec!["reel".into()], ..Default::default() }).unwrap();
+    assert!(made.problem.is_some() && has_no_commits(&work), "{made:?}");
+    std::fs::write(work.join(".gitignore"), "/reel/\nnotes.txt\n").unwrap();
+    desk.hub.send_first(&room.id, &[]).unwrap();
+    assert_eq!(names(&far.join("mira/films.git"), "main"), [".gitignore", "index.html"]);
+}
+
+#[test]
+fn a_closed_app_leaves_the_choice_too() {
+    let (desk, far, work) = new_desk("films");
+    fill(&work, (0..14).map(|n| format!("reel/{n:02}.bin")));
+    put(&work, &["index.html"]);
+    let room = desk.engine.store.create_room("Films", Some(work.display().to_string()), false).unwrap();
+    // GitHub refuses the first part and is gone after that, so nobody knows whether something arrived.
+    count_pushes(&desk, &far, 1);
+    let lose = format!("#!/bin/sh\nunset $(git rev-parse --local-env-vars)\ngit -C '{}' remote set-url origin nowhere\nexit 1\n", work.display().to_string().replace('\\', "/"));
+    std::fs::write(far.join("hooks/pre-receive"), lose).unwrap();
+    let made = desk.hub.create(Some(&room.id), &NewRepo { name: "films".into(), ..Default::default() }).unwrap();
+    assert!(made.problem.is_some() && !has_no_commits(&work), "{made:?}");
+    let bare = far.join("mira/films.git");
+    git(&work, &["remote", "set-url", "origin", "https://github.com/mira/films.git"]);
+    std::fs::write(far.join("hooks/pre-receive"), "#!/bin/sh\nexit 0\n").unwrap();
+    // Someone went on in the folder, and the state before that is only in the commit. So it stays.
+    let page = std::fs::read(work.join("index.html")).unwrap();
+    std::fs::write(work.join("index.html"), "newer").unwrap();
+    assert_eq!((desk.hub.first(Some(&room.id)).unwrap().commits > 0, has_no_commits(&work)), (true, false));
+    std::fs::write(work.join("index.html"), page).unwrap();
+    // Now it is certain that nothing did, so the form starts from the beginning.
+    let first = desk.hub.first(Some(&room.id)).unwrap();
+    assert_eq!((first.commits, first.begun, first.heavy[0].name.as_str()), (0, false, "reel"));
+    // A Git that was ended halfway left its lock.
+    let lock = work.join(".git/index.lock");
+    std::fs::File::create(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+    // And the app was closed after it had recorded everything. What the user names in .gitignore now still stays here.
+    std::fs::write(work.join("notes.txt"), "mine").unwrap();
+    std::fs::rename(&lock, work.join(".git/away")).unwrap();
+    git(&work, &["add", "--all"]);
+    std::fs::rename(work.join(".git/away"), &lock).unwrap();
+    desk.hub.note_begun(&work.display().to_string(), Some(Begun { branch: "main".into(), tip: String::new(), own: true }));
+    std::fs::write(work.join(".gitignore"), "notes.txt\n").unwrap();
+    // The lock would keep Git from forgetting it, and it goes only when something is recorded.
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(desk.hub.first(Some(&room.id)).unwrap().files, 16);
+    std::fs::File::create(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+    desk.hub.send_first(&room.id, &["reel".into()]).unwrap();
+    assert_eq!((names(&bare, "main"), lock.exists()), (vec![".gitignore".to_owned(), "index.html".into()], false));
+    assert_eq!(desk.hub.first(Some(&room.id)).unwrap().commits, 1);
+}
+
+#[test]
+fn a_room_knows_its_project_while_it_is_sent() {
+    let (desk, far, work) = new_desk("films");
+    fill(&work, (0..8).map(|n| format!("{n}.bin")));
+    count_pushes(&desk, &far, 0);
+    // The first part waits until the test has looked.
+    let go = desk.dir.path().join("go");
+    std::fs::write(far.join("hooks/pre-receive"), format!("#!/bin/sh\necho x >> pushes\nuntil test -f '{}'; do sleep 0.1; done\n", go.display().to_string().replace('\\', "/"))).unwrap();
+    let room = desk.engine.store.create_room("Films", Some(work.display().to_string()), false).unwrap();
+    std::thread::scope(|scope| {
+        let made = scope.spawn(|| desk.hub.create(Some(&room.id), &NewRepo { name: "films".into(), ..Default::default() }).unwrap());
+        let sent = far.join("mira/films.git/pushes");
+        while !sent.exists() && !made.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let beside = desk.hub.beside(&room.id).unwrap().unwrap();
+        let part = desk.hub.part(&work.display().to_string());
+        std::fs::write(&go, "").unwrap();
+        assert_eq!((beside.followed, beside.empty, part), (true, true, Some((1, 2))));
+        assert_eq!(made.join().unwrap().problem, None);
+    });
+    let beside = desk.hub.beside(&room.id).unwrap().unwrap();
+    assert_eq!((beside.empty, beside.begun, desk.hub.part(&work.display().to_string())), (false, false, None));
+}
+
+#[test]
+fn what_stays_here_isnt_sent_when_it_was_committed_meanwhile() {
+    let (desk, _, work) = new_desk("films");
+    fill(&work, (0..14).map(|n| format!("reel/{n:02}.bin")));
+    let room = desk.engine.store.create_room("Films", Some(work.display().to_string()), false).unwrap();
+    assert_eq!(desk.hub.first(Some(&room.id)).unwrap().heavy[0].name, "reel");
+    git(&work, &["init", "-q", "-b", "main"]);
+    git(&work, &["add", "."]);
+    git(&work, &["-c", "user.name=Mira", "-c", "user.email=mira@example.com", "commit", "-qm", "All"]);
+    let new = |out: &str| NewRepo { name: "films".into(), without: vec![out.into()], ..Default::default() };
+    for out in ["reel", "reel/03.bin"] {
+        let told = desk.hub.create(Some(&room.id), &new(out)).unwrap_err().to_string();
+        assert!(told.starts_with(&format!("This folder was committed meanwhile, with {out} in it. Nothing was sent.")) && desk.done().is_empty(), "{told}");
+    }
+    // Another name that only begins the same doesn't matter.
+    assert_eq!(desk.hub.create(Some(&room.id), &new("ree")).unwrap().problem, None);
+}
+
+fn has_no_commits(folder: &Path) -> bool {
+    let folder = folder.display().to_string();
+    crate::terminal::commit_of(&folder, "main").is_none()
+}
+
+#[test]
+fn a_hook_sees_all_of_the_first_version() {
+    let (desk, far, work) = new_desk("films");
+    git(&work, &["init", "-q", "-b", "main"]);
+    fill(&work, (0..14).map(|n| format!("{n:02}.bin")));
+    let hook = work.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\ngit diff --cached --name-only | wc -l >> .git/seen\ntest -f .git/fine\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let room = desk.engine.store.create_room("Films", Some(work.display().to_string()), false).unwrap();
+    let made = desk.hub.create(Some(&room.id), &NewRepo { name: "films".into(), ..Default::default() }).unwrap();
+    assert!(made.problem.as_deref().unwrap().starts_with("Could not commit the files") && has_no_commits(&work), "{made:?}");
+    std::fs::write(work.join(".git/fine"), "").unwrap();
+    desk.hub.send_first(&room.id, &[]).unwrap();
+    // It ran once each time, with every file, and not once for each part.
+    let seen = std::fs::read_to_string(work.join(".git/seen")).unwrap();
+    assert_eq!(seen.split_whitespace().collect::<Vec<_>>(), ["14", "14"]);
+    assert_eq!(git(&far.join("mira/films.git"), &["rev-list", "--count", "main"]), "3");
+}
+
+#[test]
+fn a_long_history_goes_in_parts() {
+    let (desk, far, work) = new_desk("diary");
+    git(&work, &["init", "-q", "-b", "main"]);
+    git(&work, &["config", "user.email", "mira@example.com"]);
+    git(&work, &["config", "user.name", "Mira"]);
+    for day in 0..12 {
+        fill(&work, [format!("{day}.bin")]);
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-qm", &format!("Day {day}")]);
+    }
+    count_pushes(&desk, &far, 0);
+    let room = desk.engine.store.create_room("Diary", Some(work.display().to_string()), false).unwrap();
+    assert_eq!(desk.hub.first(Some(&room.id)).unwrap().parts, 3);
+    let new = NewRepo { name: "diary".into(), ..Default::default() };
+    // What came in at once can't be divided, so the project isn't made.
+    fill(&work, (0..24).map(|n| format!("all/{n}.bin")));
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "All of it"]);
+    let told = desk.hub.create(Some(&room.id), &new).unwrap_err().to_string();
+    assert!(told.starts_with("GitHub takes at most 2 GB at once, and the commit “All of it” (") && desk.done().is_empty(), "{told}");
+    git(&work, &["reset", "-q", "--hard", "HEAD~1"]);
+
+    assert_eq!(desk.hub.create(Some(&room.id), &new).unwrap().problem, None);
+    let bare = far.join("mira/diary.git");
+    assert_eq!((pushes(&bare), names(&bare, "main").len()), (3, 12));
+    assert_eq!(git(&work, &["rev-parse", "main"]), git(&bare, &["rev-parse", "main"]));
+    assert!(!desk.hub.beside(&room.id).unwrap().unwrap().begun);
+}
+
+#[test]
+fn a_large_folder_for_copies_asks_what_stays() {
+    let (desk, _, work) = new_desk("site");
+    let path = work.display().to_string();
+    let save = |chosen: Option<&[&str]>| save_all(&desk.engine, &path, chosen.map(|names| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>()).as_deref());
+    let done = |readied: Outcome<Readied>| match readied.unwrap() {
+        Readied::Done(left_out) => left_out.into_iter().map(|one| one.name).collect::<Vec<_>>(),
+        asks => panic!("{asks:?}"),
+    };
+    fill(&work, (0..24).map(|n| format!("video/{n}.bin")).chain((0..6).map(|n| format!("game/{n}.pak"))));
+    put(&work, &["index.html"]);
+    let Readied::Large { first, most } = save(None).unwrap() else { panic!("it doesn’t ask") };
+    assert_eq!((first.files, first.heavy[0].name.as_str(), first.heavy[0].files, most), (31, "video", 24, MOST));
+    assert!(first.bytes > create::COPIED && !work.join(".git").exists() && !work.join(".gitignore").exists());
+    // A Git that was ended halfway left its lock.
+    git(&work, &["init", "-q", "-b", "main"]);
+    let lock = work.join(".git/index.lock");
+    std::fs::File::create(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+    // The user was asked, so it may be large. What GitHub couldn't take at once becomes several commits right away.
+    assert_eq!(done(save(Some(&["game"]))), ["game"]);
+    assert_eq!((names(&work, "HEAD").len(), git(&work, &["status", "--porcelain"]), lock.exists()), (26, String::new(), false));
+    assert!(git(&work, &["rev-list", "--count", "HEAD"]).parse::<u32>().unwrap() > 3);
+
+    // Later ones aren't divided, so they can't be as large.
+    fill(&work, (0..24).map(|n| format!("raw/{n}.bin")));
+    let Readied::Large { first, most } = save(None).unwrap() else { panic!("it doesn’t ask") };
+    assert_eq!((first.files, first.heavy[0].name.as_str(), most), (24, "raw", create::COPIED));
+    assert!(matches!(save(Some(&[])).unwrap(), Readied::Large { .. }));
+    std::fs::write(work.join("raw/.gitignore"), "!3.bin\n").unwrap();
+    let told = save(Some(&["raw/3.bin", "raw/4.bin"])).unwrap_err().to_string();
+    assert!(told.starts_with("A .gitignore deeper in the project asks for raw/3.bin"), "{told}");
+    assert_eq!(done(save(Some(&["raw"]))), ["raw"]);
+    assert_eq!((names(&work, "HEAD").len(), git(&work, &["status", "--porcelain"])), (26, String::new()));
 }

@@ -19,7 +19,7 @@ use agent_room_core::workstream::{DECIDES, MAX_PARALLEL, TEMPLATES, at_once, mod
 use agent_room_core::rooms::now_ms;
 use agent_room_engine::Outcome;
 use agent_room_engine::attachments::{Given, StreamDraft};
-use agent_room_engine::github::{Act, Brief, save_all};
+use agent_room_engine::github::{Act, Brief, Readied, save_all};
 use agent_room_engine::terminal::{GitInfo, Needs, git_info};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -260,7 +260,7 @@ impl Setup {
         let then = self.made_ready(cx).map_or(String::new(), |needs| match (needs, &git.branch, &self.branch) {
             (Needs::Program, ..) => " Get it from git-scm.com, then open these settings again.".into(),
             (Needs::Access, ..) => " Run git status in the folder. Git says there what to do.".into(),
-            (Needs::Git | Needs::Commit, ..) => " The button puts the project’s files into a first commit. It stays on this PC.".into(),
+            (Needs::Git | Needs::Commit, ..) => " The button puts the project’s files into a first commit. This needs no GitHub, and nothing leaves this PC.".into(),
             (Needs::Saving, None, _) => " Switch to a branch and commit them first.".into(),
             (Needs::Saving, Some(here), BranchMode::GitHub) => format!(" The button commits them to {here}. They go to GitHub with the new branch when the work starts."),
             (Needs::Saving, Some(here), BranchMode::Local) => format!(" The button commits them to {here} first. They stay on this PC."),
@@ -291,7 +291,7 @@ impl Setup {
         if let Some(needs) = git.silent {
             format!("The work goes straight into the folder, because {}. Branches, and agents working at once, need Git.", needs.short())
         } else if !git.repo {
-            "This folder isn’t a Git repository, so the work goes straight into it. Branches, and agents working at once, need Git.".into()
+            "This folder isn’t in Git yet, so the work goes straight into it. Local branches, and agents working at once, need Git on this PC, but no GitHub.".into()
         } else if !git.commits {
             "This repository has no commits yet. Commit once to use branches, or agents working at once.".into()
         } else if self.read_only && self.branch != BranchMode::Current {
@@ -543,15 +543,31 @@ impl RoomWindow {
         });
     }
 
-    /// Puts what is in the folder into a commit, so that agents can have copies of the project.
-    fn ready_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts what is in the folder into a commit, so that agents can have copies of the project. `chosen` is what the user
+    /// leaves out of a large one, once they were asked.
+    pub fn ready_folder(&mut self, chosen: Option<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(setup) = self.setup.as_mut().filter(|setup| !setup.readying) else { return };
         let Some(folder) = setup.folder.clone() else { return };
         let form = setup.opened.1.clone();
         (setup.readying, setup.error) = (true, None);
         cx.notify();
-        let path = folder.clone();
-        self.work(window, cx, move |engine| Ok(save_all(engine, &path).map_err(|problem| problem.to_string())), move |this, saved, window, cx| {
+        let (path, before) = (folder.clone(), chosen.clone().unwrap_or_default());
+        self.work(window, cx, move |engine| Ok(save_all(engine, &path, chosen.as_deref()).map_err(|problem| problem.to_string())), move |this, saved, window, cx| {
+            let saved = match saved {
+                Ok(Readied::Large { first, most }) => {
+                    if let Some(setup) = this.setup.as_mut().filter(|setup| setup.opened.1 == form) {
+                        setup.readying = false;
+                        // The user may have gone on to something else meanwhile. Then the button is still there.
+                        if setup.folder.as_ref() == Some(&folder) && this.dialog.is_none() {
+                            let goes = setup.branch == BranchMode::GitHub;
+                            this.ask_what_stays(first, most, before, goes, window, cx);
+                        }
+                    }
+                    return cx.notify();
+                }
+                Ok(Readied::Done(left_out)) => Ok(left_out),
+                Err(problem) => Err(problem),
+            };
             let words = match &saved {
                 Ok(left_out) if left_out.is_empty() => "Everything in the folder is committed".to_owned(),
                 Ok(left_out) => {
@@ -1008,7 +1024,7 @@ impl RoomWindow {
             .trigger_style(StyleRefinement::default().w_full());
         let ready = setup.ready_button(cx).map(|label| {
             let key = small("ready-folder", label, false).when(setup.readying, |this| this.child(spinner(13.0, self.beat))).child(if setup.readying { "Working…" } else { label });
-            div().flex().mt(px(8.)).child(key.on_click(cx.listener(|this, _, window, cx| this.ready_folder(window, cx))))
+            div().flex().mt(px(8.)).child(key.on_click(cx.listener(|this, _, window, cx| this.ready_folder(None, window, cx))))
         });
         field("Agents at once").child(choice).child(hint(setup.at_once_hint(cx))).children(ready)
     }

@@ -116,7 +116,7 @@ Switch on **Orchestrator** in any of them, and one agent plans the work, gives i
 
 Describe a goal, and the orchestrator plans tasks, gives each one to an agent and checks the result. You choose:
 
-- **The team**: which connected agents can take tasks, and how many work at once. By default the orchestrator decides, up to 4. Each works in its own Git worktree. Tasks that depend on others start by themselves when it is their turn.
+- **The team**: which connected agents can take tasks, and how many work at once. By default the orchestrator decides, up to 4. Each works in its own Git worktree. That needs Git on your PC, but no GitHub, and one button sets it up. Tasks that depend on others start by themselves when it is their turn.
 - **A check before work goes in**: a command such as `npm test`. Work that fails stays out, and its task goes back on the list with the reason. When two tasks changed the same lines, an agent puts both together.
 - **Pictures as proof**: agents start the finished program or page, and the app takes a picture for the reviewer and for you.
 - **Where the work goes**: your current branch, a new local branch, or a new branch pushed to GitHub.

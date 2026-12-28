@@ -15,7 +15,8 @@ mod tests;
 
 pub use act::{NewPull, NewRelease, Reason, checked, good_tag, next_tag};
 pub use ask::{Guess, PLACE, Sorting, writers};
-pub use create::{Created, First, LeftOut, NewRepo, Why, repo_name, save_all};
+pub use create::{ADVISED, Created, First, Heavy, LeftOut, MOST, NewRepo, Readied, Why, repo_name, save_all};
+pub use crate::terminal::PART;
 pub use gh::{Call, Gh, Program};
 pub use read::{Asset, Changed, Check, Choice, Comment, Fit, Issue, IssueLine, Label, Named, Overview, Patch, Pull, PullLine, Release, Review, Standing, Which};
 
@@ -92,6 +93,19 @@ pub struct Link {
 struct Saved {
     projects: Vec<Project>,
     rooms: BTreeMap<String, Link>,
+    /// Folders of which only some parts are on GitHub, because sending the rest didn't work.
+    begun: BTreeMap<String, Begun>,
+}
+
+/// What of a folder should be on GitHub.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Begun {
+    branch: String,
+    /// The last commit that was meant to go. Without one the app was closed before it knew.
+    tip: String,
+    /// The app made these commits, from files of which the user can leave some out.
+    own: bool,
 }
 
 impl Saved {
@@ -122,6 +136,8 @@ struct State {
     /// Answers to requests from devices, by the name each gave its request. One that asks again, because the answer got
     /// lost, must not post twice.
     done: Vec<(String, Outcome<Value>)>,
+    /// The part of each folder that is on its way to GitHub, and how many there are.
+    parts: HashMap<String, (usize, usize)>,
 }
 
 // --- What is shown
@@ -220,8 +236,10 @@ pub struct Beside {
     pub uncommitted: usize,
     /// There is work on a branch of its own that no pull request has yet.
     pub can_make: bool,
-    /// Nothing of the folder is on GitHub yet, because the project there is still empty.
+    /// The folder isn't on GitHub yet, because the project there is still empty or has only some parts of it.
     pub empty: bool,
+    /// Some parts are there.
+    pub begun: bool,
     /// The open issues, to choose the one that the room works on.
     pub open: Vec<Named>,
 }
@@ -544,6 +562,12 @@ impl Hub {
         known.map_or_else(|| self.refresh(repo), Ok)
     }
 
+    /// What is known of a project. When that says it is empty, GitHub is asked again, because something may have arrived.
+    fn overview_now(&self, repo: &str) -> Outcome<Arc<Overview>> {
+        let known = self.overview(repo)?;
+        if known.branch.is_empty() { self.refresh(repo) } else { Ok(known) }
+    }
+
     pub fn page(&self, repo: &str) -> Outcome<Page> {
         let settings = self.engine()?.settings();
         // All of it at one moment, so that a job that just ended never shows without what it made.
@@ -724,11 +748,9 @@ impl Hub {
         if !followed {
             return Ok(Some(Beside { repo, by_hand: !copy, silent, ..Default::default() }));
         }
-        let mut overview = self.overview(&repo)?;
-        if overview.branch.is_empty() {
-            overview = self.refresh(&repo)?;
-        }
-        let empty = overview.branch.is_empty();
+        let overview = self.overview_now(&repo)?;
+        let begun = copy && !overview.branch.is_empty() && self.begun(folder).is_some();
+        let empty = overview.branch.is_empty() || begun;
         // A workstream names its branch. Another room works on whatever its folder is on.
         let own = room.workstream.as_ref().and_then(|stream| stream.branch.as_ref()).filter(|branch| branch.mode != BranchMode::Current).and_then(|branch| branch.name.clone());
         // The branches of another project have nothing to do with this one, even when they have the same name.
@@ -745,7 +767,7 @@ impl Hub {
         let new = |known: Option<&Pull>| git.dirty || known.is_none_or(|pull| head(folder).as_ref() != Some(&pull.head)) && ahead(folder, base);
         let can_make = on_it && pull.as_ref().is_none_or(|pull| !pull.line.open) && new(pull.as_ref());
         let open = overview.issues.iter().map(|line| Named { number: line.number, title: line.title.clone() }).collect();
-        Ok(Some(Beside { repo, followed, by_hand: !copy, silent, open, issue, pull, branch, base: overview.branch.clone(), ways: if overview.may_write { overview.ways.clone() } else { vec![] }, uncommitted: if copy && git.dirty { uncommitted(folder) } else { 0 }, can_make, empty: copy && empty }))
+        Ok(Some(Beside { repo, followed, by_hand: !copy, silent, open, issue, pull, branch, base: overview.branch.clone(), ways: if overview.may_write { overview.ways.clone() } else { vec![] }, uncommitted: if copy && git.dirty { uncommitted(folder) } else { 0 }, can_make, empty: copy && empty, begun }))
     }
 
     /// A pull request for the work in a room, for the user to look over.

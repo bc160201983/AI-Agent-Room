@@ -188,6 +188,14 @@ fn show(name: &str) -> String {
 const OK: &str = "VERDICT: APPROVED\nFine.";
 const NO: &str = "VERDICT: CHANGES_REQUESTED\nHandle an empty cart.";
 
+/// Commits everything in a folder, and returns what stays out.
+fn saves(engine: &agent_room_engine::Engine, folder: &str) -> agent_room_engine::Outcome<Vec<String>> {
+    match agent_room_engine::github::save_all(engine, folder, None)? {
+        agent_room_engine::github::Readied::Done(left_out) => Ok(left_out.into_iter().map(|one| one.name).collect()),
+        asks => panic!("{asks:?}"),
+    }
+}
+
 #[test]
 fn someone_else_reviews_and_objections_go_back_by_themselves() {
     let s = stage(|request, part, round| match (part, round) {
@@ -1268,7 +1276,7 @@ fn work_that_is_not_committed_is_never_left_behind() {
     assert!(git(&folder, &["log", "--oneline"]).lines().count() == 1, "nothing was committed for the user");
 
     // The button in the settings.
-    assert!(agent_room_engine::github::save_all(&s.engine, &project).unwrap().is_empty());
+    assert!(saves(&s.engine, &project).unwrap().is_empty());
     assert_eq!((git(&folder, &["status", "--porcelain"]).as_str(), git(&folder, &["log", "-1", "--format=%s"]).trim()), ("", "Work so far"));
     places.lock().unwrap().clear();
     s.go("Go on");
@@ -1595,7 +1603,7 @@ fn nobody_begins_once_the_run_is_over() {
 fn what_is_private_or_a_project_of_its_own_stays_out_of_the_commits() {
     let s = stage(|_, _, _| says("Nothing."));
     let (folder, path) = (s.project(""), s.project("").display().to_string());
-    let save = || agent_room_engine::github::save_all(&s.engine, &path).map(|left| left.into_iter().map(|one| one.name).collect::<Vec<_>>()).map_err(|problem| problem.to_string());
+    let save = || saves(&s.engine, &path).map_err(|problem| problem.to_string());
     let put = |name: &str, text: &str| { std::fs::create_dir_all(s.project(name).parent().unwrap()).unwrap(); std::fs::write(s.project(name), text).unwrap(); };
     let me = ["-c", "user.name=T", "-c", "user.email=t@localhost"];
     // A folder of projects isn't one project.
@@ -1662,7 +1670,7 @@ fn what_is_private_or_a_project_of_its_own_stays_out_of_the_commits() {
     std::fs::rename(s.project(".git/HEAD"), s.project(".git/HEAD.old")).unwrap();
     std::fs::write(s.project(".git/HEAD"), "broken").unwrap();
     let web = s.project("web").display().to_string();
-    let refused = agent_room_engine::github::save_all(&s.engine, &web).unwrap_err().to_string();
+    let refused = saves(&s.engine, &web).unwrap_err().to_string();
     assert!(refused.contains("can’t read") && !s.project("web/.git").exists(), "{refused}");
 }
 
@@ -1670,14 +1678,13 @@ fn what_is_private_or_a_project_of_its_own_stays_out_of_the_commits() {
 fn a_folder_is_made_ready_for_copies() {
     let s = stage(|_, _, _| says("Nothing."));
     let (folder, path) = (s.project(""), s.project("").display().to_string());
-    let save = || agent_room_engine::github::save_all(&s.engine, &path);
+    let save = || saves(&s.engine, &path);
     let put = |name: &str, text: &str| { std::fs::create_dir_all(s.project(name).parent().unwrap()).unwrap(); std::fs::write(s.project(name), text).unwrap(); };
     for name in [".env", "node_modules/x/index.js", "src/main.ts"] {
         put(name, "x\n");
     }
-    let names = |left: Vec<agent_room_engine::github::LeftOut>| left.into_iter().map(|one| one.name).collect::<Vec<_>>();
     // It isn't in Git yet. What doesn't belong there stays out, and nothing is deleted.
-    assert_eq!(names(save().unwrap()), [".env", "node_modules"]);
+    assert_eq!(save().unwrap(), [".env", "node_modules"]);
     assert_eq!(git(&folder, &["ls-files"]).lines().collect::<Vec<_>>(), [".gitignore", "a.txt", "src/main.ts"]);
     assert_eq!((git(&folder, &["branch", "--show-current"]).trim(), git(&folder, &["log", "-1", "--format=%s"]).trim(), git(&folder, &["status", "--porcelain"]).as_str()), ("main", "First version", ""));
     assert!(s.project(".env").exists() && s.project("node_modules/x/index.js").exists());
@@ -1689,7 +1696,7 @@ fn a_folder_is_made_ready_for_copies() {
     put("a.txt", "changed\n");
     put("sub/node_modules/y.js", "x\n");
     put("keys/id_rsa", "x\n");
-    assert_eq!(names(save().unwrap()), ["keys/id_rsa"]);
+    assert_eq!(save().unwrap(), ["keys/id_rsa"]);
     let known = git(&folder, &["ls-files"]);
     assert!(known.contains("node_modules/x/index.js") && !known.contains("id_rsa") && !known.contains("y.js"), "{known}");
     assert_eq!((git(&folder, &["status", "--porcelain"]).as_str(), git(&folder, &["show", "HEAD:a.txt"]).as_str()), ("", "changed\n"));
@@ -1782,12 +1789,21 @@ fn what_waits_for_a_task_that_failed_does_not_start() {
 
 #[test]
 fn nothing_starts_while_the_orchestrator_tests() {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let s = stage(|request, part, round| match (part, round) {
         ("orchestrator", 1) => asks(vec![add("One\nTwo\nThree | x | after: 2"), run(1, json!({ "agent": "claude" })), run(2, json!({ "agent": "gemini" })), run(3, json!({ "agent": "claude" }))]),
-        ("orchestrator", 2) => asks(vec![call("verify_task", json!({ "task": 1, "command": has("good") }))]),
+        ("orchestrator", 2) => {
+            ASKED.store(true, std::sync::atomic::Ordering::Release);
+            asks(vec![call("verify_task", json!({ "task": 1, "command": has("good") }))])
+        }
         ("orchestrator", _) if request.messages.iter().any(|m| m.content.contains("TASK-3 is marked done")) => says(&format!("Done.{MET}")),
         ("orchestrator", _) => says("I wait."),
         ("gemini", 1) => {
+            // The orchestrator asks for its test while this one is still at work, however slow the computer is.
+            let start = std::time::Instant::now();
+            while !ASKED.load(std::sync::atomic::Ordering::Acquire) && start.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             std::thread::sleep(Duration::from_millis(400));
             says("Looked.")
         }
