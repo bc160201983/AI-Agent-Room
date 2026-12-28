@@ -2,7 +2,13 @@
 
 Each section below is also the notes for that version's GitHub release.
 
-## Unreleased
+## 2.3.2 — 2026-12-29
+
+Folders over 2 GB can now go to GitHub, and it is clear that agents work side by side without GitHub.
+
+**Updating:** on Windows, the native app offers this version by itself. Choose **Update** and then **Restart to update**. If agents are working, the app asks first. Coming from 2.1.0, stop your agents before you update, because that version closes without installing while they work. Your rooms, tasks and settings stay.
+
+**This version is for Windows.** The apps for macOS, Linux and Android are still in [2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0). The phone app from there works with this version.
 
 ### Fixed
 
@@ -10,6 +16,17 @@ Each section below is also the notes for that version's GitHub release.
 - **A large project goes to GitHub in parts**, one after the other, because GitHub takes at most 2 GB at once. The button shows which part is on its way. The GitHub panel of the room shows it too. If the internet goes away, **Send the rest to GitHub** goes on where it stopped, and the app asks before it closes in the middle of it. This also works for projects that already have a long history.
 - **Set up Git here works for large folders too.** It shows the same list, so you choose what agents don't need in their copies.
 - **Agents side by side need no GitHub**, only Git on your PC. The app now says so where you set it up, and so does the orchestrator when you ask it.
+
+### Downloads
+
+| System | File |
+| --- | --- |
+| Windows 10 or 11, 64-bit | `AI-Agent-Room-Rust-2.3.2-windows-x64-setup.exe` |
+| macOS, Linux and Android | [version 2.1.0](https://github.com/bc160201983/AI-Agent-Room/releases/tag/v2.1.0) |
+
+The files without **Rust** in their names are the older app built with Electron. It has none of what is new here.
+
+The files aren't signed with a Microsoft developer certificate, so Windows warns you the first time. See [Opening it the first time](https://github.com/bc160201983/AI-Agent-Room#download) for what to do. Checksums are in `SHA256SUMS-rust.txt` and `SHA256SUMS.txt`.
 
 ## 2.3.1 — 2026-12-28
 
